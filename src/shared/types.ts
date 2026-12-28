@@ -2,7 +2,41 @@
 
 export type PlatformId = "tiktok" | "reels" | "shorts";
 export type StyleId = "neon" | "clean" | "emerald" | "street";
-export type EngineId = "hyperframes" | "ffmpeg";
+export type EngineId = "remotion" | "hyperframes" | "ffmpeg";
+
+/** Moteurs de rendu : Remotion (habillage motion design 4K, défaut), HyperFrames, FFmpeg. */
+export const ENGINES_META: { id: EngineId; name: string; short: string; desc: string }[] = [
+  {
+    id: "remotion",
+    name: "Remotion Motion 4K",
+    short: "Remotion 4K",
+    desc: "Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque), rendu en 2160×3840 puis réduit en 1080×1920. Recommandé.",
+  },
+  {
+    id: "hyperframes",
+    name: "Signature HyperFrames",
+    short: "HyperFrames",
+    desc: "Habillage HTML/CSS/GSAP rendu par Chromium. L'ancien moteur signature, conservé.",
+  },
+  {
+    id: "ffmpeg",
+    name: "Rapide FFmpeg",
+    short: "FFmpeg",
+    desc: "Incrustation ASS directe par FFmpeg, plus léger. Idéal pour tester.",
+  },
+];
+
+export function engineLabel(id?: string | null): string {
+  if (!id) return "—";
+  if (id === "ffmpeg-secours") return "FFmpeg (secours)";
+  return ENGINES_META.find((e) => e.id === id)?.name || id;
+}
+
+export function engineShort(id?: string | null): string {
+  if (!id) return "—";
+  if (id === "ffmpeg-secours") return "FFmpeg (secours)";
+  return ENGINES_META.find((e) => e.id === id)?.short || id;
+}
 export type ClipStatus =
   | "uploading"
   | "queued"
@@ -133,6 +167,12 @@ export interface CampaignBrief {
   name: string;
   createdAt: string;
   updatedAt: string;
+  /**
+   * Campagne stricte (défaut) : zéro IA ajoutée. Aucun texte réécrit par LLM (titres, accroches et
+   * légendes tirés mot pour mot de la transcription), aucune voix-off IA, aucun recadrage IA.
+   * Les règles de score (AutoClip) et la coupe des silences (video-use) restent déterministes.
+   */
+  strict: boolean;
   /** false = « Sans voix-off » : aucun TTS ni voix-off IA, audio original du rush (+ musique d'ambiance si définie). */
   voiceover: boolean;
   cpm: number | null;
@@ -159,6 +199,7 @@ export interface CampaignBrief {
 /** Champs modifiables du brief depuis l'interface. */
 export interface CampaignBriefInput {
   name?: string;
+  strict?: boolean;
   voiceover?: boolean;
   cpm?: number | null;
   geo?: string[];

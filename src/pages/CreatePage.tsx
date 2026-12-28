@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError, uploadFileChunks } from "../lib/api";
 import { Icon, Spinner, StyleSwatch, formatBytes, useToast } from "../lib/ui";
-import { DURATIONS, PLATFORMS, STYLES, type EngineId, type PlatformId, type StatusInfo, type StyleId } from "../shared/types";
+import { DURATIONS, ENGINES_META, PLATFORMS, STYLES, engineLabel, type EngineId, type PlatformId, type StatusInfo, type StyleId } from "../shared/types";
 
 const LANGUAGES = [
   { id: "auto", label: "Détection automatique" },
@@ -34,7 +34,7 @@ export default function CreatePage() {
   const [language, setLanguage] = useState("auto");
   const [clipCount, setClipCount] = useState(5);
   const [durId, setDurId] = useState("std");
-  const [engine, setEngine] = useState<EngineId>("hyperframes");
+  const [engine, setEngine] = useState<EngineId>("remotion");
   const [options, setOptions] = useState({ captions: true, hook: true, progress: true, watermark: true });
   const [submitting, setSubmitting] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
@@ -128,7 +128,7 @@ export default function CreatePage() {
       { k: "Style", v: styleInfo.name },
       { k: "Clips", v: `${clipCount} clips` },
       { k: "Durée", v: dur.label },
-      { k: "Moteur", v: engine === "hyperframes" ? "Signature HyperFrames" : "Rapide FFmpeg" },
+      { k: "Moteur", v: engineLabel(engine) },
       { k: "Langue", v: LANGUAGES.find((l) => l.id === language)?.label || language },
     ],
     [sourceTab, url, file, platformInfo.label, styleInfo.name, clipCount, dur.label, engine, language],
@@ -395,22 +395,17 @@ export default function CreatePage() {
               <div className="field">
                 <span>Moteur de rendu</span>
                 <div className="engine-opts">
-                  <button
-                    type="button"
-                    className={`engine-opt ${engine === "hyperframes" ? "active" : ""}`}
-                    onClick={() => setEngine("hyperframes")}
-                  >
-                    <b>Signature HyperFrames</b>
-                    <small>Habillage animé complet, rendu Chromium. Recommandé.</small>
-                  </button>
-                  <button
-                    type="button"
-                    className={`engine-opt ${engine === "ffmpeg" ? "active" : ""}`}
-                    onClick={() => setEngine("ffmpeg")}
-                  >
-                    <b>Rapide FFmpeg</b>
-                    <small>Rendu direct par FFmpeg, plus léger. Idéal pour tester.</small>
-                  </button>
+                  {ENGINES_META.map((e) => (
+                    <button
+                      key={e.id}
+                      type="button"
+                      className={`engine-opt ${engine === e.id ? "active" : ""}`}
+                      onClick={() => setEngine(e.id)}
+                    >
+                      <b>{e.name}</b>
+                      <small>{e.desc}</small>
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>

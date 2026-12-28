@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type { Clip, ClipWithProject } from "../shared/types";
+import { engineLabel, type Clip, type ClipWithProject } from "../shared/types";
 import { api, ApiError } from "../lib/api";
 import { Icon, Modal, ScoreBadge, Spinner, copyText, formatDate, formatDuration, useToast } from "../lib/ui";
 
@@ -131,7 +131,7 @@ export default function ClipModal({
             <ScoreBadge score={clip.score} />
             <span>{clip.durationSec ? formatDuration(clip.durationSec) : `${Math.round(clip.endSec - clip.startSec)} s`}</span>
             {clip.width && clip.height ? <span>{clip.width}×{clip.height}</span> : null}
-            {clip.renderEngine ? <span>Moteur : {clip.renderEngine === "hyperframes" ? "HyperFrames" : "FFmpeg"}</span> : null}
+            {clip.renderEngine ? <span>Moteur : {engineLabel(clip.renderEngine)}</span> : null}
             {clip.sizeBytes ? <span>{(clip.sizeBytes / 1048576).toFixed(1)} Mo</span> : null}
           </div>
           <div className="cm-player-actions">

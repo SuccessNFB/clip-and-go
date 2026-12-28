@@ -18,11 +18,12 @@ Tout tourne dans le cloud. Rien à installer sur votre ordinateur.
 
 | Outil | Rôle dans CLIP & GO | Licence | Dépôt |
 | --- | --- | --- | --- |
-| **AutoClip** | Méthode d'analyse « hook-first » : accroche dans les 3 premières secondes, bonus mots-chiffres et questions, pénalité pour les ouvertures plates. Le score et la sélection des moments s'en inspirent. | MIT | [zhouxiaoka/autoclip](https://github.com/zhouxiaoka/autoclip) |
-| **HyperFrames** | Moteur de rendu du moteur « Signature » : chaque clip est une composition HTML/CSS/GSAP (titre d'accroche, sous-titres karaoké, barre de progression, filigrane) rendue image par image en 1080×1920 puis encodée en MP4 H.264/AAC. | Apache-2.0 | [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) |
+| **AutoClip** | Règles de score « hook-first » : accroche dans les 3 premières secondes, bonus mots-chiffres et questions, pénalité pour les ouvertures plates. Seules ces règles (regex) sont adaptées dans `src/worker/ai.ts` ; AutoClip n'est jamais exécuté (aucun résumé, aucune voix, aucun recadrage). | MIT | [zhouxiaoka/autoclip](https://github.com/zhouxiaoka/autoclip) |
+| **Remotion** | Moteur d'habillage par défaut (« Remotion Motion 4K ») : composition React sur mesure dans `runner/remotion/` (titre cinétique mot par mot, sous-titres karaoké, motifs de marque par style, filigrane avec le logo de campagne, barre de progression). L'habillage est rendu en PNG transparents **2160×3840** (4K graphique), réduit en 1080×1920 (lanczos) et composé sur la vidéo par FFmpeg. | Remotion License (gratuit ≤ 3 personnes, licence entreprise au-delà) | [remotion-dev/remotion](https://github.com/remotion-dev/remotion) |
+| **HyperFrames** | Moteur de rendu « Signature » historique (alternative au choix) : composition HTML/CSS/GSAP (titre d'accroche, sous-titres karaoké, progression, filigrane) rendue image par image en 1080×1920 puis encodée en MP4 H.264/AAC. | Apache-2.0 | [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) |
 | **Postiz** | Facteur multi-réseaux : publication immédiate ou programmée sur TikTok, Instagram (Reels), YouTube (Shorts), Facebook, X, LinkedIn, Threads, Pinterest, Telegram, Bluesky… via son API publique v1. | AGPL-3.0 | [gitroomhq/postiz-app](https://github.com/gitroomhq/postiz-app) |
 | **WhisperX** | Campagnes : sous-titres alignés mot-à-mot sur l'audio source (repli Whisper Workers AI). | BSD-2-Clause | [m-bain/whisperX](https://github.com/m-bain/whisperX) |
-| **video-use** | Campagnes : méthode de coupe des passages vides (silences, mots parasites, fondu 30 ms aux raccords). | MIT | [browser-use/video-use](https://github.com/browser-use/video-use) |
+| **video-use** | Campagnes : méthode de coupe des passages vides (silences, mots parasites, fondu 30 ms aux raccords), réécrite dans `runner/lib/campaign.mjs` ; video-use n'est pas installé ni exécuté. | MIT | [browser-use/video-use](https://github.com/browser-use/video-use) |
 | **earshot** | Campagnes : SFX générés localement sur CPU (whoosh, pop). | MIT | [Leonxlnx/earshot](https://github.com/Leonxlnx/earshot) |
 | **Openverse** | Campagnes : SFX libres (CC0 / domaine public) en secours d'earshot via l'API publique. | MIT | [WordPress/openverse](https://github.com/WordPress/openverse) |
 
@@ -32,14 +33,20 @@ Les clones de travail sont dans `vendor/` (ignorés par git). Pour les réinstal
 bash scripts/install-tools.sh
 ```
 
-Un moteur de secours **FFmpeg + ASS** est aussi disponible (choix « Rapide FFmpeg » dans l'éditeur de projet),
-et une copie du template Cloudflare HyperFrames est conservée dans `vendor/hyperframes-cloudflare-template`.
+Le rendu utilise les paquets npm de `runner/` (`remotion`, `@remotion/bundler`, `@remotion/renderer`, `react`) ; le
+navigateur Chrome Headless Shell de Remotion s'installe avec `cd runner && npx remotion browser ensure` (déjà fait
+par le workflow GitHub Actions). Un moteur de secours **FFmpeg + ASS** est aussi disponible (choix « Rapide FFmpeg »
+dans l'éditeur de projet), et une copie du template Cloudflare HyperFrames est conservée dans
+`vendor/hyperframes-cloudflare-template`.
 
 👉 **Quoi brancher pour publier sur chaque réseau : [docs/POSTIZ.md](docs/POSTIZ.md)** (et dans l'application,
 onglet **Connexions**).
 
-👉 **Campagnes (brief et fichiers en stockage privé Cloudflare — rien dans le dépôt public —, option « Sans voix-off »,
-WhisperX / video-use / earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
+👉 **Campagnes (brief et fichiers en stockage privé Cloudflare — rien dans le dépôt public —, campagne stricte,
+option « Sans voix-off », Remotion 4K, WhisperX / earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
+
+👉 **Conformité anti-IA en campagne stricte (AutoClip, video-use, LLM, TTS, recadrage) :
+[docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md)**.
 
 ---
 
@@ -58,7 +65,7 @@ WhisperX / video-use / earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES
               ▼                                                    │
 ┌──────────────────────── GitHub Actions « render-worker.yml » ─────────────────────────────────┐
 │  runner/worker.mjs : claim → téléchargement (yt-dlp ou KV) → transcription → analyse → rendu   │
-│  runner/lib/render.mjs : FFmpeg (base 9:16) + HyperFrames (habillage) ou fallback ASS           │
+│  runner/lib/render.mjs : FFmpeg (base 9:16) + Remotion (habillage 4K), HyperFrames ou ASS     │
 │  publication des MP4 + covers en GitHub Releases publiques (tag media-<projectId>)             │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
               │
@@ -69,7 +76,7 @@ WhisperX / video-use / earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES
 ### Le rendu : gratuit et automatique (rien à payer)
 
 CLIP & GO tourne uniquement sur des offres **gratuites** : le Worker, D1, KV et Workers AI sont sur le plan Free
-de Cloudflare ; le rendu (FFmpeg + HyperFrames + WhisperX + earshot) tourne dans **GitHub Actions**, gratuit sur
+de Cloudflare ; le rendu (FFmpeg + Remotion + HyperFrames + WhisperX + earshot) tourne dans **GitHub Actions**, gratuit sur
 un dépôt public ; les MP4 sont stockés dans les **GitHub Releases** du dépôt.
 
 **Vous n'avez rien à payer, rien à installer et rien à lancer à la main.** Chaque génération réveille le moteur
@@ -95,12 +102,18 @@ le cerveau du studio et GitHub Actions son moteur de rendu.
 3. **Source** : téléchargement par `yt-dlp` (3 stratégies) ou reconstruction depuis les morceaux KV.
 4. **Transcription** : audio extrait en segments de ~10 min, envoyés à `POST /api/runner/projects/:id/transcribe`
    → Whisper large-v3-turbo → mots horodatés (avec offsets).
-5. **Analyse** : `POST /api/runner/projects/:id/analyze` → prompt hook-first (AutoClip) → jusqu'à 10 clips
-   avec titre, hook, légende, hashtags, citation, justification, score global et 4 sous-scores.
+5. **Analyse** : `POST /api/runner/projects/:id/analyze` → jusqu'à 10 clips avec titre, hook, légende, hashtags,
+   citation, justification, score global et 4 sous-scores. En **campagne stricte**, le Worker force une analyse
+   extractive sans LLM (règles de score hook-first adaptées d'AutoClip + phrases mot pour mot de la transcription).
 6. **Rendu** : pour chaque clip, `renderClip()` :
-   - base 1080×1920 : recadrage `cover` si la source est déjà verticale, sinon fond flouté + vidéo centrée ;
+   - base 1080×1920 : cadrage déterministe FFmpeg (`cover` si la source est déjà verticale, sinon fond flouté +
+     vidéo centrée), audio original ou mix ;
+   - moteur **Remotion** (défaut) : composition React sur mesure (`runner/remotion/`) — titre cinétique mot par mot,
+     sous-titres karaoké, motifs de marque par style, filigrane (logo `raw/` si fourni), barre de progression —
+     rendue en PNG transparents **2160×3840** (4K graphique) puis réduite en 1080×1920 (lanczos) et composée sur la
+     vidéo ;
    - moteur **HyperFrames** : composition HTML/GSAP + polices Anton/Inter/@fontsource, rendu Chromium, MP4 H.264/AAC ;
-   - moteur **FFmpeg** : incrustation ASS (sous-titres karaoké, titre) ;
+   - moteur **FFmpeg** : incrustation ASS (sous-titres karaoké, titre), aussi secours si Remotion/HyperFrames échoue ;
    - cover JPG extraite pour la vignette.
 7. **Publication** : dépôt GitHub Release `media-<projectId>` (assets `clip-N-<projectId>.mp4`, `cover-N-<projectId>.jpg`),
    puis `POST /api/runner/projects/:id/complete`. Les morceaux KV sont nettoyés.
@@ -114,7 +127,7 @@ le cerveau du studio et GitHub Actions son moteur de rendu.
 | Onglet | Rôle |
 | --- | --- |
 | **Créer** | Lien vidéo ou import (MP4, MOV, MKV, WEBM — 400 Mo max), plateforme cible, 3 à 10 clips, durée (15–30 s à 45–75 s), 4 styles, langue, moteur, options d'habillage. |
-| **Campagnes** | Espace **privé** du studio : brief en base D1 (`brief.json`), fichiers `raw/`, `refs/`, `proofs/` et manifestes de rendu en Cloudflare KV — rien n'est commité dans le dépôt GitHub public. Brief éditable (CPM, géo, tags, logo, interdictions, comptes, lien Drive, preuve J+3), option « Sans voix-off » (`"voiceover": false`), dépôt d'images et de vidéos par glisser-déposer, génération qui ne lit que le brief et `raw/`. Guide : [docs/CAMPAGNES.md](docs/CAMPAGNES.md). |
+| **Campagnes** | Espace **privé** du studio : brief en base D1 (`brief.json`), fichiers `raw/`, `refs/`, `proofs/` et manifestes de rendu en Cloudflare KV — rien n'est commité dans le dépôt GitHub public. Brief éditable (CPM, géo, tags, logo, interdictions, comptes, lien Drive, preuve J+3), **campagne stricte** par défaut (`"strict": true` : zéro IA ajoutée — pas de texte LLM, pas de voix-off IA, pas de recadrage IA), option « Sans voix-off » (`"voiceover": false`), dépôt d'images et de vidéos par glisser-déposer, génération qui ne lit que le brief et `raw/`, habillage Remotion 4K avec le logo de la campagne. Guides : [docs/CAMPAGNES.md](docs/CAMPAGNES.md) · [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md). |
 | **Projets** | Suivi en temps réel (file, téléchargement, transcription, analyse, rendu), reprise, suppression. |
 | **Bibliothèque** | Tous les clips rendus, filtres par plateforme, tri par date ou score, lecteur, édition du titre / hook / légende / hashtags, téléchargement MP4, copie de légende, suppression. |
 | **Publier** | Connexion Postiz (Cloud ou self-hosted), test de la clé, liste des chaînes, file de publication (programmé / publié / erreur). |
@@ -124,7 +137,7 @@ le cerveau du studio et GitHub Actions son moteur de rendu.
 
 - 3 projets actifs en file au maximum ;
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
-- rendu : compter 1 à 2 minutes par clip en moteur Signature (HyperFrames) sur un runner GitHub hébergé ;
+- rendu : compter environ 1 à 3 minutes par clip avec Remotion Motion 4K (2160×3840 supersamplé) sur un runner GitHub hébergé, 1 à 2 minutes avec HyperFrames (le bundle Remotion est réutilisé pour tous les clips d'une session) ;
 - les vidéos sources et transcriptions restent dans D1/KV : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
   releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet ;
@@ -139,7 +152,8 @@ Prérequis : Node 20+, un compte Cloudflare authentifié avec Wrangler (`npx wra
 
 ```bash
 npm install                    # dépendances du Worker + de l'interface
-(cd runner && npm install)     # dépendances du moteur de rendu (HyperFrames, fonts, GSAP)
+(cd runner && npm install)     # dépendances du moteur de rendu (Remotion, React, HyperFrames, fonts, GSAP)
+(cd runner && npx remotion browser ensure) # Chrome Headless Shell pour Remotion (une fois, ~100 Mo)
 cp .dev.vars.example .dev.vars # secrets locaux pour `wrangler dev` (à compléter)
 npm run db:migrate:local       # crée les tables dans la D1 locale
 npm run build                  # typecheck + build de l'interface dans dist/
@@ -152,7 +166,8 @@ Test local du moteur de rendu (sans Cloudflare) :
 
 ```bash
 cd runner
-node test-local.mjs /chemin/vers/source.mp4 /chemin/vers/words.json neon hyperframes /tmp/out
+node test-local.mjs /chemin/vers/source.mp4 /chemin/vers/words.json neon remotion /tmp/out
+# REMOTION_SCALE=1 accélère les tests locaux (1080×1920 au lieu de 2160×3840) ; moteurs : remotion | hyperframes | ffmpeg
 ```
 
 ### Configuration Cloudflare
@@ -217,6 +232,7 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 - `GET /api/runner/ping` · `POST /api/runner/claim`
 - `GET /api/runner/projects/:id/source?chunk=N`
 - `POST /api/runner/projects/:id/progress` · `/transcribe` · `/tts` · `/analyze` · `/complete` · `/fail`
+  (`/tts` → `403` sur campagne stricte ou « Sans voix-off » ; `/analyze` force le mode extractif sans LLM en campagne stricte)
 - `GET /api/runner/campaigns/:campaignId/brief` · `GET /api/runner/campaigns/:campaignId/files` · `GET /api/runner/campaigns/:campaignId/files/:fileId/chunk?index=N`
 
 ---
@@ -230,6 +246,9 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 - Les campagnes (brief, comptes, liens Drive, rushes, références, preuves, manifestes) sont stockées uniquement dans
   D1 et KV ; l'API du studio exige la session et l'API runner exige `RUNNER_SECRET`. Aucun de ces fichiers n'est
   écrit dans le dépôt GitHub public.
+- Campagne stricte : analyse sans LLM et 100 % extractive, TTS refusé (`403`), cadrage FFmpeg déterministe ; la
+  preuve est enregistrée dans le manifeste privé (`strict`, `compliance`, `graphics`). Détail :
+  [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md).
 - Les clips finaux sont publics (GitHub Releases) : n'importez que des contenus que vous avez le droit de publier.
 
 ---
@@ -253,6 +272,8 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 ## 8. Licence
 
 Code du studio : **MIT** (voir `LICENSE`). Les projets tiers intégrés ou appelés conservent leurs licences :
-AutoClip (MIT), HyperFrames (Apache-2.0), Postiz (AGPL-3.0), WhisperX (BSD-2-Clause), video-use (MIT), earshot
-(MIT), Openverse (MIT ; les effets téléchargés sont CC0 / domaine public ou CC-BY avec crédit dans le manifeste).
+AutoClip (MIT), Remotion (Remotion License : gratuit pour les personnes et organisations jusqu'à 3 personnes,
+licence entreprise requise au-delà), HyperFrames (Apache-2.0), Postiz (AGPL-3.0), WhisperX (BSD-2-Clause),
+video-use (MIT ; méthode adaptée uniquement), earshot (MIT), Openverse (MIT ; les effets téléchargés sont CC0 /
+domaine public ou CC-BY avec crédit dans le manifeste).
 Si vous hébergez et modifiez Postiz, l'AGPL-3.0 s'applique à votre instance Postiz.

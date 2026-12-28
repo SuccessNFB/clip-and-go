@@ -58,6 +58,7 @@ Exemple de fichier pré-rempli :
   "name": "Démo Campagne Sans Voix-off",
   "createdAt": "2026-12-28T18:26:01.000Z",
   "updatedAt": "2026-12-28T18:26:01.000Z",
+  "strict": true,
   "voiceover": false,
   "cpm": 2.5,
   "geo": ["FR", "BE"],
@@ -69,7 +70,7 @@ Exemple de fichier pré-rempli :
   "proofJ3": { "dueDate": "2026-12-31", "done": false, "note": "Captures TikTok à J+3" },
   "platform": "tiktok",
   "style": "neon",
-  "engine": "hyperframes",
+  "engine": "remotion",
   "language": "fr",
   "clipCount": 2,
   "minDur": 10,
@@ -82,7 +83,8 @@ Exemple de fichier pré-rempli :
 
 | Champ | Rôle |
 | --- | --- |
-| `voiceover` | `false` = **Sans voix-off** (voir ci-dessous). `true` = voix-off IA autorisée. |
+| `strict` | `true` = **Campagne stricte** (défaut) : zéro IA ajoutée — aucun texte réécrit par LLM, aucune voix-off IA, aucun recadrage IA. Voir ci-dessous et [CONFORMITE-IA.md](CONFORMITE-IA.md). |
+| `voiceover` | `false` = **Sans voix-off** (forcé quand `strict` est vrai). `true` = voix-off IA autorisée (campagne non stricte uniquement). |
 | `cpm` | CPM cible en € pour 1 000 vues : donné au LLM pour privilégier les accroches qui retiennent et convertissent. |
 | `geo` | Pays cibles (codes) : donné au LLM. |
 | `tags` | Hashtags imposés : ajoutés en priorité dans les hashtags et la légende de chaque clip. |
@@ -91,7 +93,7 @@ Exemple de fichier pré-rempli :
 | `accounts` | Comptes de diffusion (`{network, handle}`) : transmis au LLM pour le ton. |
 | `driveUrl` | Lien du dossier Drive de travail (information, conservé dans le brief). |
 | `proofJ3` | Preuve à J+3 : `dueDate` (date attendue, pré-remplie à +3 jours), `done` (fournie), `note`. Les captures se déposent dans `proofs/`. |
-| `platform`, `style`, `engine`, `language`, `clipCount`, `minDur`, `maxDur` | Réglages de rendu (TikTok/Reels/Shorts, 4 styles, HyperFrames ou FFmpeg, langue, 1–10 clips, durées). |
+| `platform`, `style`, `engine`, `language`, `clipCount`, `minDur`, `maxDur` | Réglages de rendu (TikTok/Reels/Shorts, 4 styles, `remotion` par défaut, `hyperframes` ou `ffmpeg`, langue, 1–10 clips, durées). |
 | `cutSilences` | `true` : coupe les passages vides (silences ≥ 0,55 s + mots parasites) avant l'analyse. |
 | `sfx` | `true` : ajoute des effets sonores (whoosh à l'arrivée du titre, pop sur l'accroche). |
 | `music` | Fichier audio du dossier `raw/` à mixer en fond (boucle, volume bas, fondu). Vide = aucune musique. |
@@ -99,15 +101,44 @@ Exemple de fichier pré-rempli :
 Chaque champ est modifiable sur la page de la campagne ; **Enregistrer le brief** réécrit le brief dans la base
 privée D1 (aucun commit GitHub) puis la génération suivante l'utilise tel quel.
 
+## Campagne stricte (conformité anti-IA)
+
+L'interrupteur **Campagne stricte (zéro IA ajoutée)** est activé par défaut sur toute nouvelle campagne. Il
+écrit `"strict": true` dans `brief.json`. Détail complet et vérifications : [CONFORMITE-IA.md](CONFORMITE-IA.md).
+
+Quand `"strict": true` :
+
+- **aucun résumé ni texte réécrit par IA** : le LLM d'analyse n'est jamais appelé ; la sélection des moments
+  utilise les règles de score « hook-first » (adaptées d'AutoClip, sans exécuter AutoClip) et le titre,
+  l'accroche, la citation et la légende sont tirés **mot pour mot de la transcription** (plus les hashtags du
+  brief) ;
+- **aucune voix-off IA** : `voiceover` est forcé à `false` ; le runner n'appelle pas la route TTS et celle-ci
+  répond `403` côté Worker ;
+- **aucun recadrage IA** : cadrage FFmpeg déterministe (`cover` si la source est verticale, sinon fond flouté +
+  vidéo centrée) ;
+- **AutoClip** n'apporte que ses règles de score (regex, aucun texte généré) et **video-use** que la coupe des
+  silences et mots parasites (audio original coupé avec la vidéo, fondu 30 ms) — aucun des deux n'est exécuté
+  comme outil ;
+- le manifeste privé enregistre la preuve : `strict: true`, `compliance.aiSummary: "disabled…"`,
+  `tts: "disabled"`, `compliance.aiReframe: "disabled…"`.
+
+Seule la **transcription** (WhisperX, sinon Whisper) reste un modèle de reconnaissance vocale : elle sert à
+horodater les mots affichés, sans les réécrire.
+
+Pour autoriser l'IA éditoriale (sélection + rédaction du titre, de l'accroche et de la légende), désactivez
+**Campagne stricte** dans le brief. Un ancien brief sans champ `strict` mais avec `"voiceover": false` est
+traité comme strict.
+
 ## Option « Sans voix-off »
 
 La case (interrupteur) **Sans voix-off** est présente à la création et sur la page de la campagne. Coché, elle
-écrit `"voiceover": false` dans `brief.json`.
+écrit `"voiceover": false` dans `brief.json`. En campagne stricte, elle est verrouillée sur « Sans voix-off ».
 
 Quand `"voiceover": false` :
 
 - **aucun TTS ni voix-off IA n'est généré, demandé ou ajouté** : le moteur ne construit pas de piste voix-off
-  (le manifeste de rendu note `"tts": "disabled"`), la route TTS du Worker n'est jamais appelée ;
+  (le manifeste de rendu note `"tts": "disabled"`), la route TTS du Worker n'est jamais appelée et répond `403`
+  pour ces campagnes ;
 - l'audio est **celui du rush**, tel quel (la coupe des passages vides garde la vidéo et l'audio solidaires, avec
   un fondu de 30 ms aux raccords) ; si `music` est défini, la musique d'ambiance du dossier `raw/` est mixée à
   faible volume sous l'audio original ;
@@ -115,10 +146,10 @@ Quand `"voiceover": false` :
   (WhisperX, sinon Whisper), puis leurs temps sont décalés exactement comme l'audio quand des passages vides sont
   coupés.
 
-Quand `"voiceover": true` (case décochée) : la voix-off IA est autorisée. Le moteur demande alors au Worker une
-courte synthèse de l'accroche (Workers AI, anglais et espagnol uniquement aujourd'hui) et la mixe au début du
-clip en baissant l'audio original (ducking à 16 %). Si la langue n'est pas prise en charge, le clip garde l'audio
-original et le manifeste l'indique (`"tts": "unavailable"`).
+Quand `"voiceover": true` (case décochée, campagne non stricte uniquement) : la voix-off IA est autorisée. Le
+moteur demande alors au Worker une courte synthèse de l'accroche (Workers AI, anglais et espagnol uniquement
+aujourd'hui) et la mixe au début du clip en baissant l'audio original (ducking à 16 %). Si la langue n'est pas
+prise en charge, le clip garde l'audio original et le manifeste l'indique (`"tts": "unavailable"`).
 
 ## Lancer une génération
 
@@ -128,19 +159,27 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
 2. Le runner demande le brief et la liste des fichiers `raw/` à l'API du Worker, télécharge les morceaux KV dans
    un dossier temporaire (`raw/`), puis liste uniquement ce dossier.
 3. Pour chaque vidéo de `raw/` (4 max, 10 clips au total) :
-   - **sous-titres WhisperX** (alignement mot-à-mot sur l'audio source) — repli Whisper Workers AI si WhisperX
-     n'est pas disponible ou échoue ;
-   - **coupe des passages vides** (méthode *video-use*) : silences ≥ 0,55 s et mots parasites (`euh`, `hum`, `um`…)
-     retirés sur les frontières de mots, marge 60 ms avant / 100 ms après, fondu audio 30 ms, garde-fous (coupe
-     ignorée si trop agressive) ; les mots sont remappés sur la nouvelle timeline ;
-   - **analyse** : le brief (CPM, géo, tags, comptes, interdictions) est transmis au LLM ; les tags imposés sont
+   - **sous-titres WhisperX** (alignement mot-à-mot sur l'audio source, mots verbatim) — repli Whisper Workers AI
+     si WhisperX n'est pas disponible ou échoue ;
+   - **coupe des passages vides** (méthode *video-use*, réécrite localement, sans exécuter video-use) : silences
+     ≥ 0,55 s et mots parasites (`euh`, `hum`, `um`…) retirés sur les frontières de mots, marge 60 ms avant /
+     100 ms après, fondu audio 30 ms, garde-fous (coupe ignorée si trop agressive) ; les mots sont remappés sur la
+     nouvelle timeline ;
+   - **analyse** : en campagne **stricte**, aucun LLM n'est appelé — sélection par règles de score et textes
+     extractifs (phrases mot pour mot de la transcription) ; en campagne non stricte, le brief (CPM, géo, tags,
+     comptes, interdictions) est transmis au LLM qui rédige titre, accroche et légende ; les tags imposés sont
      fusionnés dans les hashtags et la légende ;
    - **SFX** : *earshot* rend les effets localement (whoosh, pop) ; sinon *Openverse* en télécharge sous licence
      CC0 / domaine public (crédit dans le manifeste) ;
    - **mixage audio** : audio original (+ musique d'ambiance + SFX + voix-off IA uniquement si autorisée) ;
-   - **rendu** HyperFrames ou FFmpeg en 1080×1920, publication des MP4 et covers.
-4. Fin : le manifeste de rendu (clips, moteur, `voiceover`, `tts`, `music`, `sfx`, crédits, coupe, source de
-   transcription) est écrit dans le stockage privé KV (`manifest/<projet>`), la campagne passe en **Clips prêts** et
+   - **rendu** : par défaut **Remotion Motion 4K** — habillage motion design sur mesure (titre cinétique mot par
+     mot, sous-titres karaoké, motifs de marque par style, filigrane avec le logo `raw/` si fourni, barre de
+     progression) rendu en PNG transparents **2160×3840** puis réduit en 1080×1920 (lanczos) et composé sur la
+     vidéo ; au choix **HyperFrames** (HTML/CSS/GSAP) ou **FFmpeg** (ASS), avec bascule FFmpeg/ASS en secours ;
+     publication des MP4 et covers.
+4. Fin : le manifeste de rendu (clips, moteur, `strict`, `compliance`, `graphics` (moteur + cadrage),
+   `voiceover`, `tts`, `music`, `sfx`, crédits, coupe, source de transcription) est écrit dans le stockage privé KV
+   (`manifest/<projet>`), la campagne passe en **Clips prêts** et
    les clips sont dans **Bibliothèque** et sur la page du projet. Les MP4 et couvertures sont publiés dans les
    releases GitHub du dépôt (contenu public destiné aux réseaux).
 
@@ -148,8 +187,10 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
 
 | Outil | Rôle | Licence | Dépôt |
 | --- | --- | --- | --- |
+| **Remotion** | Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque, logo, progression), graphismes rendus en 2160×3840 (4K) puis réduits en 1080×1920. | Remotion License (gratuit ≤ 3 personnes, licence entreprise au-delà) | [remotion-dev/remotion](https://github.com/remotion-dev/remotion) |
 | **WhisperX** | Sous-titres : alignement mot-à-mot sur l'audio source (repli Whisper Workers AI). | BSD-2-Clause | [m-bain/whisperX](https://github.com/m-bain/whisperX) |
-| **video-use** | Méthode de coupe des passages vides (silences, mots parasites, fondu 30 ms aux raccords). | MIT | [browser-use/video-use](https://github.com/browser-use/video-use) |
+| **video-use** | Méthode de coupe des passages vides (silences, mots parasites, fondu 30 ms aux raccords), réécrite dans `runner/lib/campaign.mjs` ; video-use n'est pas exécuté. | MIT | [browser-use/video-use](https://github.com/browser-use/video-use) |
+| **AutoClip** | Règles de score « hook-first » adaptées en regex dans `src/worker/ai.ts` ; AutoClip n'est pas exécuté (aucun résumé, voix ou recadrage). | MIT | [zhouxiaoka/autoclip](https://github.com/zhouxiaoka/autoclip) |
 | **earshot** | SFX générés localement sur CPU (banque whoosh / pop). | MIT | [Leonxlnx/earshot](https://github.com/Leonxlnx/earshot) |
 | **Openverse** | SFX libres (CC0 / domaine public) en secours d'earshot, via l'API publique `api.openverse.org`. | MIT | [WordPress/openverse](https://github.com/WordPress/openverse) |
 
@@ -172,7 +213,7 @@ Runner (Bearer `RUNNER_SECRET`) :
 
 - `GET /api/runner/campaigns/:campaignId/brief`
 - `GET /api/runner/campaigns/:campaignId/files` · `GET /api/runner/campaigns/:campaignId/files/:fileId/chunk?index=N`
-- `POST /api/runner/projects/:id/tts` (voix-off IA, jamais appelée si `"voiceover": false`)
+- `POST /api/runner/projects/:id/tts` (voix-off IA ; `403` si campagne stricte ou `"voiceover": false`)
 - `/transcribe`, `/analyze` (champs `brief`, `append`, `idxOffset`), `/complete` (champ `meta`), `/fail`
 
 ## Reprendre une ancienne instance (fichiers dans git)

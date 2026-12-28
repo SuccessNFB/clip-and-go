@@ -101,6 +101,11 @@ export default function CampaignsPage() {
                 <h2 className="proj-title">{c.name}</h2>
                 <code className="cf-path">privé · {c.slug}/</code>
                 <div className="cf-badges">
+                  {brief && (brief.strict === true || (brief.strict === undefined && brief.voiceover === false)) && (
+                    <span className="cf-badge off">
+                      <Icon name="shield" size={13} /> Campagne stricte
+                    </span>
+                  )}
                   {brief && (
                     <span className={`cf-badge ${brief.voiceover === false ? "off" : "on"}`}>
                       <Icon name={brief.voiceover === false ? "shield" : "zap"} size={13} />

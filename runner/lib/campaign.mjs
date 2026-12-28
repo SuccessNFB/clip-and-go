@@ -1,12 +1,15 @@
-// Campagne « brief-first » : la génération lit UNIQUEMENT campaigns/<slug>/brief.json
-// et les rushes du dossier campaigns/<slug>/raw/.
+// Campagne « brief-first » : la génération lit UNIQUEMENT le brief (stockage privé)
+// et les rushes du dossier raw/ de la campagne.
 //
+// Conformité anti-IA (campagnes strictes) : ce module n'injecte aucun résumé, aucune voix
+// et aucun recadrage IA.
 // - Coupe des passages vides / mots parasites : méthode adaptée de video-use (MIT,
 //   https://github.com/browser-use/video-use) : coupes sur les frontières de mots,
 //   silences >= 0,55 s retirés, marge 60 ms avant / 100 ms après, fondu audio 30 ms
-//   à chaque raccord.
+//   à chaque raccord. Audio original conservé et coupé avec la vidéo (aucun autre traitement).
 // - Sous-titres : WhisperX (https://github.com/m-bain/whisperX) pour l'alignement
 //   mot-à-mot sur l'audio source ; repli Whisper Workers AI si indisponible.
+//   Aucun texte n'est réécrit : les mots affichés sont ceux prononcés.
 
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat } from "node:fs/promises";
@@ -18,7 +21,7 @@ const AUDIO_EXT_RE = /\.(mp3|wav|m4a|aac|ogg|flac)$/i;
 const FILLER_RE = /^(euh+|heu+m?|hum+|hmm+|heum|um+|uh+|erm+|mm+|mmm+|ben|bah)$/i;
 const PLATFORMS = ["tiktok", "reels", "shorts"];
 const STYLES = ["neon", "clean", "emerald", "street"];
-const ENGINES = ["hyperframes", "ffmpeg"];
+const ENGINES = ["remotion", "hyperframes", "ffmpeg"];
 
 function round3(n) {
   return Math.round(n * 1000) / 1000;
@@ -53,11 +56,18 @@ export function normalizeBrief(raw, fallbackSlug = "") {
   let maxDur = clampInt(b.maxDur, 60, 12, 120);
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
   const lang = String(b.language ?? "auto").toLowerCase();
+  // Campagne stricte : zéro IA ajoutée (aucun texte réécrit par LLM, aucune voix-off IA, aucun recadrage IA).
+  // - "strict": true explicite → strict ;
+  // - "strict" absent + "voiceover": false (anciens briefs « Sans voix-off ») → strict ;
+  // - sinon → non strict (la voix-off IA reste soumise à "voiceover").
+  const strict = b.strict === true || (b.strict === undefined && b.voiceover === false);
   return {
     slug: String(b.slug || fallbackSlug || ""),
     name: String(b.name || b.slug || fallbackSlug || "Campagne").slice(0, 120),
-    // false UNIQUEMENT si le brief dit explicitement "voiceover": false (case « Sans voix-off »).
-    voiceover: b.voiceover === false ? false : true,
+    // En campagne stricte, la voix-off IA est toujours désactivée.
+    strict,
+    // false UNIQUEMENT si le brief dit explicitement "voiceover": false (ou si la campagne est stricte).
+    voiceover: strict ? false : b.voiceover !== false,
     cpm: b.cpm != null && Number.isFinite(Number(b.cpm)) ? Number(b.cpm) : null,
     geo: strList(b.geo, 12),
     tags: strList(b.tags, 15).map((t) => (t.startsWith("#") ? t : `#${t}`)),
@@ -72,7 +82,7 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     music: rawBasename(b.music),
     platform: PLATFORMS.includes(b.platform) ? b.platform : "tiktok",
     style: STYLES.includes(b.style) ? b.style : "neon",
-    engine: ENGINES.includes(b.engine) ? b.engine : "hyperframes",
+    engine: ENGINES.includes(b.engine) ? b.engine : "remotion",
     language: /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(lang) ? lang : "auto",
     clipCount: clampInt(b.clipCount, 5, 1, 10),
     minDur,

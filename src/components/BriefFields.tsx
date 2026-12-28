@@ -2,6 +2,7 @@ import React from "react";
 import { Icon } from "../lib/ui";
 import {
   DURATIONS,
+  ENGINES_META,
   PLATFORMS,
   STYLES,
   type CampaignBrief,
@@ -26,6 +27,8 @@ const LANGUAGES = [
 
 export interface BriefForm {
   name: string;
+  /** Campagne stricte : true → brief.json "strict": true (aucun texte LLM, aucune voix-off IA, aucun recadrage IA). */
+  strict: boolean;
   /** Case « Sans voix-off » : true → brief.json "voiceover": false (aucun TTS). */
   noVoiceover: boolean;
   cpm: string;
@@ -51,6 +54,7 @@ export interface BriefForm {
 
 export const DEFAULT_BRIEF_FORM: BriefForm = {
   name: "",
+  strict: true,
   noVoiceover: true,
   cpm: "",
   geo: "FR",
@@ -64,7 +68,7 @@ export const DEFAULT_BRIEF_FORM: BriefForm = {
   proofNote: "",
   platform: "tiktok",
   style: "neon",
-  engine: "hyperframes",
+  engine: "remotion",
   language: "auto",
   clipCount: 5,
   durId: "std",
@@ -98,6 +102,7 @@ export function briefToForm(brief: CampaignBrief): BriefForm {
   const dur = DURATIONS.find((d) => d.min === brief.minDur && d.max === brief.maxDur) || DURATIONS.find((d) => d.min === brief.minDur) || DURATIONS[1];
   return {
     name: brief.name,
+    strict: typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false,
     noVoiceover: brief.voiceover === false,
     cpm: brief.cpm != null ? String(brief.cpm) : "",
     geo: brief.geo.join(", "),
@@ -127,7 +132,8 @@ export function formToBriefInput(form: BriefForm): CampaignBriefInput {
   const cpmNum = cpmRaw === "" ? null : Number(cpmRaw);
   return {
     name: form.name.trim(),
-    voiceover: !form.noVoiceover,
+    strict: form.strict,
+    voiceover: form.strict ? false : !form.noVoiceover,
     cpm: cpmNum != null && Number.isFinite(cpmNum) ? cpmNum : null,
     geo: splitList(form.geo),
     tags: splitList(form.tags),
@@ -193,28 +199,58 @@ export default function BriefFields({
         </div>
       )}
 
-      {/* Option « Sans voix-off » → brief.json "voiceover": false */}
-      <div className={`vo-card ${form.noVoiceover ? "off" : "on"}`}>
+      {/* Campagne stricte → brief.json "strict": true : zéro IA ajoutée */}
+      <div className={`vo-card strict-card ${form.strict ? "off" : "on"}`}>
         <button
           type="button"
           role="switch"
-          aria-checked={form.noVoiceover}
-          aria-label="Sans voix-off"
-          className={`switch ${form.noVoiceover ? "checked" : ""}`}
-          onClick={() => onChange({ noVoiceover: !form.noVoiceover })}
+          aria-checked={form.strict}
+          aria-label="Campagne stricte"
+          className={`switch ${form.strict ? "checked" : ""}`}
+          onClick={() => onChange({ strict: !form.strict })}
         >
           <i />
         </button>
         <div className="vo-copy">
           <b>
-            <Icon name={form.noVoiceover ? "shield" : "zap"} size={15} /> Sans voix-off
+            <Icon name="shield" size={15} /> Campagne stricte (zéro IA ajoutée)
           </b>
           <small>
-            {form.noVoiceover
-              ? "Activé : aucun TTS ni voix-off IA n'est généré ou ajouté. Seul l'audio original du rush est gardé (ou la musique d'ambiance définie), et les sous-titres restent synchronisés sur l'audio source."
-              : "Désactivé : la voix-off IA est autorisée. Elle lit l'accroche au début du clip (l'audio original est baissé le temps de la voix), quand la langue est prise en charge."}
+            {form.strict
+              ? "Activée : aucun texte réécrit par IA (titre, accroche et légende tirés mot pour mot de la transcription), aucune voix-off IA, aucun recadrage IA. AutoClip (règles de score) et video-use (coupe des silences) n'ajoutent rien d'autre ; l'habillage est rendu par Remotion."
+              : "Désactivée : l'IA peut sélectionner les moments et rédiger titre, accroche et légende. La voix-off IA reste soumise à l'option ci-dessous."}
           </small>
-          <code>brief.json → "voiceover": {form.noVoiceover ? "false" : "true"}</code>
+          <code>brief.json → "strict": {form.strict ? "true" : "false"}</code>
+        </div>
+      </div>
+
+      {/* Option « Sans voix-off » → brief.json "voiceover": false (forcée en campagne stricte) */}
+      <div className={`vo-card ${form.strict || form.noVoiceover ? "off" : "on"} ${form.strict ? "vo-locked" : ""}`}>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={form.strict || form.noVoiceover}
+          aria-label="Sans voix-off"
+          disabled={form.strict}
+          className={`switch ${form.strict || form.noVoiceover ? "checked" : ""}`}
+          onClick={() => {
+            if (!form.strict) onChange({ noVoiceover: !form.noVoiceover });
+          }}
+        >
+          <i />
+        </button>
+        <div className="vo-copy">
+          <b>
+            <Icon name={form.strict || form.noVoiceover ? "shield" : "zap"} size={15} /> Sans voix-off
+          </b>
+          <small>
+            {form.strict
+              ? "Forcée par la campagne stricte : aucun TTS ni voix-off IA n'est généré ou ajouté. Seul l'audio original du rush est gardé (ou la musique d'ambiance définie), et les sous-titres restent synchronisés sur l'audio source."
+              : form.noVoiceover
+                ? "Activé : aucun TTS ni voix-off IA n'est généré ou ajouté. Seul l'audio original du rush est gardé (ou la musique d'ambiance définie), et les sous-titres restent synchronisés sur l'audio source."
+                : "Désactivé : la voix-off IA est autorisée. Elle lit l'accroche au début du clip (l'audio original est baissé le temps de la voix), quand la langue est prise en charge."}
+          </small>
+          <code>brief.json → "voiceover": {form.strict || form.noVoiceover ? "false" : "true"}</code>
         </div>
       </div>
 
@@ -353,9 +389,13 @@ export default function BriefFields({
         <label className="field">
           <span>Moteur de rendu</span>
           <select value={form.engine} onChange={(e) => onChange({ engine: e.target.value as EngineId })}>
-            <option value="hyperframes">Signature HyperFrames</option>
-            <option value="ffmpeg">Rapide FFmpeg</option>
+            {ENGINES_META.map((e) => (
+              <option key={e.id} value={e.id}>
+                {e.name}
+              </option>
+            ))}
           </select>
+          <small className="field-hint">Remotion Motion 4K : habillage motion design sur mesure, rendu en 2160×3840 puis réduit en 1080×1920.</small>
         </label>
       </div>
 

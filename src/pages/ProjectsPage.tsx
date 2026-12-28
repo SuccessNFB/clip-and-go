@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Icon, PlatformTag, STATUS_LABELS, StatusPill, StyleSwatch, formatDuration, timeAgo, useToast } from "../lib/ui";
-import { ACTIVE_CLIP_STATUSES, type Project } from "../shared/types";
+import { ACTIVE_CLIP_STATUSES, engineShort, type Project } from "../shared/types";
 
 export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -111,7 +111,7 @@ export default function ProjectsPage() {
                     <Icon name="clock" size={14} /> {p.durationSec ? formatDuration(p.durationSec) : "—"}
                   </span>
                   <span>
-                    <Icon name="layers" size={14} /> {p.engine === "hyperframes" ? "HyperFrames" : "FFmpeg"}
+                    <Icon name="layers" size={14} /> {engineShort(p.engine)}
                   </span>
                 </div>
                 {isActive ? (

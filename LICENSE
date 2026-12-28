@@ -26,5 +26,9 @@ Note : ce dépôt intègre ou s'appuie sur des projets tiers qui conservent leur
 propres licences :
 - AutoClip (zhouxiaoka/autoclip) — MIT
 - HyperFrames (heygen-com/hyperframes) — Apache-2.0
+- Remotion (remotion-dev/remotion) — Remotion License (gratuit pour les personnes
+  et organisations jusqu'à 3 personnes ; licence entreprise requise au-delà)
 - Postiz (gitroomhq/postiz-app) — AGPL-3.0
+- WhisperX (m-bain/whisperX) — BSD-2-Clause
+- video-use (browser-use/video-use) — MIT (méthode adaptée uniquement)
 Voir leurs dépôts respectifs et le dossier vendor/ pour les textes complets.

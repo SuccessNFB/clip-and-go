@@ -1,7 +1,8 @@
 // CLIP & GO by SuccessNFB — moteur de rendu cloud (GitHub Actions).
 // Boucle : récupère un projet via l'API du Worker, télécharge la source,
-// transcrit via Workers AI, analyse via LLM, rend les clips avec HyperFrames
-// (secours FFmpeg/ASS), publie les fichiers en GitHub Release et prévient le Worker.
+// transcrit via Workers AI, analyse via LLM (ou règles extractives en campagne
+// stricte), rend les clips avec Remotion (habillage 4K, défaut), HyperFrames ou
+// FFmpeg/ASS, publie les fichiers en GitHub Release et prévient le Worker.
 
 import { createWriteStream } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
@@ -538,7 +539,18 @@ async function materializeCampaignFiles(campaign, campDir) {
   }
 }
 
-/** Voix-off IA (TTS) : appelée UNIQUEMENT si le brief n'a pas "voiceover": false. */
+/** Logo de campagne (raw/) → data URL pour le filigrane Remotion (images ≤ 600 Ko uniquement). */
+async function imageDataUrl(file) {
+  if (!file || !/\.(png|jpe?g|webp)$/i.test(file)) return null;
+  const st = await stat(file).catch(() => null);
+  if (!st || !st.isFile() || st.size < 16 || st.size > 600 * 1024) return null;
+  const ext = path.extname(file).toLowerCase();
+  const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+  const buf = await readFile(file);
+  return `data:${mime};base64,${buf.toString("base64")}`;
+}
+
+/** Voix-off IA (TTS) : appelée UNIQUEMENT si le brief n'a pas "voiceover": false et n'est pas strict. */
 async function synthVoiceover(project, text, lang, dir) {
   const res = await api(`/api/runner/projects/${project.id}/tts`, {
     method: "POST",
@@ -578,7 +590,7 @@ async function processCampaignJob(project) {
       );
     }
     log(
-      `brief : voix-off=${brief.voiceover ? "autorisée" : "DÉSACTIVÉE (Sans voix-off)"}, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune"}, ${brief.clipCount} clip(s), style=${brief.style}, moteur=${brief.engine}`,
+      `brief : ${brief.strict ? "CAMPAGNE STRICTE (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : `voix-off=${brief.voiceover ? "autorisée" : "désactivée (Sans voix-off)"}`}, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune"}, ${brief.clipCount} clip(s), style=${brief.style}, moteur=${brief.engine}`,
     );
     await progress(id, "downloading", 8, `Brief lu • ${rawVideos.length} rush(es) dans raw/`, 1800);
 
@@ -586,6 +598,10 @@ async function processCampaignJob(project) {
     const sfxBank = brief.sfx ? await buildSfxBank(dir, (m) => log(m)) : {};
     const musicPath = brief.music ? resolveRawFile(campDir, brief.music, "audio") : null;
     if (brief.music && !musicPath) log(`musique d'ambiance « ${brief.music} » introuvable dans raw/ → ignorée`);
+    // Logo de campagne pour le filigrane (Remotion) : lu uniquement dans raw/.
+    const logoPath = brief.logo ? resolveRawFile(campDir, brief.logo, "any") : null;
+    const logoDataUrl = logoPath ? await imageDataUrl(logoPath) : null;
+    if (brief.logo && !logoDataUrl) log(`logo « ${brief.logo} » absent de raw/ ou ignoré (image ≤ 600 Ko) → filigrane C&G`);
     const ttsLang = brief.language === "auto" ? "fr" : brief.language;
 
     const rendered = [];
@@ -682,7 +698,7 @@ async function processCampaignJob(project) {
           utterances,
           append: totalClips > 0,
           idxOffset,
-          brief: { name: brief.name, cpm: brief.cpm, geo: brief.geo, tags: brief.tags, forbidden: brief.forbidden, accounts: brief.accounts },
+          brief: { name: brief.name, cpm: brief.cpm, geo: brief.geo, tags: brief.tags, forbidden: brief.forbidden, accounts: brief.accounts, strict: brief.strict },
         },
       });
       const clips = (analysis.clips || []).slice(0, remaining);
@@ -700,9 +716,9 @@ async function processCampaignJob(project) {
         const pct = 48 + Math.round((rendered.length / Math.max(1, brief.clipCount)) * 42);
         await progress(id, "rendering", Math.min(94, pct), `Rendu du clip ${rendered.length + 1}/${brief.clipCount} • score ${clip.score}/100 • ${String(clip.title).slice(0, 40)}`, 1800);
         try {
-          // « Sans voix-off » : brief.voiceover === false → AUCUN TTS ni voix-off IA n'est généré ou ajouté.
+          // « Sans voix-off » ou campagne stricte : AUCUN TTS ni voix-off IA n'est généré ou ajouté.
           let voicePath = null;
-          if (brief.voiceover) {
+          if (brief.voiceover && !brief.strict) {
             const text = String(clip.hook || clip.title || "").trim();
             if (text) {
               voicePath = await synthVoiceover(project, text, ttsLang, dir);
@@ -725,6 +741,7 @@ async function processCampaignJob(project) {
             engine: brief.engine,
             quality: QUALITY,
             audioMix,
+            logoDataUrl,
             log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
           });
           rendered.push(res);
@@ -770,6 +787,18 @@ async function processCampaignJob(project) {
     });
     const metaInfo = {
       readOnly: ["brief.json", "raw/"],
+      // Campagne stricte : preuve de conformité anti-IA enregistrée dans le manifeste privé.
+      strict: brief.strict,
+      compliance: {
+        strict: brief.strict,
+        aiSummary: brief.strict
+          ? "disabled — sélection et textes extractifs (règles de score + phrases de la transcription, aucun appel LLM)"
+          : "llm",
+        aiVoice: brief.voiceover && !brief.strict ? (ttsUsed > 0 ? "used" : "unavailable") : "disabled",
+        aiReframe: "disabled — cadrage FFmpeg déterministe (cover si source verticale, sinon fond flouté + vidéo centrée)",
+        autoclip: "règles de score hook-first uniquement (aucun résumé, aucune voix, aucun recadrage)",
+        videoUse: "coupe silences et mots parasites uniquement (audio original coupé avec la vidéo, fondu 30 ms)",
+      },
       voiceover: brief.voiceover,
       // Preuve exécutable : voix-off désactivée → aucun TTS appelé, audio original du rush uniquement.
       tts: brief.voiceover ? (ttsUsed > 0 ? "used" : "unavailable") : "disabled",
@@ -781,6 +810,20 @@ async function processCampaignJob(project) {
       cutSilences: { applied: anyCut, method: "video-use (silences >= 0,55 s + mots parasites)" },
       transcript: transcriptSources,
       language: brief.language,
+      graphics: {
+        engine: rendered[0]?.engine || null,
+        engines: rendered.map((r) => r.engine),
+        remotion4k: rendered.some((r) => r.engine === "remotion"),
+        overlayScale: rendered.map((r) => r.overlayScale ?? null),
+        clips: rendered.map((r) => ({
+          idx: r.idx,
+          engine: r.engine,
+          layout: r.layout || null,
+          width: r.width || 1080,
+          height: r.height || 1920,
+          durationSec: r.durationSec,
+        })),
+      },
     };
     await api(`/api/runner/projects/${id}/complete`, {
       method: "POST",

@@ -83,9 +83,14 @@ export default function NewCampaignPage() {
               </li>
             </ul>
             <div className="cf-badges">
-              <span className={`cf-badge ${form.noVoiceover ? "off" : "on"}`}>
-                <Icon name={form.noVoiceover ? "shield" : "zap"} size={13} />
-                {form.noVoiceover ? "Sans voix-off" : "Voix-off IA autorisée"}
+              {form.strict && (
+                <span className="cf-badge off">
+                  <Icon name="shield" size={13} /> Campagne stricte
+                </span>
+              )}
+              <span className={`cf-badge ${form.strict || form.noVoiceover ? "off" : "on"}`}>
+                <Icon name={form.strict || form.noVoiceover ? "shield" : "zap"} size={13} />
+                {form.strict || form.noVoiceover ? "Sans voix-off" : "Voix-off IA autorisée"}
               </span>
               {form.cpm.trim() !== "" && <span className="cf-badge">CPM {form.cpm} €</span>}
             </div>

@@ -27,6 +27,8 @@ jobs:
       MAX_RUN_SECONDS: "540"
       IDLE_EXIT_SECONDS: "60"
       WHISPERX_MODEL: small
+      # Habillage Remotion : 2 = 2160×3840 (4K graphique) réduit en 1080×1920.
+      REMOTION_SCALE: "2"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -67,6 +69,14 @@ jobs:
           ffmpeg -version | head -1
           yt-dlp --version
 
+      # Remotion rend avec Chrome Headless Shell : l'image GitHub fournit déjà ces bibliothèques,
+      # on installe seulement celles qui manqueraient (noms différents selon Ubuntu 22.04 / 24.04).
+      - name: Dépendances Chrome (Remotion)
+        run: |
+          for pkg in libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libgbm1 libasound2t64 libasound2 libxrandr2 libxkbcommon0 libxfixes3 libxcomposite1 libxdamage1 libpango-1.0-0 libcairo2 libcups2; do
+            dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt-get install -y -qq "$pkg" >/dev/null 2>&1 || true
+          done
+
       - name: Install WhisperX (sous-titres alignés) + earshot (SFX)
         continue-on-error: true
         run: |
@@ -87,11 +97,13 @@ jobs:
           (whisperx --help > /dev/null 2>&1 && echo "whisperx OK") || echo "whisperx indisponible : repli Whisper Workers AI"
           (earshot --help > /dev/null 2>&1 && echo "earshot OK") || echo "earshot indisponible : repli Openverse"
 
-      - name: Install HyperFrames runner
+      - name: Install runners (HyperFrames + Remotion)
         working-directory: runner
         run: |
           if [ ! -f package-lock.json ]; then npm install --no-audit --no-fund; else npm ci --no-audit --no-fund; fi
           npx --no-install hyperframes browser ensure
+          npx --no-install remotion browser ensure
+          npx --no-install remotion --version 2>/dev/null | head -1 || true
           ls node_modules/@fontsource/anton/files | head -5
           ls node_modules/@fontsource/inter/files | head -8
 

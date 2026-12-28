@@ -21,7 +21,7 @@ import { ghHeaders, githubRepo } from "./github";
 
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
 const STYLES: StyleId[] = ["neon", "clean", "emerald", "street"];
-const ENGINES: EngineId[] = ["hyperframes", "ffmpeg"];
+const ENGINES: EngineId[] = ["remotion", "hyperframes", "ffmpeg"];
 const UPLOAD_FOLDERS: CampaignFolder[] = ["raw", "refs", "proofs"];
 const VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
 const IMAGE_EXT = ["jpg", "jpeg", "png", "webp", "gif"];
@@ -187,7 +187,18 @@ function normalizeBriefInput(
   const has = (k: string) => input[k] !== undefined;
   const pick = <T>(k: string, fallback: T): T => (has(k) ? (input[k] as T) : fallback);
 
-  const voiceover = typeof input.voiceover === "boolean" ? input.voiceover : prev ? prev.voiceover : true;
+  // Campagne stricte : zéro IA ajoutée. Défaut vrai pour une nouvelle campagne ; un ancien brief
+  // « Sans voix-off » (sans champ strict) est considéré comme strict.
+  const prevStrict = prev ? (typeof prev.strict === "boolean" ? prev.strict : prev.voiceover === false) : true;
+  const strict = typeof input.strict === "boolean" ? input.strict : prevStrict;
+  // En campagne stricte, la voix-off IA est toujours forcée à false.
+  const voiceover = strict
+    ? false
+    : typeof input.voiceover === "boolean"
+      ? input.voiceover
+      : prev
+        ? prev.voiceover !== false
+        : true;
 
   let cpm: number | null = prev ? prev.cpm : null;
   if (has("cpm")) {
@@ -265,9 +276,9 @@ function normalizeBriefInput(
     ? pick("platform", prev?.platform ?? "tiktok")
     : "tiktok") as PlatformId;
   const style = (STYLES.includes(pick("style", prev?.style ?? "neon") as StyleId) ? pick("style", prev?.style ?? "neon") : "neon") as StyleId;
-  const engine = (ENGINES.includes(pick("engine", prev?.engine ?? "hyperframes") as EngineId)
-    ? pick("engine", prev?.engine ?? "hyperframes")
-    : "hyperframes") as EngineId;
+  const engine = (ENGINES.includes(pick("engine", prev?.engine ?? "remotion") as EngineId)
+    ? pick("engine", prev?.engine ?? "remotion")
+    : "remotion") as EngineId;
   const rawLang = str(pick("language", prev?.language ?? "auto"), "auto").toLowerCase();
   const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(rawLang) ? rawLang : "auto";
   const clipCount = int(pick("clipCount", prev?.clipCount ?? 5), 5, 1, 10);
@@ -283,6 +294,7 @@ function normalizeBriefInput(
     name: meta.name,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
+    strict,
     voiceover,
     cpm,
     geo,
@@ -695,7 +707,15 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const pid = newId("prj");
     const now = nowMs();
     const title = `${String(row.name).slice(0, 90)} — clips`;
-    const options = { captions: true, hook: true, progress: true, watermark: true, voiceover: brief.voiceover };
+    const strictBrief = typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false;
+    const options = {
+      captions: true,
+      hook: true,
+      progress: true,
+      watermark: true,
+      strict: strictBrief,
+      voiceover: strictBrief ? false : brief.voiceover,
+    };
     await env.DB.prepare(
       `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
         clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)

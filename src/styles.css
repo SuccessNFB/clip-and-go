@@ -2641,7 +2641,7 @@ select {
 
 .engine-opts {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px;
 }
 
@@ -5073,6 +5073,12 @@ select {
 .vo-card.on {
   border-color: rgba(212, 255, 63, 0.32);
   background: rgba(212, 255, 63, 0.04);
+}
+.vo-card.vo-locked {
+  opacity: 0.78;
+}
+.vo-card .switch:disabled {
+  cursor: not-allowed;
 }
 .vo-copy {
   display: flex;

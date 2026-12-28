@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
 import BriefFields, { briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
-import { ACTIVE_CLIP_STATUSES, type CampaignDetail, type CampaignFile } from "../shared/types";
+import { ACTIVE_CLIP_STATUSES, engineLabel, type CampaignDetail, type CampaignFile } from "../shared/types";
 
 type UploadFolder = "raw" | "refs" | "proofs";
 
@@ -233,7 +233,8 @@ export default function CampaignPage() {
 
   const c = detail.campaign;
   const st = VO_LABEL[c.status] || VO_LABEL.draft;
-  const noVo = form.noVoiceover;
+  const strict = form.strict;
+  const noVo = form.strict || form.noVoiceover;
 
   return (
     <div className="page cf-page">
@@ -267,16 +268,26 @@ export default function CampaignPage() {
           <div>
             <h2>Génération</h2>
             <p>
-              {noVo
-                ? "Sans voix-off : aucun TTS ni voix-off IA. Audio original du rush (ou musique d'ambiance si définie), sous-titres synchronisés sur l'audio source."
-                : "Voix-off IA autorisée : elle lit l'accroche au début du clip quand la langue est prise en charge, sinon l'audio original est conservé."}
+              {strict
+                ? "Campagne stricte : aucun texte réécrit par IA (titres, accroches et légendes tirés mot pour mot de la transcription), aucune voix-off IA, aucun recadrage IA. Audio original du rush (ou musique d'ambiance si définie), sous-titres synchronisés sur l'audio source."
+                : noVo
+                  ? "Sans voix-off : aucun TTS ni voix-off IA. Audio original du rush (ou musique d'ambiance si définie), sous-titres synchronisés sur l'audio source."
+                  : "Voix-off IA autorisée : elle lit l'accroche au début du clip quand la langue est prise en charge, sinon l'audio original est conservé."}
             </p>
           </div>
         </div>
 
         <div className="cf-badges">
+          {strict && (
+            <span className="cf-badge off">
+              <Icon name="shield" size={13} /> Campagne stricte
+            </span>
+          )}
           <span className={`cf-badge ${noVo ? "off" : "on"}`}>
             <Icon name={noVo ? "shield" : "zap"} size={13} /> {noVo ? "Sans voix-off" : "Voix-off IA"}
+          </span>
+          <span className="cf-badge">
+            <Icon name="sparkles" size={13} /> {engineLabel(form.engine)}
           </span>
           <span className={`cf-badge ${rawVideos.length ? "" : "warn"}`}>
             <Icon name="film" size={13} /> {rawVideos.length} rush(es) dans raw/
@@ -335,7 +346,7 @@ export default function CampaignPage() {
             <small className="field-hint">Déposez au moins une vidéo dans raw/ pour pouvoir générer.</small>
           ) : (
             <small className="field-hint">
-              {form.clipCount} clip(s) max · {rawVideos.length} vidéo(s) dans raw/ · moteur {form.engine === "hyperframes" ? "Signature HyperFrames" : "FFmpeg"}
+              {form.clipCount} clip(s) max · {rawVideos.length} vidéo(s) dans raw/ · moteur {engineLabel(form.engine)}
             </small>
           )}
         </div>

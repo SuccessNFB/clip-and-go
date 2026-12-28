@@ -5,7 +5,7 @@ import { Icon, PlatformTag, StatusPill, StyleSwatch, formatBytes, formatDuration
 import ClipCard from "../components/ClipCard";
 import ClipModal from "../components/ClipModal";
 import ScheduleModal from "../components/ScheduleModal";
-import { ACTIVE_CLIP_STATUSES, type Clip, type ClipWithProject } from "../shared/types";
+import { ACTIVE_CLIP_STATUSES, engineShort, type Clip, type ClipWithProject } from "../shared/types";
 
 const STEPS: { key: string; label: string; statuses: string[]; icon: string }[] = [
   { key: "prep", label: "Préparation", statuses: ["uploading", "queued", "claimed"], icon: "upload" },
@@ -169,7 +169,7 @@ export default function ProjectPage() {
             <div className="proj-detail-pills">
               <StatusPill status={p.status} />
               <PlatformTag platform={p.platform} />
-              <span className="mini-tag">{p.engine === "hyperframes" ? "HyperFrames" : "FFmpeg"}</span>
+              <span className="mini-tag">{engineShort(p.engine)}</span>
               <span className="mini-tag">{p.clipCount} clips · {p.minDur}–{p.maxDur} s</span>
             </div>
             <h1>{p.title}</h1>

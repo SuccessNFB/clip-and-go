@@ -66,7 +66,7 @@ const app = new Hono<{ Bindings: Bindings }>();
 const ACTIVE_STATUSES = ["uploading", "queued", "claimed", "downloading", "transcribing", "analyzing", "rendering"];
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
 const STYLES: StyleId[] = ["neon", "clean", "emerald", "street"];
-const ENGINES: EngineId[] = ["hyperframes", "ffmpeg"];
+const ENGINES: EngineId[] = ["remotion", "hyperframes", "ffmpeg"];
 
 function mapProject(r: Row, withTranscript = false): Project {
   const p: Project = {
@@ -83,7 +83,7 @@ function mapProject(r: Row, withTranscript = false): Project {
     clipCount: Number(r.clip_count ?? 5),
     minDur: Number(r.min_dur ?? 15),
     maxDur: Number(r.max_dur ?? 60),
-    engine: (ENGINES.includes(r.engine as EngineId) ? r.engine : "hyperframes") as EngineId,
+    engine: (ENGINES.includes(r.engine as EngineId) ? r.engine : "remotion") as EngineId,
     options: { ...DEFAULT_OPTIONS, ...safeJsonParse<Partial<ProjectOptions>>(r.options, {}) },
     status: String(r.status ?? "queued") as Project["status"],
     progress: Number(r.progress ?? 0),
@@ -326,7 +326,7 @@ app.post("/api/projects", async (c) => {
 
   const platform = (PLATFORMS.includes(body.platform as PlatformId) ? body.platform : "tiktok") as PlatformId;
   const style = (STYLES.includes(body.style as StyleId) ? body.style : "neon") as StyleId;
-  const engine = (ENGINES.includes(body.engine as EngineId) ? body.engine : "hyperframes") as EngineId;
+  const engine = (ENGINES.includes(body.engine as EngineId) ? body.engine : "remotion") as EngineId;
   const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(str(body.language, "auto")) ? str(body.language, "auto").toLowerCase() : "auto";
   const clipCount = int(body.clipCount, 5, 1, 10);
   let minDur = int(body.minDur, 15, 10, 90);
@@ -798,6 +798,23 @@ async function runnerProject(env: Bindings, id: string): Promise<Row | null> {
   return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
 }
 
+/** Brief de la campagne liée à un projet runner (stockage privé D1), ou null. */
+async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<string, unknown> | null> {
+  if (row.source_type !== "campaign" || !row.campaign_id) return null;
+  const camp = await env.DB.prepare("SELECT brief FROM campaigns WHERE id = ?")
+    .bind(String(row.campaign_id))
+    .first<Row>();
+  const brief = safeJsonParse<Record<string, unknown> | null>(camp?.brief, null);
+  return brief && typeof brief === "object" ? brief : null;
+}
+
+/** Campagne stricte : champ strict explicite, ou ancien brief « Sans voix-off » (voiceover: false). */
+function isStrictBrief(brief: Record<string, unknown> | null): boolean {
+  if (!brief) return false;
+  if (typeof brief.strict === "boolean") return brief.strict;
+  return brief.voiceover === false;
+}
+
 app.get("/api/runner/ping", async (c) => {
   const now = nowMs();
   await setSetting(c.env, "runner_last_seen", String(now));
@@ -905,10 +922,14 @@ app.post("/api/runner/projects/:id/transcribe", async (c) => {
 });
 
 app.post("/api/runner/projects/:id/tts", async (c) => {
-  // Voix-off IA (optionnelle) : jamais appelée quand le brief dit "voiceover": false.
+  // Voix-off IA (optionnelle) : refusée côté Worker pour une campagne stricte ou « Sans voix-off ».
   const id = c.req.param("id");
   const row = await runnerProject(c.env, id);
   if (!row) return error("Projet introuvable.", 404);
+  const brief = await campaignBriefForProject(c.env, row);
+  if (brief && (isStrictBrief(brief) || brief.voiceover === false)) {
+    return error("Voix-off IA désactivée pour cette campagne (campagne stricte ou Sans voix-off).", 403);
+  }
   const body = (await c.req.json().catch(() => ({}))) as { text?: string; lang?: string };
   const text = str(body.text).replace(/\s+/g, " ").trim().slice(0, 240);
   if (text.length < 2) return error("Texte de voix-off vide.", 400);
@@ -981,8 +1002,13 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const append = body.append === true;
   const idxOffset = int(body.idxOffset, 0, 0, 50);
   const briefRaw = body.brief && typeof body.brief === "object" ? body.brief : null;
+  // Campagne stricte : le Worker relit le brief en base et force l'analyse extractive
+  // (aucun appel LLM) même si le corps de la requête ne le demande pas.
+  const dbBrief = await campaignBriefForProject(env, row);
+  const strict = isStrictBrief(dbBrief) || briefRaw?.strict === true;
   const campaign = briefRaw
     ? {
+        strict,
         name: str(briefRaw.name).slice(0, 90) || undefined,
         cpm: briefRaw.cpm != null && Number.isFinite(Number(briefRaw.cpm)) ? Number(briefRaw.cpm) : null,
         geo: Array.isArray(briefRaw.geo) ? briefRaw.geo.map((x) => String(x).slice(0, 24)).slice(0, 12) : [],
@@ -1008,7 +1034,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
     .bind(duration || null, JSON.stringify(clean.slice(0, 1500)), now + 15 * 60 * 1000, now, id)
     .run();
   try {
-    const { clips, source } = await analyzeClips(env, {
+    const { clips, source, strict: strictApplied } = await analyzeClips(env, {
       utterances: clean,
       duration: duration || clean[clean.length - 1].e,
       clipCount: project.clipCount,
@@ -1018,6 +1044,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       language: project.language,
       videoTitle: project.title,
       campaign,
+      strict,
     });
     const created = nowMs();
     const stmts: D1Prepared[] = append ? [] : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
@@ -1038,7 +1065,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       outClips.push(clipRowToClip(clipId, id, idx, cl, created + idx));
     });
     await env.DB.batch(stmts);
-    return json({ clips: outClips, source, count: outClips.length });
+    return json({ clips: outClips, source, strict: strictApplied, count: outClips.length });
   } catch (e) {
     return error((e as Error).message || "Analyse impossible", 502);
   }
@@ -1104,7 +1131,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
         `UPDATE clips SET video_url=?, cover_url=?, render_engine=?, width=?, height=?, duration_sec=?, size_bytes=?
          WHERE project_id=? AND idx=?`,
       ).bind(
-        videoUrl, /^https:\/\//i.test(coverUrl) ? coverUrl : null, str(cl.renderEngine, "hyperframes"),
+        videoUrl, /^https:\/\//i.test(coverUrl) ? coverUrl : null, str(cl.renderEngine, "remotion"),
         cl.width != null ? Number(cl.width) : null, cl.height != null ? Number(cl.height) : null,
         cl.durationSec != null ? Number(cl.durationSec) : null, cl.sizeBytes != null ? Number(cl.sizeBytes) : null,
         id, idx,
@@ -1128,6 +1155,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
       const slug = String(camp.slug);
       await env.DB.prepare("UPDATE campaigns SET status='done', error=NULL, updated_at=? WHERE id=?").bind(now, String(camp.id)).run();
       const brief = safeJsonParse<Record<string, unknown>>(camp.brief, {});
+      const strictBrief = typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false;
       const { results: clipRows } = await env.DB.prepare("SELECT * FROM clips WHERE project_id = ? AND video_url IS NOT NULL ORDER BY idx ASC")
         .bind(id)
         .all<Row>();
@@ -1137,7 +1165,8 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
         generatedAt: new Date(now).toISOString(),
         source: { brief: "brief.json", raw: "raw/" },
         brief: {
-          voiceover: brief.voiceover !== false,
+          strict: strictBrief,
+          voiceover: strictBrief ? false : brief.voiceover !== false,
           platform: brief.platform,
           style: brief.style,
           engine: brief.engine,

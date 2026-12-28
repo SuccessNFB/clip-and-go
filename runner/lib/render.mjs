@@ -1,11 +1,16 @@
-// Rendu d'un clip : base 1080x1920 (FFmpeg) + habillage HyperFrames (GSAP)
-// ou secours FFmpeg/ASS. Utilisé par runner/worker.mjs et test-local.mjs.
+// Rendu d'un clip : base 1080x1920 (FFmpeg) + habillage :
+// - Remotion (motion design sur mesure, rendu 4K supersamplé → 1080x1920) — moteur recommandé ;
+// - HyperFrames (HTML/CSS/GSAP) — moteur Signature historique ;
+// - secours FFmpeg/ASS. Utilisé par runner/worker.mjs et test-local.mjs.
 
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { run } from "./proc.mjs";
+import { remotionScale, renderOverlayWithRemotion } from "./remotion.mjs";
+
+export { run };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const RUNNER_DIR = path.resolve(__dirname, "..");
@@ -69,49 +74,6 @@ export const STYLE_TOKENS = {
     watermark: "dark",
   },
 };
-
-export function run(cmd, args, opts = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
-      cwd: opts.cwd,
-      env: opts.env || process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (d) => {
-      stdout += d.toString();
-      if (opts.echo) process.stdout.write(d);
-    });
-    child.stderr.on("data", (d) => {
-      stderr += d.toString();
-      if (opts.echo) process.stderr.write(d);
-    });
-    const timer = opts.timeoutMs
-      ? setTimeout(() => {
-          try {
-            child.kill("SIGKILL");
-          } catch {}
-        }, opts.timeoutMs)
-      : null;
-    child.on("error", (err) => {
-      if (timer) clearTimeout(timer);
-      reject(err);
-    });
-    child.on("close", (code) => {
-      if (timer) clearTimeout(timer);
-      if (code === 0 || opts.allowFail) resolve({ code, stdout, stderr });
-      else {
-        const err = new Error(
-          `${path.basename(cmd)} a échoué (code ${code}) : ${stderr.trim().split("\n").slice(-6).join(" | ").slice(0, 700)}`,
-        );
-        err.stderr = stderr;
-        err.stdout = stdout;
-        reject(err);
-      }
-    });
-  });
-}
 
 export async function probe(file) {
   const { stdout } = await run("ffprobe", [
@@ -448,6 +410,17 @@ function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+/** Titre structuré (mots + surlignage) partagé par Remotion, HyperFrames et ASS. */
+export function buildTitleData(hook) {
+  const wrapped = wrapTitle(hook, 3);
+  return {
+    fontSize: wrapped.fontSize,
+    lines: wrapped.lines.map((line, li) =>
+      line.map((text, wi) => ({ text, hl: li === wrapped.hl.line && wi === wrapped.hl.word })),
+    ),
+  };
+}
+
 export function buildTitleHtml(hook) {
   const wrapped = wrapTitle(hook, 3);
   const linesHtml = wrapped.lines
@@ -734,7 +707,7 @@ export async function renderWithFfmpeg({ base, out, ass, tmpDir, log = () => {} 
 // Orchestration d'un clip
 // ---------------------------------------------------------------------------
 
-export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null }) {
+export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null }) {
   const idx = clip.idx;
   const start = Number(clip.startSec);
   const end = Number(clip.endSec);
@@ -762,11 +735,43 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   // Si le runner n'a pas reçu les mots (repli), on en dérive depuis les segments.
   const groups = buildCaptionGroups(clipWords, duration);
 
-  let usedEngine = "hyperframes";
+  let usedEngine = engine === "ffmpeg" ? "ffmpeg" : engine === "remotion" ? "remotion" : "hyperframes";
   let rendered = false;
   let lastError = null;
+  let usedScale = null;
 
-  if (engine !== "ffmpeg") {
+  if (engine === "remotion") {
+    // Habillage motion design Remotion : images PNG transparentes rendues en 2160×3840
+    // (scale 2 = 4K graphique), réduites en 1080×1920 (lanczos) puis composées sur la vidéo de base.
+    try {
+      const res = await renderOverlayWithRemotion({
+        base: baseUsed,
+        out: finalOut,
+        duration,
+        fps: 30,
+        scale: remotionScale(),
+        props: {
+          styleId: styleId in STYLE_TOKENS ? styleId : "neon",
+          tokens: STYLE_TOKENS[styleId] || STYLE_TOKENS.neon,
+          layout,
+          title: buildTitleData(clip.hook || clip.title || ""),
+          hook: String(clip.hook || clip.title || ""),
+          groups,
+          options: options || {},
+          logoSrc: logoDataUrl || null,
+        },
+        log: (m) => log(m),
+      });
+      usedScale = res.scale;
+      if (!existsSync(finalOut)) throw new Error("Remotion n'a pas produit de fichier de sortie");
+      usedEngine = "remotion";
+      rendered = true;
+    } catch (e) {
+      lastError = e;
+      log(`Remotion en échec pour le clip ${idx + 1}, bascule FFmpeg : ${String(e.message).slice(0, 400)}`);
+      usedEngine = "ffmpeg-secours";
+    }
+  } else if (engine !== "ffmpeg") {
     try {
       const compDir = path.join(workDir, `comp-${idx}`);
       const assetsDir = path.join(compDir, "assets");
@@ -790,8 +795,6 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
       log(`HyperFrames en échec pour le clip ${idx + 1}, bascule FFmpeg : ${String(e.message).slice(0, 400)}`);
       usedEngine = "ffmpeg-secours";
     }
-  } else {
-    usedEngine = "ffmpeg";
   }
 
   if (!rendered) {
@@ -800,7 +803,9 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
       await renderWithFfmpeg({ base: baseUsed, out: finalOut, ass, tmpDir: workDir, log });
       rendered = true;
     } catch (e2) {
-      throw new Error(`Rendu impossible (HyperFrames: ${lastError?.message || "non utilisé"} / FFmpeg: ${e2.message})`);
+      throw new Error(
+        `Rendu impossible (${engine === "remotion" ? "Remotion" : "HyperFrames"}: ${lastError?.message || "non utilisé"} / FFmpeg: ${e2.message})`,
+      );
     }
   }
 
@@ -812,6 +817,8 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
     finalPath: finalOut,
     coverPath: coverOut,
     engine: usedEngine,
+    layout,
+    overlayScale: usedScale,
     durationSec: round2(finalMeta.duration || duration),
     width: finalMeta.width,
     height: finalMeta.height,
