@@ -16,6 +16,7 @@ import type {
   PlatformId,
   StyleId,
 } from "../shared/types";
+import { isStrictBrief } from "../shared/types";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 import { ghHeaders, githubRepo } from "./github";
 
@@ -189,7 +190,7 @@ function normalizeBriefInput(
 
   // Campagne stricte : zéro IA ajoutée. Défaut vrai pour une nouvelle campagne ; un ancien brief
   // « Sans voix-off » (sans champ strict) est considéré comme strict.
-  const prevStrict = prev ? (typeof prev.strict === "boolean" ? prev.strict : prev.voiceover === false) : true;
+  const prevStrict = prev ? isStrictBrief(prev) : true;
   const strict = typeof input.strict === "boolean" ? input.strict : prevStrict;
   // En campagne stricte, la voix-off IA est toujours forcée à false.
   const voiceover = strict
@@ -707,7 +708,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const pid = newId("prj");
     const now = nowMs();
     const title = `${String(row.name).slice(0, 90)} — clips`;
-    const strictBrief = typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false;
+    const strictBrief = isStrictBrief(brief);
     const options = {
       captions: true,
       hook: true,

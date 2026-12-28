@@ -634,100 +634,31 @@ function overlapRatio(a: WorkingClip, b: WorkingClip): number {
   return minDur > 0 ? inter / minDur : 0;
 }
 
-export async function analyzeClips(
-  env: { AI: AiBinding },
-  ctx: AnalyzeContext,
-): Promise<{ clips: AnalyzedClip[]; source: "llm" | "mix" | "heuristique"; strict: boolean }> {
-  const utts = ctx.utterances.filter((u) => u.e > u.s).sort((a, b) => a.s - b.s);
-  if (!utts.length) throw new Error("Transcription vide : aucun texte exploitable.");
-  const total = ctx.duration || utts[utts.length - 1].e;
-  // Campagne stricte : jamais de LLM (aucun résumé, titre ou légende réécrits par IA).
-  const strict = ctx.strict === true || ctx.campaign?.strict === true;
-  const windows = strict ? [] : windowUtterances(utts, 5);
+function forbiddenTerms(ctx: AnalyzeContext): string[] {
+  return (ctx.campaign?.forbidden || []).map((f) => f.trim().toLowerCase()).filter((f) => f.length >= 3);
+}
 
-  let llmUsed = 0;
-  let llmFailed = 0;
-  const pool: WorkingClip[] = [];
+function violatesForbidden(c: WorkingClip, forbidden: string[]): boolean {
+  if (!forbidden.length) return false;
+  const hay = `${c.title} ${c.hook} ${c.caption} ${c.description} ${c.quote}`.toLowerCase();
+  return forbidden.some((f) => hay.includes(f));
+}
 
-  if (!strict) {
-    // Appels LLM (en parallèle, bornés).
-    const results = await Promise.allSettled(
-      windows.map(async (w, wi) => {
-        const localCtx: AnalyzeContext = { ...ctx, utterances: w.utts, duration: ctx.duration };
-        const want = clamp(Math.ceil(ctx.clipCount * w.share) + (windows.length > 1 ? 1 : 0), 2, 8);
-        const raw = await llmCandidates(env, localCtx, w.utts, want);
-        return raw.map((r) => ({ raw: r, w, wi }));
-      }),
-    );
-
-    results.forEach((res, i) => {
-      if (res.status !== "fulfilled") {
-        llmFailed++;
-        console.warn(`Fenêtre ${i} en échec`, String(res.reason));
-        return;
-      }
-      const w = windows[res.value[0]?.wi ?? i];
-      for (const { raw } of res.value) {
-        const rawStart = num(raw.start, NaN);
-        const rawEnd = num(raw.end, NaN);
-        if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue;
-        let timing = fitClipTiming(rawStart, rawEnd, w.utts, total, ctx.minDur, ctx.maxDur);
-        if (!timing) continue;
-        // Vérifie que le timing reste dans la fenêtre analysée (sinon l'ajuste).
-        const wStart = w.utts[0].s;
-        const wEnd = w.utts[w.utts.length - 1].e;
-        if (timing.s < wStart - 1) timing = fitClipTiming(wStart, timing.e, w.utts, total, ctx.minDur, ctx.maxDur) || timing;
-        if (timing.e > wEnd + 1) timing = fitClipTiming(timing.s, wEnd, w.utts, total, ctx.minDur, ctx.maxDur) || timing;
-        const clip = materialize(raw, timing, utts, ctx);
-        if (clip) {
-          pool.push(clip);
-          llmUsed++;
-        }
-      }
-    });
+/** Sélectionne des clips distincts (sans chevauchement) et hors interdictions, en complétant `into`. */
+function pickDistinct(candidates: WorkingClip[], ctx: AnalyzeContext, forbidden: string[], into: WorkingClip[] = []): WorkingClip[] {
+  for (const c of candidates) {
+    if (into.length >= ctx.clipCount) break;
+    if (violatesForbidden(c, forbidden)) continue;
+    if (into.some((x) => overlapRatio(x, c) > 0.25 || Math.abs(x.startSec - c.startSec) < 2)) continue;
+    into.push(c);
   }
+  return into;
+}
 
-  // Interdictions du brief : un clip qui les mentionne est écarté.
-  const forbidden = (ctx.campaign?.forbidden || []).map((f) => f.trim().toLowerCase()).filter((f) => f.length >= 3);
-  const violatesForbidden = (c: WorkingClip): boolean => {
-    if (!forbidden.length) return false;
-    const hay = `${c.title} ${c.hook} ${c.caption} ${c.description} ${c.quote}`.toLowerCase();
-    return forbidden.some((f) => hay.includes(f));
-  };
-  const allowedPool = pool.filter((c) => !violatesForbidden(c));
-
-  // Complète avec l'heuristique si besoin.
-  const selected: WorkingClip[] = [];
-  const consider = (c: WorkingClip) => {
-    if (selected.length >= ctx.clipCount) return;
-    if (violatesForbidden(c)) return;
-    if (selected.some((x) => overlapRatio(x, c) > 0.25 || Math.abs(x.startSec - c.startSec) < 2)) return;
-    selected.push(c);
-  };
-  allowedPool.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  allowedPool.forEach(consider);
-
-  if (selected.length < ctx.clipCount) {
-    const heur = heuristicCandidates(ctx, ctx.clipCount - selected.length);
-    heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-    heur.forEach(consider);
-  }
-
-  // Dernier filet de sécurité : fenêtres régulières.
-  if (selected.length === 0) {
-    const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
-    for (let i = 0; i < ctx.clipCount; i++) {
-      const s = round((total - dur) * (ctx.clipCount === 1 ? 0 : i / (ctx.clipCount - 1)), 2);
-      const e = round(Math.min(total, s + dur), 2);
-      if (e - s < 5) break;
-      const c = materialize({}, { s, e }, utts, ctx);
-      if (c) selected.push(c);
-    }
-  }
-
-  // Hashtags imposés par le brief de campagne (prioritaires dans la caption).
+/** Hashtags imposés par le brief de campagne (prioritaires dans la légende). */
+function attachBriefTags(clips: WorkingClip[], ctx: AnalyzeContext): void {
   const briefTags = (ctx.campaign?.tags || []).map((t) => (t.startsWith("#") ? t : `#${t}`)).filter((t) => t.length > 1);
-  for (const c of selected) {
+  for (const c of clips) {
     if (!briefTags.length) continue;
     const missing = briefTags.filter((t) => !c.hashtags.some((h) => h.toLowerCase() === t.toLowerCase()));
     if (missing.length) {
@@ -737,9 +668,11 @@ export async function analyzeClips(
       if (capMissing.length) c.caption = `${c.caption}\n${capMissing.join(" ")}`.trim().slice(0, 700);
     }
   }
+}
 
-  selected.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  const clips: AnalyzedClip[] = selected.slice(0, ctx.clipCount).map((c, i) => ({
+function toAnalyzedClips(selected: WorkingClip[], ctx: AnalyzeContext): AnalyzedClip[] {
+  const sorted = [...selected].sort((a, b) => b.score - a.score || a.startSec - b.startSec);
+  return sorted.slice(0, ctx.clipCount).map((c, i) => ({
     idx: i,
     title: c.title,
     hook: c.hook,
@@ -754,7 +687,115 @@ export async function analyzeClips(
     score: c.score,
     scores: c.scores,
   }));
+}
+
+/**
+ * Campagne stricte : extraction purement déterministe, sans aucune branche LLM.
+ * Titre, accroche, citation et texte de légende sont des phrases mot pour mot de la transcription ;
+ * seuls les hashtags sont complétés (brief, mots du texte, plateforme).
+ */
+function extractStrictClips(utts: Utterance[], ctx: AnalyzeContext, total: number): AnalyzedClip[] {
+  const forbidden = forbiddenTerms(ctx);
+  const heur = heuristicCandidates(ctx, ctx.clipCount);
+  heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
+  const selected = pickDistinct(heur, ctx, forbidden);
+  // Dernier filet de sécurité : fenêtres régulières.
+  if (selected.length === 0) {
+    const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
+    for (let i = 0; i < ctx.clipCount; i++) {
+      const s = round((total - dur) * (ctx.clipCount === 1 ? 0 : i / (ctx.clipCount - 1)), 2);
+      const e = round(Math.min(total, s + dur), 2);
+      if (e - s < 5) break;
+      const c = materialize({}, { s, e }, utts, ctx);
+      if (c) selected.push(c);
+    }
+  }
+  attachBriefTags(selected, ctx);
+  return toAnalyzedClips(selected, ctx);
+}
+
+export async function analyzeClips(
+  env: { AI: AiBinding },
+  ctx: AnalyzeContext,
+): Promise<{ clips: AnalyzedClip[]; source: "llm" | "mix" | "heuristique"; strict: boolean }> {
+  const utts = ctx.utterances.filter((u) => u.e > u.s).sort((a, b) => a.s - b.s);
+  if (!utts.length) throw new Error("Transcription vide : aucun texte exploitable.");
+  const total = ctx.duration || utts[utts.length - 1].e;
+  // Campagne stricte : chemin dédié 100 % extractif, sans aucun appel LLM.
+  const strict = ctx.strict === true || ctx.campaign?.strict === true;
+  if (strict) {
+    return { clips: extractStrictClips(utts, ctx, total), source: "heuristique", strict: true };
+  }
+
+  const windows = windowUtterances(utts, 5);
+  let llmUsed = 0;
+  let llmFailed = 0;
+  const pool: WorkingClip[] = [];
+
+  // Appels LLM (en parallèle, bornés).
+  const results = await Promise.allSettled(
+    windows.map(async (w, wi) => {
+      const localCtx: AnalyzeContext = { ...ctx, utterances: w.utts, duration: ctx.duration };
+      const want = clamp(Math.ceil(ctx.clipCount * w.share) + (windows.length > 1 ? 1 : 0), 2, 8);
+      const raw = await llmCandidates(env, localCtx, w.utts, want);
+      return raw.map((r) => ({ raw: r, w, wi }));
+    }),
+  );
+
+  results.forEach((res, i) => {
+    if (res.status !== "fulfilled") {
+      llmFailed++;
+      console.warn(`Fenêtre ${i} en échec`, String(res.reason));
+      return;
+    }
+    const w = windows[res.value[0]?.wi ?? i];
+    for (const { raw } of res.value) {
+      const rawStart = num(raw.start, NaN);
+      const rawEnd = num(raw.end, NaN);
+      if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) continue;
+      let timing = fitClipTiming(rawStart, rawEnd, w.utts, total, ctx.minDur, ctx.maxDur);
+      if (!timing) continue;
+      // Vérifie que le timing reste dans la fenêtre analysée (sinon l'ajuste).
+      const wStart = w.utts[0].s;
+      const wEnd = w.utts[w.utts.length - 1].e;
+      if (timing.s < wStart - 1) timing = fitClipTiming(wStart, timing.e, w.utts, total, ctx.minDur, ctx.maxDur) || timing;
+      if (timing.e > wEnd + 1) timing = fitClipTiming(timing.s, wEnd, w.utts, total, ctx.minDur, ctx.maxDur) || timing;
+      const clip = materialize(raw, timing, utts, ctx);
+      if (clip) {
+        pool.push(clip);
+        llmUsed++;
+      }
+    }
+  });
+
+  // Interdictions du brief : un clip qui les mentionne est écarté.
+  const forbidden = forbiddenTerms(ctx);
+  const allowedPool = pool.filter((c) => !violatesForbidden(c, forbidden));
+  allowedPool.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
+
+  // Complète avec l'heuristique si besoin.
+  const selected = pickDistinct(allowedPool, ctx, forbidden);
+  if (selected.length < ctx.clipCount) {
+    const heur = heuristicCandidates(ctx, ctx.clipCount - selected.length);
+    heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
+    pickDistinct(heur, ctx, forbidden, selected);
+  }
+
+  // Dernier filet de sécurité : fenêtres régulières.
+  if (selected.length === 0) {
+    const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
+    for (let i = 0; i < ctx.clipCount; i++) {
+      const s = round((total - dur) * (ctx.clipCount === 1 ? 0 : i / (ctx.clipCount - 1)), 2);
+      const e = round(Math.min(total, s + dur), 2);
+      if (e - s < 5) break;
+      const c = materialize({}, { s, e }, utts, ctx);
+      if (c) selected.push(c);
+    }
+  }
+
+  attachBriefTags(selected, ctx);
+  const clips = toAnalyzedClips(selected, ctx);
   const source: "llm" | "mix" | "heuristique" =
-    strict || llmUsed === 0 ? "heuristique" : llmFailed > 0 || pool.length < clips.length ? "mix" : "llm";
+    llmUsed === 0 ? "heuristique" : llmFailed > 0 || pool.length < clips.length ? "mix" : "llm";
   return { clips, source, strict };
 }

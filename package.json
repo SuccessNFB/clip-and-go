@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:compliance": "node scripts/test-compliance.mjs",
     "deploy": "npm run build && wrangler deploy",
     "db:migrate": "wrangler d1 execute clip-and-go-db --remote --file=./migrations/0001_init.sql && wrangler d1 execute clip-and-go-db --remote --file=./migrations/0002_campaigns.sql && wrangler d1 execute clip-and-go-db --remote --file=./migrations/0003_campaigns_private.sql",
     "db:migrate:local": "wrangler d1 execute clip-and-go-db --local --file=./migrations/0001_init.sql && wrangler d1 execute clip-and-go-db --local --file=./migrations/0002_campaigns.sql && wrangler d1 execute clip-and-go-db --local --file=./migrations/0003_campaigns_private.sql",

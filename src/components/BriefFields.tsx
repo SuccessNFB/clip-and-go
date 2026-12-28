@@ -5,6 +5,7 @@ import {
   ENGINES_META,
   PLATFORMS,
   STYLES,
+  isStrictBrief,
   type CampaignBrief,
   type CampaignBriefInput,
   type EngineId,
@@ -102,7 +103,7 @@ export function briefToForm(brief: CampaignBrief): BriefForm {
   const dur = DURATIONS.find((d) => d.min === brief.minDur && d.max === brief.maxDur) || DURATIONS.find((d) => d.min === brief.minDur) || DURATIONS[1];
   return {
     name: brief.name,
-    strict: typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false,
+    strict: isStrictBrief(brief),
     noVoiceover: brief.voiceover === false,
     cpm: brief.cpm != null ? String(brief.cpm) : "",
     geo: brief.geo.join(", "),

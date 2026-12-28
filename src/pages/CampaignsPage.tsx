@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Icon, timeAgo } from "../lib/ui";
-import type { Campaign } from "../shared/types";
+import { isStrictBrief, type Campaign } from "../shared/types";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   draft: { label: "Brouillon", cls: "pill-muted" },
@@ -101,7 +101,7 @@ export default function CampaignsPage() {
                 <h2 className="proj-title">{c.name}</h2>
                 <code className="cf-path">privé · {c.slug}/</code>
                 <div className="cf-badges">
-                  {brief && (brief.strict === true || (brief.strict === undefined && brief.voiceover === false)) && (
+                  {brief && isStrictBrief(brief) && (
                     <span className="cf-badge off">
                       <Icon name="shield" size={13} /> Campagne stricte
                     </span>

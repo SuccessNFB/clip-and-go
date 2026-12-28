@@ -21,7 +21,7 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 | Étape | Campagne stricte (`"strict": true`) | Campagne non stricte |
 | --- | --- | --- |
 | Transcription (horodatage des sous-titres) | WhisperX (ou Whisper Workers AI en repli) — **mots verbatim**, aucun texte réécrit. C'est le seul modèle restant en mode strict. | WhisperX / Whisper. |
-| Sélection des moments + titre, accroche, légende | **Aucun LLM.** Analyse 100 % extractive : règles `hookAdjustment` (AutoClip), sélection par durée/score, titre, accroche et citation = phrases **mot pour mot** de la transcription ; légende = phrases extraites + hashtags du brief. | LLM Workers AI (`gpt-oss-120b`, secours `llama-3.3-70b`) + heuristiques de secours. |
+| Sélection des moments + titre, accroche, légende | **Aucun LLM.** Analyse 100 % extractive (`extractStrictClips()`, chemin dédié sans aucune branche LLM) : règles `hookAdjustment` (AutoClip), sélection par durée/score, titre, accroche, citation et texte de légende = phrases **mot pour mot** de la transcription ; seuls les hashtags sont complétés automatiquement (tags du brief, mots du texte, hashtags de plateforme `#pourtoi`, `#reels`…). | LLM Workers AI (`gpt-oss-120b`, secours `llama-3.3-70b`) + heuristiques de secours. |
 | Voix-off IA (TTS) | **Jamais appelée** : `voiceover` est forcé à `false` ; le runner ne l'appelle pas et la route Worker répond **403**. | Seulement si `"voiceover": true` (langues `en` / `es`). |
 | Recadrage | FFmpeg déterministe (`cover` ou fond flouté), aucun recadrage IA. | Idem. |
 | SFX / musique | SFX earshot (rendus en code) ou Openverse (CC0) si `"sfx": true` ; musique uniquement depuis `raw/` si `music` est défini. Aucune IA. | Idem. |
@@ -38,16 +38,22 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 3. **Voix-off** — `POST /api/runner/projects/:id/tts` renvoie `403` pour toute campagne stricte ou
    « Sans voix-off », même en cas d'appel direct. Le runner n'appelle `synthVoiceover()` que si
    `brief.voiceover && !brief.strict` (`runner/worker.mjs`).
-4. **Manifeste privé** — à la fin d'une génération, le manifeste KV (`manifest/<projet>`) contient :
-   `strict`, `compliance.aiSummary`, `compliance.aiVoice`, `compliance.aiReframe`, `compliance.autoclip`,
-   `compliance.videoUse`, `tts` (`"disabled"`), `graphics.engine` et `graphics.clips` (moteur, cadrage).
+4. **Manifeste privé** — à la fin d'une génération, le manifeste KV (`manifest/<projet>`) contient
+   `brief.strict` et, sous `render` : `strict`, `compliance.aiSummary`, `compliance.aiVoice`,
+   `compliance.aiReframe`, `compliance.autoclip`, `compliance.videoUse`, `tts` (`"disabled"`),
+   `graphics.engine`, `graphics.remotion4k` et `graphics.clips` (moteur, cadrage). `render.skipped` liste les
+   rushes ignorés (par exemple sans piste audio).
 5. **Journal du runner** — la ligne de brief indique `CAMPAGNE STRICTE (zéro IA ajoutée : aucun texte LLM,
    aucune voix-off IA, aucun recadrage IA)` et l'analyse note `source=heuristique`.
 
 ## 4. Comment vérifier
 
+- **Test automatique** : `npm run test:compliance` vérifie la règle stricte (brief normalisé, ancien brief
+  « Sans voix-off »), le refus `403` de `/tts` (sans appel IA), le forçage de l'analyse extractive sans LLM
+  (même si la requête ne demande pas `strict`) et la non-régression du chemin LLM non strict.
 - **Manifeste** : `npx wrangler kv key get manifest/<projectId> --namespace-id <KV_ID> --remote` puis contrôler
-  `strict: true`, `compliance.aiSummary` = `disabled…`, `tts: "disabled"`, `compliance.aiReframe` = `disabled…`.
+  `brief.strict: true`, `render.strict: true`, `render.compliance.aiSummary` = `disabled…`,
+  `render.tts: "disabled"`, `render.compliance.aiReframe` = `disabled…`.
 - **Code** :
   ```bash
   grep -rn "autoclip\|video-use" runner/worker.mjs runner/lib src/worker --include=*.mjs --include=*.ts
@@ -67,5 +73,6 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 - Les **sous-titres** affichent les mots prononcés ; en mode strict, aucun mot n'est reformulé.
 - Les **SFX Openverse** sont des sons libres téléchargés (CC0 / domaine public) uniquement si `sfx` est actif ;
   ce n'est pas de l'IA. Désactivez `sfx` dans le brief pour un rendu encore plus minimal.
-- `video-use` n'étant pas exécuté, sa licence MIT n'a pas d'effet sur les données ; la méthode adaptée reste
-  déterministe et sans IA.
+- `video-use` n'étant pas exécuté, seules les idées de coupe ont été réécrites ; l'attribution MIT et la
+  référence au dépôt restent dans le README, la licence et le manifeste. La méthode adaptée est déterministe et
+  sans IA.

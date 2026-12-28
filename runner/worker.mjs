@@ -613,6 +613,8 @@ async function processCampaignJob(project) {
     let lastError = null;
     let firstDuration = 0;
     const transcriptSources = [];
+    // Rushes ignorés (sans audio, illisibles, trop longs…) : tracés dans le manifeste privé.
+    const skippedRaw = rawVideos.slice(4).map((r) => ({ file: r.name, reason: "limite de 4 rushes par génération" }));
 
     for (const raw of rawVideos.slice(0, 4)) {
       const remaining = Math.min(brief.clipCount, 10 - totalClips);
@@ -623,6 +625,7 @@ async function processCampaignJob(project) {
       } catch (e) {
         lastError = new Error(`raw/${raw.name} illisible : ${e.message}`);
         log(lastError.message);
+        skippedRaw.push({ file: raw.name, reason: "illisible" });
         continue;
       }
       if (!firstDuration) firstDuration = meta.duration;
@@ -630,11 +633,13 @@ async function processCampaignJob(project) {
       if (meta.duration > MAX_SOURCE_MIN * 60 + 8) {
         lastError = new UserError(`Vidéo raw/${raw.name} trop longue (${fmtDur(meta.duration)}). Limite : ${MAX_SOURCE_MIN} minutes.`);
         log(lastError.message);
+        skippedRaw.push({ file: raw.name, reason: "trop longue" });
         continue;
       }
       if (!meta.hasAudio) {
         lastError = new UserError(`raw/${raw.name} n'a pas de piste audio : impossible de transcrire et de synchroniser les sous-titres.`);
         log(lastError.message);
+        skippedRaw.push({ file: raw.name, reason: "sans piste audio" });
         continue;
       }
 
@@ -651,6 +656,7 @@ async function processCampaignJob(project) {
       if (!words || words.length < 12) {
         lastError = new UserError(`Pas assez de parole détectée dans raw/${raw.name}.`);
         log(lastError.message);
+        skippedRaw.push({ file: raw.name, reason: "pas assez de parole" });
         continue;
       }
 
@@ -809,6 +815,7 @@ async function processCampaignJob(project) {
       sfxCredits: [sfxBank.whoosh?.credit, sfxBank.pop?.credit].filter(Boolean),
       cutSilences: { applied: anyCut, method: "video-use (silences >= 0,55 s + mots parasites)" },
       transcript: transcriptSources,
+      skipped: skippedRaw,
       language: brief.language,
       graphics: {
         engine: rendered[0]?.engine || null,

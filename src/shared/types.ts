@@ -196,6 +196,15 @@ export interface CampaignBrief {
   music: string;
 }
 
+/**
+ * Règle unique « campagne stricte » (Worker, interface et runner) : champ strict explicite, sinon
+ * ancien brief « Sans voix-off » sans champ strict ("voiceover": false).
+ */
+export function isStrictBrief(brief: { strict?: unknown; voiceover?: unknown } | null | undefined): boolean {
+  if (!brief) return false;
+  return typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false;
+}
+
 /** Champs modifiables du brief depuis l'interface. */
 export interface CampaignBriefInput {
   name?: string;

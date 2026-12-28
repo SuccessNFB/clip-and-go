@@ -477,13 +477,13 @@ export default function CreatePage() {
               {submitting ? (uploadPct > 0 ? `Envoi ${uploadPct} %` : "Création…") : "Lancer le clipping"}
             </button>
             <p className="summary-note">
-              <Icon name="clock" size={14} /> Le moteur cloud démarre en 30 à 90 s, puis compte 1 à 2 min par clip en
-              moteur Signature.
+              <Icon name="clock" size={14} /> Le moteur cloud démarre en 30 à 90 s, puis compte environ 2 à 4 min par
+              clip en moteur Remotion Motion 4K (1 à 2 min avec HyperFrames ou FFmpeg).
             </p>
             <div className="summary-trust">
               <span><Icon name="shield" size={13} /> Traitement cloud</span>
               <span><Icon name="sparkles" size={13} /> Whisper + LLM</span>
-              <span><Icon name="layers" size={13} /> HyperFrames</span>
+              <span><Icon name="layers" size={13} /> Remotion 4K</span>
             </div>
           </div>
         </aside>

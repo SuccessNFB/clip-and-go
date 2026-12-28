@@ -17,7 +17,7 @@ import type {
   StyleId,
   Utterance,
 } from "../shared/types";
-import { DEFAULT_OPTIONS } from "../shared/types";
+import { DEFAULT_OPTIONS, isStrictBrief } from "../shared/types";
 import {
   analyzeClips,
   transcribeAudio,
@@ -808,13 +808,6 @@ async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<
   return brief && typeof brief === "object" ? brief : null;
 }
 
-/** Campagne stricte : champ strict explicite, ou ancien brief « Sans voix-off » (voiceover: false). */
-function isStrictBrief(brief: Record<string, unknown> | null): boolean {
-  if (!brief) return false;
-  if (typeof brief.strict === "boolean") return brief.strict;
-  return brief.voiceover === false;
-}
-
 app.get("/api/runner/ping", async (c) => {
   const now = nowMs();
   await setSetting(c.env, "runner_last_seen", String(now));
@@ -1155,7 +1148,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
       const slug = String(camp.slug);
       await env.DB.prepare("UPDATE campaigns SET status='done', error=NULL, updated_at=? WHERE id=?").bind(now, String(camp.id)).run();
       const brief = safeJsonParse<Record<string, unknown>>(camp.brief, {});
-      const strictBrief = typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false;
+      const strictBrief = isStrictBrief(brief);
       const { results: clipRows } = await env.DB.prepare("SELECT * FROM clips WHERE project_id = ? AND video_url IS NOT NULL ORDER BY idx ASC")
         .bind(id)
         .all<Row>();

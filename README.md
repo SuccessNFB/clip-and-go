@@ -137,7 +137,7 @@ le cerveau du studio et GitHub Actions son moteur de rendu.
 
 - 3 projets actifs en file au maximum ;
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
-- rendu : compter environ 1 à 3 minutes par clip avec Remotion Motion 4K (2160×3840 supersamplé) sur un runner GitHub hébergé, 1 à 2 minutes avec HyperFrames (le bundle Remotion est réutilisé pour tous les clips d'une session) ;
+- rendu : compter environ 2 à 4 minutes par clip de 20 s et 4 à 6 minutes pour 30 s avec Remotion Motion 4K (2160×3840 supersamplé, + ~1 min de préparation du bundle par session) sur un runner GitHub hébergé ; 1 à 2 minutes avec HyperFrames (le bundle Remotion est réutilisé pour tous les clips d'une session) ;
 - les vidéos sources et transcriptions restent dans D1/KV : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
   releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet ;
@@ -247,8 +247,8 @@ Routes runner (Bearer `RUNNER_SECRET`) :
   D1 et KV ; l'API du studio exige la session et l'API runner exige `RUNNER_SECRET`. Aucun de ces fichiers n'est
   écrit dans le dépôt GitHub public.
 - Campagne stricte : analyse sans LLM et 100 % extractive, TTS refusé (`403`), cadrage FFmpeg déterministe ; la
-  preuve est enregistrée dans le manifeste privé (`strict`, `compliance`, `graphics`). Détail :
-  [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md).
+  preuve est enregistrée dans le manifeste privé (`strict`, `compliance`, `graphics`). Vérification automatique :
+  `npm run test:compliance`. Détail : [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md).
 - Les clips finaux sont publics (GitHub Releases) : n'importez que des contenus que vous avez le droit de publier.
 
 ---
