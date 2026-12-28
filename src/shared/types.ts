@@ -115,7 +115,7 @@ export interface Clip {
 export type ClipWithProject = Clip & { projectTitle?: string; projectPlatform?: PlatformId };
 
 // ---------------------------------------------------------------------------
-// Campagnes : dossier campaigns/<slug>/ dans le dépôt (brief.json + raw/…)
+// Campagnes : espace privé (brief en D1 + fichiers raw/, refs/, proofs/ en KV) — rien dans le dépôt public
 // ---------------------------------------------------------------------------
 
 export type CampaignStatus = "draft" | "generating" | "done" | "error";

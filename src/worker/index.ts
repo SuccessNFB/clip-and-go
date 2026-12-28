@@ -26,7 +26,7 @@ import {
 } from "./ai";
 import type { Bindings, Row } from "./env";
 import { registerCampaignRoutes } from "./campaigns";
-import { base64ToBytes, bytesToBase64, githubCommit, githubRepo } from "./github";
+import { base64ToBytes, bytesToBase64 } from "./github";
 export type { Bindings } from "./env";
 import {
   checkPassword,
@@ -1109,7 +1109,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
   await env.DB.batch(stmts);
   await cleanupUploads(env, id, Number(row.chunk_count ?? 0));
 
-  // Projet de campagne : statut de la campagne + manifeste dans campaigns/<slug>/renders/manifest.json.
+  // Projet de campagne : statut de la campagne + manifeste en stockage privé KV (manifest/<projet>).
   if (row.source_type === "campaign" && row.campaign_id) {
     const camp = await env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first<Row>();
     if (camp) {
@@ -1123,7 +1123,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
         campaign: { slug, name: String(camp.name) },
         projectId: id,
         generatedAt: new Date(now).toISOString(),
-        source: { brief: `campaigns/${slug}/brief.json`, raw: `campaigns/${slug}/raw/` },
+        source: { brief: "brief.json", raw: "raw/" },
         brief: {
           voiceover: brief.voiceover !== false,
           platform: brief.platform,
@@ -1146,12 +1146,11 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
           coverUrl: cl.cover_url ? String(cl.cover_url) : null,
         })),
       };
-      const manifestCommit = await githubCommit(env, `Campagne « ${String(camp.name)} » : rendu de ${count} clip(s)`, [
-        { path: `campaigns/${slug}/renders/manifest.json`, content: `${JSON.stringify(manifest, null, 2)}\n` },
-      ]).catch((e) => ({ ok: false, detail: String((e as Error)?.message || e) }));
-      if (!manifestCommit.ok) {
+      try {
+        await env.UPLOADS.put(`manifest/${id}`, `${JSON.stringify(manifest, null, 2)}\n`);
+      } catch (e) {
         // Les clips sont publiés et la campagne reste « prête » : on journalise seulement l'échec du manifeste.
-        console.error(`manifeste campaigns/${slug}/renders/manifest.json non écrit : ${manifestCommit.detail || "GitHub indisponible"}`);
+        console.error(`manifeste privé manifest/${id} non écrit : ${(e as Error)?.message || e}`);
       }
     }
   }

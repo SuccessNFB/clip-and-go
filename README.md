@@ -38,8 +38,8 @@ et une copie du template Cloudflare HyperFrames est conservée dans `vendor/hype
 👉 **Quoi brancher pour publier sur chaque réseau : [docs/POSTIZ.md](docs/POSTIZ.md)** (et dans l'application,
 onglet **Connexions**).
 
-👉 **Campagnes (dossier `campaigns/<slug>/`, brief.json, option « Sans voix-off », WhisperX / video-use /
-earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
+👉 **Campagnes (brief et fichiers en stockage privé Cloudflare — rien dans le dépôt public —, option « Sans voix-off »,
+WhisperX / video-use / earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
 
 ---
 
@@ -114,7 +114,7 @@ le cerveau du studio et GitHub Actions son moteur de rendu.
 | Onglet | Rôle |
 | --- | --- |
 | **Créer** | Lien vidéo ou import (MP4, MOV, MKV, WEBM — 400 Mo max), plateforme cible, 3 à 10 clips, durée (15–30 s à 45–75 s), 4 styles, langue, moteur, options d'habillage. |
-| **Campagnes** | Dossiers `campaigns/<slug>/` (raw/, refs/, renders/, proofs/, brief.json) : brief éditable (CPM, géo, tags, logo, interdictions, comptes, lien Drive, preuve J+3), option « Sans voix-off » (`"voiceover": false`), dépôt d'images et de vidéos par glisser-déposer, génération qui ne lit que `brief.json` + `raw/`. Guide : [docs/CAMPAGNES.md](docs/CAMPAGNES.md). |
+| **Campagnes** | Espace **privé** du studio : brief en base D1 (`brief.json`), fichiers `raw/`, `refs/`, `proofs/` et manifestes de rendu en Cloudflare KV — rien n'est commité dans le dépôt GitHub public. Brief éditable (CPM, géo, tags, logo, interdictions, comptes, lien Drive, preuve J+3), option « Sans voix-off » (`"voiceover": false`), dépôt d'images et de vidéos par glisser-déposer, génération qui ne lit que le brief et `raw/`. Guide : [docs/CAMPAGNES.md](docs/CAMPAGNES.md). |
 | **Projets** | Suivi en temps réel (file, téléchargement, transcription, analyse, rendu), reprise, suppression. |
 | **Bibliothèque** | Tous les clips rendus, filtres par plateforme, tri par date ou score, lecteur, édition du titre / hook / légende / hashtags, téléchargement MP4, copie de légende, suppression. |
 | **Publier** | Connexion Postiz (Cloud ou self-hosted), test de la clé, liste des chaînes, file de publication (programmé / publié / erreur). |
@@ -127,7 +127,9 @@ le cerveau du studio et GitHub Actions son moteur de rendu.
 - rendu : compter 1 à 2 minutes par clip en moteur Signature (HyperFrames) sur un runner GitHub hébergé ;
 - les vidéos sources et transcriptions restent dans D1/KV : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
-  releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet.
+  releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet ;
+- les données de campagne (brief, comptes, liens Drive, rushes, références, preuves, manifestes) restent privées
+  dans D1/KV et ne sont jamais écrites dans le dépôt public.
 
 ---
 
@@ -158,8 +160,8 @@ node test-local.mjs /chemin/vers/source.mp4 /chemin/vers/words.json neon hyperfr
 | Élément | Valeur |
 | --- | --- |
 | Worker | `clip-and-go` — `https://clip-and-go.fagebisson-nollan.workers.dev` |
-| Base D1 | `clip-and-go-db` (migrations : `migrations/0001_init.sql`, `migrations/0002_campaigns.sql`) |
-| KV | `UPLOADS` (morceaux d'import, TTL 7 jours) |
+| Base D1 | `clip-and-go-db` (migrations : `migrations/0001_init.sql`, `migrations/0002_campaigns.sql`, `migrations/0003_campaigns_private.sql`) — briefs de campagne inclus |
+| KV | `UPLOADS` (morceaux d'import avec TTL 7 jours ; stockage privé des campagnes : `cup/<campagne>/<fichier>/<morceau>` sans expiration et manifestes `manifest/<projet>`) |
 | Workers AI | binding `AI` — Whisper `@cf/openai/whisper-large-v3-turbo`, LLM `@cf/openai/gpt-oss-120b` (secours `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) |
 | Stockage clips | GitHub Releases de `SuccessNFB/clip-and-go` (tag `media-<projectId>`) |
 
@@ -208,14 +210,14 @@ Routes studio (cookie de session requis) :
 - `GET /api/status` · `POST /api/dispatch`
 - `GET/PUT /api/settings` · `POST /api/postiz/test` · `POST /api/postiz/schedule` · `GET /api/posts`
 - `GET/POST /api/campaigns` · `GET/PUT/DELETE /api/campaigns/:id` · `POST /api/campaigns/:id/generate`
-- `POST /api/campaigns/:id/files` · `PUT /api/campaigns/:id/files/:fileId/chunks/:index` · `POST …/complete` · `DELETE …/files/:fileId`
+- `POST /api/campaigns/:id/files` · `PUT /api/campaigns/:id/files/:fileId/chunks/:index` · `POST …/complete` · `DELETE …/files/:fileId` · `GET /api/campaigns/:id/files/:fileId/content`
 
 Routes runner (Bearer `RUNNER_SECRET`) :
 
 - `GET /api/runner/ping` · `POST /api/runner/claim`
 - `GET /api/runner/projects/:id/source?chunk=N`
 - `POST /api/runner/projects/:id/progress` · `/transcribe` · `/tts` · `/analyze` · `/complete` · `/fail`
-- `GET /api/runner/campaigns/:campaignId/files` · `GET /api/runner/campaigns/:campaignId/files/:fileId/chunk?index=N`
+- `GET /api/runner/campaigns/:campaignId/brief` · `GET /api/runner/campaigns/:campaignId/files` · `GET /api/runner/campaigns/:campaignId/files/:fileId/chunk?index=N`
 
 ---
 
@@ -225,6 +227,9 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 - Les routes `/api/runner/*` exigent `Authorization: Bearer <RUNNER_SECRET>`.
 - La clé API Postiz et les chaînes sont stockées dans la table D1 `settings`, jamais renvoyées au navigateur.
 - Les imports sont supprimés du KV après traitement (et à la suppression du projet).
+- Les campagnes (brief, comptes, liens Drive, rushes, références, preuves, manifestes) sont stockées uniquement dans
+  D1 et KV ; l'API du studio exige la session et l'API runner exige `RUNNER_SECRET`. Aucun de ces fichiers n'est
+  écrit dans le dépôt GitHub public.
 - Les clips finaux sont publics (GitHub Releases) : n'importez que des contenus que vous avez le droit de publier.
 
 ---

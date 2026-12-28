@@ -24,7 +24,7 @@ export default function NewCampaignPage() {
     setSubmitting(true);
     try {
       const res = await api.campaigns.create({ ...formToBriefInput(form), name: form.name.trim() });
-      toast(`Dossier campaigns/${res.campaign.slug}/ créé avec son brief.json`, "success");
+      toast(`Espace privé créé avec son brief.json`, "success");
       navigate(`/studio/campaigns/${res.campaign.id}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Création impossible. Réessayez.");
@@ -41,9 +41,9 @@ export default function NewCampaignPage() {
           </Link>
           <h1 className="page-title">Nouvelle campagne</h1>
           <p className="page-sub">
-            Un dossier <code>campaigns/&lt;slug&gt;/</code> est créé dans le dépôt avec <code>raw/</code>, <code>refs/</code>,{" "}
-            <code>renders/</code>, <code>proofs/</code> et un <code>brief.json</code> pré-rempli. Vous déposerez vos fichiers
-            juste après.
+            Un espace <strong>privé</strong> (dossier logique <code>campaigns/&lt;slug&gt;/</code>) est créé dans le stockage
+            du studio avec <code>raw/</code>, <code>refs/</code>, <code>proofs/</code> et un <code>brief.json</code>{" "}
+            pré-rempli. Rien n'est publié dans le dépôt GitHub. Vous déposerez vos fichiers juste après.
           </p>
         </div>
       </div>
@@ -67,7 +67,7 @@ export default function NewCampaignPage() {
             <h3>Ce qui sera créé</h3>
             <ul className="cf-tree">
               <li>
-                <code>campaigns/&lt;slug&gt;/brief.json</code>
+                <code>brief.json</code> — brief de la campagne (base privée du studio)
               </li>
               <li>
                 <code>raw/</code> — rushes (seul dossier lu avec le brief)
@@ -95,7 +95,7 @@ export default function NewCampaignPage() {
               </p>
             )}
             <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>
-              {submitting ? "Création du dossier dans le dépôt…" : "Créer la campagne"}
+              {submitting ? "Création dans le stockage privé…" : "Créer la campagne"}
             </button>
             <Link to="/studio/campaigns" className="btn btn-ghost btn-block">
               Annuler

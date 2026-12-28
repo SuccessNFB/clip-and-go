@@ -40,9 +40,9 @@ export default function CampaignsPage() {
           <span className="kicker">Studio · Campagnes</span>
           <h1 className="page-title">Campagnes</h1>
           <p className="page-sub">
-            Chaque campagne est un dossier <code>campaigns/&lt;slug&gt;/</code> du dépôt avec son <code>brief.json</code>{" "}
-            et ses dossiers <code>raw/</code>, <code>refs/</code>, <code>renders/</code>, <code>proofs/</code>. La génération
-            ne lit que le <code>brief.json</code> et le dossier <code>raw/</code> de la campagne.
+            Chaque campagne est stockée dans l'espace <strong>privé</strong> du studio : son brief, ses dossiers{" "}
+            <code>raw/</code>, <code>refs/</code>, <code>proofs/</code> et ses rendus. La génération ne lit que le brief et
+            le dossier <code>raw/</code> de la campagne. Rien n'est publié dans le dépôt GitHub.
           </p>
         </div>
         <Link to="/studio/campaigns/new" className="btn btn-primary">
@@ -72,8 +72,8 @@ export default function CampaignsPage() {
           <h2>Créez votre première campagne</h2>
           <p>
             Un nom, un brief (CPM, géo, tags, logo, interdictions, comptes, lien Drive, preuve J+3, option « Sans voix-off »)
-            et le dossier <code>campaigns/&lt;slug&gt;/</code> est créé dans le dépôt avec <code>brief.json</code> pré-rempli.
-            Vous déposez ensuite vos images et vidéos dans <code>raw/</code>, <code>refs/</code> et <code>proofs/</code>.
+            et l'espace privé de la campagne est créé avec son brief pré-rempli. Vous déposez ensuite vos images et vidéos
+            dans <code>raw/</code>, <code>refs/</code> et <code>proofs/</code>, conservés hors du dépôt public.
           </p>
           <Link to="/studio/campaigns/new" className="btn btn-primary">
             <Icon name="plus" size={16} /> Nouvelle campagne
@@ -99,7 +99,7 @@ export default function CampaignsPage() {
                   </div>
                 </div>
                 <h2 className="proj-title">{c.name}</h2>
-                <code className="cf-path">campaigns/{c.slug}/</code>
+                <code className="cf-path">privé · {c.slug}/</code>
                 <div className="cf-badges">
                   {brief && (
                     <span className={`cf-badge ${brief.voiceover === false ? "off" : "on"}`}>

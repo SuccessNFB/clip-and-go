@@ -4,7 +4,7 @@
 // (secours FFmpeg/ASS), publie les fichiers en GitHub Release et prévient le Worker.
 
 import { createWriteStream } from "node:fs";
-import { mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import os from "node:os";
@@ -19,7 +19,7 @@ import {
   applyCutPlan,
   buildCutPlan,
   listRawVideos,
-  loadCampaignBrief,
+  normalizeBrief,
   remapWords,
   resolveRawFile,
   transcribeWithWhisperX,
@@ -502,15 +502,17 @@ async function processJob(project) {
 }
 
 // ---------------------------------------------------------------------------
-// Campagnes : la génération lit UNIQUEMENT campaigns/<slug>/brief.json + raw/
+// Campagnes : la génération lit UNIQUEMENT le brief et les fichiers raw/ de la
+// campagne, servis par l'API du Worker depuis le stockage privé (D1 + KV).
 // ---------------------------------------------------------------------------
 
-async function materializeCampaignFiles(campaign) {
+async function materializeCampaignFiles(campaign, campDir) {
   const list = await api(`/api/runner/campaigns/${campaign.id}/files`, { allowFail: true });
   const files = Array.isArray(list?.files) ? list.files : [];
-  const rawDir = path.join(process.env.GITHUB_WORKSPACE || process.cwd(), "campaigns", campaign.slug, "raw");
+  const rawDir = path.join(campDir, "raw");
+  await mkdir(rawDir, { recursive: true });
   for (const f of files) {
-    if (f.folder !== "raw" || f.storage !== "kv") continue;
+    if (f.folder !== "raw") continue;
     const chunks = Number(f.chunkCount || 0);
     if (!chunks) continue;
     const dest = path.join(rawDir, f.name);
@@ -532,7 +534,7 @@ async function materializeCampaignFiles(campaign) {
       }
       if (!ok) throw new Error(`Morceau ${i + 1}/${chunks} du fichier raw/${f.name} introuvable`);
     }
-    log(`raw/${f.name} récupéré (${chunks} morceaux) et placé dans campaigns/${campaign.slug}/raw/`);
+    log(`raw/${f.name} récupéré (${chunks} morceau(x))`);
   }
 }
 
@@ -554,44 +556,25 @@ async function synthVoiceover(project, text, lang, dir) {
   return out;
 }
 
-/** Recharge campaigns/<slug>/ depuis origin/main : le run a pu démarrer avant le dernier dépôt de fichiers ou de brief. */
-async function refreshCampaignWorkspace(repoRoot, slug) {
-  const rel = `campaigns/${slug}`;
-  try {
-    const fetched = await run("git", ["fetch", "--quiet", "--depth=1", "origin", "main"], {
-      cwd: repoRoot,
-      allowFail: true,
-      timeoutMs: 90000,
-    });
-    if (fetched.code !== 0) throw new Error(`git fetch code ${fetched.code}`);
-    const co = await run("git", ["checkout", "FETCH_HEAD", "--", rel], { cwd: repoRoot, allowFail: true, timeoutMs: 60000 });
-    if (co.code !== 0) throw new Error(`git checkout code ${co.code}`);
-    log(`dossier ${rel}/ actualisé depuis origin/main`);
-  } catch (e) {
-    log(`actualisation de ${rel}/ impossible (${String(e.message || e).slice(0, 120)}) : version du checkout utilisée`);
-  }
-}
-
 async function processCampaignJob(project) {
   const id = project.id;
   const campaign = project.campaign;
   const dir = await mkdtemp(path.join(os.tmpdir(), "cg-camp-"));
-  const repoRoot = process.env.GITHUB_WORKSPACE || process.cwd();
+  const campDir = path.join(dir, "campaign");
   log(`campagne ${campaign?.slug || "?"} → projet ${id} « ${project.title} »`);
   try {
     if (!campaign?.slug) throw new Error("Campagne introuvable pour ce projet.");
-    const campDir = path.join(repoRoot, "campaigns", campaign.slug);
-    await progress(id, "downloading", 4, "Lecture du brief.json et du dossier raw/", 1800);
+    await progress(id, "downloading", 4, "Lecture du brief et du dossier raw/", 1800);
 
-    // 1. Seules sources lues : brief.json + le dossier raw/ de cette campagne.
-    //    Le dossier est d'abord rechargé depuis origin/main (dernier brief et derniers rushes déposés).
-    await refreshCampaignWorkspace(repoRoot, campaign.slug);
-    const brief = await loadCampaignBrief(campDir);
-    await materializeCampaignFiles(campaign);
+    // 1. Seules sources lues : le brief et les fichiers raw/ de cette campagne, servis
+    //    par l'API du Worker depuis le stockage privé (D1 + KV). Rien n'est lu dans git.
+    const pack = await api(`/api/runner/campaigns/${campaign.id}/brief`);
+    const brief = normalizeBrief(pack?.brief, campaign.slug);
+    await materializeCampaignFiles(campaign, campDir);
     const rawVideos = await listRawVideos(campDir);
     if (!rawVideos.length) {
       throw new UserError(
-        `Aucune vidéo dans campaigns/${campaign.slug}/raw/. Déposez au moins un rush vidéo dans raw/ puis relancez la génération.`,
+        `Aucune vidéo dans raw/ pour la campagne « ${campaign.name || campaign.slug} ». Déposez au moins un rush vidéo dans raw/ puis relancez la génération.`,
       );
     }
     log(

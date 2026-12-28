@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
 import BriefFields, { briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
-import { ACTIVE_CLIP_STATUSES, type CampaignDetail, type CampaignFile, type StatusInfo } from "../shared/types";
+import { ACTIVE_CLIP_STATUSES, type CampaignDetail, type CampaignFile } from "../shared/types";
 
 type UploadFolder = "raw" | "refs" | "proofs";
 
@@ -51,7 +51,6 @@ export default function CampaignPage() {
   const toast = useToast();
 
   const [detail, setDetail] = useState<CampaignDetail | null>(null);
-  const [status, setStatus] = useState<StatusInfo | null>(null);
   const [error, setError] = useState("");
   const [form, setForm] = useState<BriefForm | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -82,7 +81,6 @@ export default function CampaignPage() {
     setForm(null);
     setDirty(false);
     load();
-    api.status().then(setStatus).catch(() => undefined);
   }, [load]);
 
   const generation = detail?.generation ?? null;
@@ -103,11 +101,8 @@ export default function CampaignPage() {
     return () => window.clearInterval(t);
   }, [genActive, id]);
 
-  const repo = status?.github.repo || "SuccessNFB/clip-and-go";
-  const rawBase = `https://raw.githubusercontent.com/${repo}/main/`;
-  const blobBase = `https://github.com/${repo}/blob/main/`;
-  const fileUrl = (f: CampaignFile) => `${rawBase}${f.path.split("/").map(encodeURIComponent).join("/")}`;
-  const blobUrl = (f: CampaignFile) => `${blobBase}${f.path.split("/").map(encodeURIComponent).join("/")}`;
+  // Fichiers servis par l'API du studio depuis le stockage privé (cookie de session).
+  const fileUrl = (f: CampaignFile) => `/api/campaigns/${encodeURIComponent(f.campaignId)}/files/${encodeURIComponent(f.id)}/content`;
 
   const audioFiles = useMemo(
     () => (detail?.files || []).filter((f) => f.folder === "raw" && f.kind === "audio").map((f) => f.name),
@@ -130,7 +125,7 @@ export default function CampaignPage() {
     setSaving(true);
     try {
       await api.campaigns.update(id, formToBriefInput(form));
-      toast("brief.json mis à jour dans le dépôt.", "success");
+      toast("Brief enregistré dans le stockage privé.", "success");
       setDirty(false);
       await load();
     } catch (err) {
@@ -162,7 +157,7 @@ export default function CampaignPage() {
   }
 
   async function removeFile(f: CampaignFile) {
-    if (!window.confirm(`Supprimer ${f.folder}/${f.name} (dépôt et campagne) ?`)) return;
+    if (!window.confirm(`Supprimer ${f.folder}/${f.name} de la campagne ?`)) return;
     setBusy(f.id);
     try {
       await api.campaigns.removeFile(id, f.id);
@@ -200,14 +195,14 @@ export default function CampaignPage() {
     if (!detail) return;
     if (
       !window.confirm(
-        `Supprimer la campagne « ${detail.campaign.name} », le dossier campaigns/${detail.campaign.slug}/ du dépôt et ses clips déjà générés ?`,
+        `Supprimer la campagne « ${detail.campaign.name} », ses fichiers (stockage privé) et ses clips déjà générés ?`,
       )
     )
       return;
     setBusy("delete-campaign");
     try {
       await api.campaigns.remove(id);
-      toast("Campagne supprimée (dossier compris).", "success");
+      toast("Campagne supprimée (fichiers compris).", "success");
       navigate("/studio/campaigns");
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Suppression impossible.", "error");
@@ -254,8 +249,8 @@ export default function CampaignPage() {
             </span>
           </h1>
           <p className="page-sub">
-            Dossier <code>campaigns/{c.slug}/</code> · La génération lit uniquement <code>brief.json</code> et <code>raw/</code>{" "}
-            de cette campagne.
+            Stockage privé du studio · La génération lit uniquement le brief et <code>raw/</code> de cette campagne
+            (rien n'est publié dans le dépôt GitHub).
           </p>
         </div>
         <button type="button" className="btn btn-danger-ghost" onClick={removeCampaign} disabled={busy === "delete-campaign" || genActive}>
@@ -358,7 +353,8 @@ export default function CampaignPage() {
                 <div className="cf-folder-head">
                   <div>
                     <h2>
-                      <Icon name={folder.icon} size={17} /> <code>campaigns/{c.slug}/{folder.id}/</code>
+                      <Icon name={folder.icon} size={17} /> <code>{folder.id}/</code>{" "}
+                      <span className="cf-count">stockage privé</span>
                     </h2>
                     <p>{folder.desc}</p>
                   </div>
@@ -442,13 +438,10 @@ export default function CampaignPage() {
                         )}
                         <div className="cf-file-main">
                           <b title={f.name}>{f.folder}/{f.name}</b>
-                          <span>
-                            {formatBytes(f.size)} · {f.kind}
-                            {f.storage === "kv" ? " · stocké en KV, placé dans raw/ au moment du rendu" : " · dans le dépôt"}
-                          </span>
+                          <span>{formatBytes(f.size)} · {f.kind} · stockage privé (Cloudflare)</span>
                         </div>
                         <div className="cf-file-actions">
-                          <a href={blobUrl(f)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-xs" title="Voir dans le dépôt GitHub">
+                          <a href={fileUrl(f)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-xs" title="Ouvrir le fichier">
                             <Icon name="external" size={14} />
                           </a>
                           <button
@@ -480,7 +473,7 @@ export default function CampaignPage() {
               <div>
                 <h2>Brief de la campagne</h2>
                 <p>
-                  Enregistré dans <code>campaigns/{c.slug}/brief.json</code> (dépôt GitHub). Dernière mise à jour :{" "}
+                  Enregistré dans le stockage privé du studio (base Cloudflare). Dernière mise à jour :{" "}
                   {timeAgo(c.updatedAt)}.
                 </p>
               </div>

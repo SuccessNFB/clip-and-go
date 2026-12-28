@@ -1,5 +1,6 @@
-// Campagnes « brief-first » : chaque campagne = un dossier campaigns/<slug>/ du dépôt
-// (brief.json + raw/, refs/, renders/, proofs/). La génération ne lit que brief.json et raw/.
+// Campagnes « brief-first » : stockage PRIVÉ (base D1 pour le brief, Cloudflare KV pour
+// les fichiers raw/, refs/, proofs/ et les manifestes). Rien n'est écrit dans le dépôt
+// GitHub public. La génération ne lit que le brief et les fichiers raw/ de la campagne.
 
 import type { Hono } from "hono";
 import type { Bindings, Row } from "./env";
@@ -16,7 +17,7 @@ import type {
   StyleId,
 } from "../shared/types";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
-import { bytesToBase64, ghHeaders, githubCommit, githubRepo, type CommitChange } from "./github";
+import { ghHeaders, githubRepo } from "./github";
 
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
 const STYLES: StyleId[] = ["neon", "clean", "emerald", "street"];
@@ -31,8 +32,27 @@ const ALLOWED_KINDS: Record<string, CampaignFileKind[]> = {
   proofs: ["image"],
 };
 const MAX_CHUNKS = 64;
-/** Au-delà, un fichier n'est pas commité dans git : il passe en stockage KV (raw/ matérialisé au rendu). */
-const REPO_MAX_BYTES = 10 * 1024 * 1024;
+/** Limite des images et de l'audio (les vidéos vont jusqu'à MAX_UPLOAD_MB). Tout va dans KV. */
+const SMALL_MAX_BYTES = 10 * 1024 * 1024;
+const MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  webp: "image/webp",
+  gif: "image/gif",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  m4v: "video/mp4",
+  mkv: "video/x-matroska",
+  webm: "video/webm",
+  avi: "video/x-msvideo",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  flac: "audio/flac",
+};
 
 type Env = Bindings;
 type Deps = {
@@ -149,6 +169,10 @@ function kindFromExt(ext: string): CampaignFileKind {
   if (IMAGE_EXT.includes(ext)) return "image";
   if (AUDIO_EXT.includes(ext)) return "audio";
   return "file";
+}
+
+function mimeOf(name: string): string {
+  return MIME[extOf(name)] || "application/octet-stream";
 }
 
 function isoDatePlusDays(days: number): string {
@@ -342,7 +366,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     });
   });
 
-  // --- Création : dossier campaigns/<slug>/ + brief.json pré-rempli ---
+  // --- Création : espace privé (brief en D1, fichiers en KV) — aucun commit GitHub ---
   app.post("/api/campaigns", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") return error("Requête invalide.");
@@ -358,14 +382,6 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     } catch (e) {
       return error((e as Error).message);
     }
-    const commit = await githubCommit(env, `Campagne « ${name} » : dossier et brief.json`, [
-      { path: `campaigns/${slug}/brief.json`, content: `${JSON.stringify(brief, null, 2)}\n` },
-      { path: `campaigns/${slug}/raw/.gitkeep`, content: "" },
-      { path: `campaigns/${slug}/refs/.gitkeep`, content: "" },
-      { path: `campaigns/${slug}/renders/.gitkeep`, content: "" },
-      { path: `campaigns/${slug}/proofs/.gitkeep`, content: "" },
-    ]);
-    if (!commit.ok) return error(`Création du dossier campaigns/${slug}/ impossible : ${commit.detail || "GitHub indisponible"}`, 502);
     const id = newId("cmp");
     await env.DB.prepare(
       "INSERT INTO campaigns (id, slug, name, brief, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?)",
@@ -437,10 +453,6 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     } catch (e) {
       return error((e as Error).message);
     }
-    const commit = await githubCommit(env, `Campagne « ${name} » : brief.json mis à jour`, [
-      { path: `campaigns/${String(row.slug)}/brief.json`, content: `${JSON.stringify(brief, null, 2)}\n` },
-    ]);
-    if (!commit.ok) return error(`Mise à jour de brief.json impossible : ${commit.detail || "GitHub indisponible"}`, 502);
     await env.DB.prepare("UPDATE campaigns SET name = ?, brief = ?, updated_at = ? WHERE id = ?")
       .bind(name, JSON.stringify(brief), now, id)
       .run();
@@ -448,39 +460,19 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     return json({ campaign: { ...mapCampaign(updated || row), brief } });
   });
 
-  // --- Suppression (dossier compris) ---
+  // --- Suppression (brief, fichiers KV, manifestes, clips et release GitHub) ---
   app.delete("/api/campaigns/:id", async (c) => {
     const id = c.req.param("id");
     const env = c.env;
     const row = await getCampaignRow(env, id);
     if (!row) return error("Campagne introuvable.", 404);
     if (row.status === "generating") return error("Génération en cours : attendez la fin avant de supprimer la campagne.", 409);
-    const slug = String(row.slug);
     const { results } = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ?").bind(id).all<Row>();
     const files = results || [];
-    const deletes: CommitChange[] = [
-      { path: `campaigns/${slug}/brief.json`, sha: null },
-      { path: `campaigns/${slug}/raw/.gitkeep`, sha: null },
-      { path: `campaigns/${slug}/refs/.gitkeep`, sha: null },
-      { path: `campaigns/${slug}/renders/.gitkeep`, sha: null },
-      { path: `campaigns/${slug}/proofs/.gitkeep`, sha: null },
-    ];
     for (const f of files) {
-      if (f.storage !== "kv" && f.status === "ready") deletes.push({ path: String(f.path), sha: null });
+      await cleanupFileChunks(env, id, String(f.id), Number(f.chunk_count ?? 0));
     }
-    if (row.generation_id) deletes.push({ path: `campaigns/${slug}/renders/manifest.json`, sha: null });
-    const commit = await githubCommit(env, `Campagne « ${String(row.name)} » : suppression du dossier`, deletes);
-    // Si le manifeste n'existait pas, GitHub refuse l'arbre entier : on réessaie sans lui.
-    if (!commit.ok && row.generation_id) {
-      const retry = await githubCommit(env, `Campagne « ${String(row.name)} » : suppression du dossier`, deletes.slice(0, -1));
-      if (!retry.ok) return error(`Suppression du dossier campaigns/${slug}/ impossible : ${retry.detail || "GitHub indisponible"}`, 502);
-    } else if (!commit.ok) {
-      return error(`Suppression du dossier campaigns/${slug}/ impossible : ${commit.detail || "GitHub indisponible"}`, 502);
-    }
-    for (const f of files) {
-      if (f.storage === "kv") await cleanupFileChunks(env, id, String(f.id), Number(f.chunk_count ?? 0));
-    }
-    // Les générations de la campagne partent avec elle : projets, clips, publications et releases GitHub.
+    // Les générations de la campagne partent avec elle : projets, clips, publications, release et manifeste.
     const { results: genRows } = await env.DB.prepare("SELECT id FROM projects WHERE campaign_id = ?").bind(id).all<Row>();
     const projectIds = (genRows || []).map((r) => String(r.id));
     const stmts = [
@@ -491,13 +483,14 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       stmts.push(env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(pid));
       stmts.push(env.DB.prepare("DELETE FROM posts WHERE project_id = ?").bind(pid));
       stmts.push(env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(pid));
+      await env.UPLOADS.delete(`manifest/${pid}`).catch(() => undefined);
     }
     await env.DB.batch(stmts);
     for (const pid of projectIds) await deleteProjectRelease(env, pid);
     return json({ ok: true, deletedProjects: projectIds.length });
   });
 
-  // --- Déposer un fichier (image, vidéo, audio) dans raw/, refs/ ou proofs/ ---
+  // --- Déposer un fichier (image, vidéo, audio) dans raw/, refs/ ou proofs/ (stockage KV privé) ---
   app.post("/api/campaigns/:id/files", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -524,15 +517,13 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     if (!Number.isFinite(rawSize) || rawSize < 64) return error("Fichier vide ou invalide.");
     const maxUploadMb = int(env.MAX_UPLOAD_MB, 400, 10, 2000);
     const size = Math.round(rawSize);
-    let storage: "repo" | "kv" = "repo";
-    if (size > REPO_MAX_BYTES) {
-      if (kind !== "video") return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.");
-      if (size > maxUploadMb * 1024 * 1024) return error(`Vidéo trop lourde (max ${maxUploadMb} Mo).`);
-      storage = "kv";
-    }
+    if (size > maxUploadMb * 1024 * 1024) return error(`Vidéo trop lourde (max ${maxUploadMb} Mo).`);
+    if (kind !== "video" && size > SMALL_MAX_BYTES) return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.");
+    // Tout fichier de campagne reste dans le stockage privé KV (jamais dans le dépôt public).
+    const storage = "kv";
     const chunkSize = chunkBytes(env);
     const chunks = Math.max(1, Math.ceil(size / chunkSize));
-    if (storage === "kv" && chunks > MAX_CHUNKS) return error("Vidéo trop lourde pour l'envoi direct.");
+    if (chunks > MAX_CHUNKS) return error("Vidéo trop lourde pour l'envoi direct.");
 
     // Remplace un fichier existant du même nom.
     const existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?")
@@ -575,7 +566,8 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const buf = await c.req.arrayBuffer();
     if (buf.byteLength <= 0) return error("Morceau vide.", 400);
     if (buf.byteLength > chunkSize) return error("Morceau trop volumineux.", 413);
-    await env.UPLOADS.put(`cup/${id}/${fileId}/${index}`, buf, { expirationTtl: 60 * 60 * 24 * 7 });
+    // Pas de date d'expiration : le morceau reste dans le stockage privé jusqu'à suppression.
+    await env.UPLOADS.put(`cup/${id}/${fileId}/${index}`, buf);
     const uploaded = safeJsonParse<number[]>(file.uploaded_chunks, []);
     if (!uploaded.includes(index)) {
       uploaded.push(index);
@@ -601,30 +593,8 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     for (let i = 0; i < chunks; i++) if (!uploaded.has(i)) missing.push(i);
     if (missing.length) return error("Il manque des morceaux du fichier.", 400, { missing });
 
-    if (file.storage === "repo") {
-      const parts: Uint8Array[] = [];
-      let total = 0;
-      for (let i = 0; i < chunks; i++) {
-        const part = (await env.UPLOADS.get(`cup/${id}/${fileId}/${i}`, "arrayBuffer")) as ArrayBuffer | null;
-        if (!part) return error(`Morceau ${i + 1}/${chunks} introuvable.`, 410);
-        parts.push(new Uint8Array(part));
-        total += part.byteLength;
-      }
-      const merged = new Uint8Array(total);
-      let offset = 0;
-      for (const p of parts) {
-        merged.set(p, offset);
-        offset += p.byteLength;
-      }
-      const commit = await githubCommit(
-        env,
-        `Campagne « ${String(row.name)} » : ajout de ${String(file.folder)}/${String(file.name)}`,
-        [{ path: String(file.path), base64: bytesToBase64(merged), encoding: "base64" }],
-      );
-      if (!commit.ok) return error(`Enregistrement dans le dépôt impossible : ${commit.detail || "GitHub indisponible"}`, 502);
-      await cleanupFileChunks(env, id, fileId, chunks);
-    }
-    await env.DB.prepare("UPDATE campaign_files SET status = 'ready', updated_at = ? WHERE id = ?").bind(nowMs(), fileId).run();
+    // Les morceaux KV constituent le stockage définitif du fichier : rien n'est commité dans git.
+    await env.DB.prepare("UPDATE campaign_files SET status = 'ready', storage = 'kv', updated_at = ? WHERE id = ?").bind(nowMs(), fileId).run();
     const updated = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ?").bind(fileId).first<Row>();
     return json({ ok: true, file: mapFile(updated || file) });
   });
@@ -637,16 +607,46 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const file = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, id).first<Row>();
     if (!row || !file) return error("Fichier introuvable.", 404);
     if (row.status === "generating") return error("Génération en cours : attendez la fin avant de supprimer un fichier.", 409);
-    if (file.storage === "kv") {
-      await cleanupFileChunks(env, id, fileId, Number(file.chunk_count ?? 0));
-    } else if (file.status === "ready") {
-      const commit = await githubCommit(env, `Campagne « ${String(row.name)} » : suppression de ${String(file.folder)}/${String(file.name)}`, [
-        { path: String(file.path), sha: null },
-      ]);
-      if (!commit.ok) return error(`Suppression dans le dépôt impossible : ${commit.detail || "GitHub indisponible"}`, 502);
-    }
+    await cleanupFileChunks(env, id, fileId, Number(file.chunk_count ?? 0));
     await env.DB.prepare("DELETE FROM campaign_files WHERE id = ?").bind(fileId).run();
     return json({ ok: true });
+  });
+
+  // --- Lire un fichier de campagne (session studio) : servi depuis le stockage privé KV ---
+  app.get("/api/campaigns/:id/files/:fileId/content", async (c) => {
+    const id = c.req.param("id");
+    const fileId = c.req.param("fileId");
+    const env = c.env;
+    const file = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, id).first<Row>();
+    if (!file || file.status !== "ready") return error("Fichier introuvable.", 404);
+    const chunks = Math.max(1, Number(file.chunk_count ?? 0));
+    const name = String(file.name);
+    let index = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (index >= chunks) {
+          controller.close();
+          return;
+        }
+        const part = (await env.UPLOADS.get(`cup/${id}/${fileId}/${index}`, "arrayBuffer")) as ArrayBuffer | null;
+        if (!part) {
+          controller.error(new Error("Morceau de fichier introuvable."));
+          return;
+        }
+        controller.enqueue(new Uint8Array(part));
+        index++;
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "content-type": mimeOf(name),
+        "content-length": String(Number(file.size ?? 0)),
+        "content-disposition": `inline; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"`,
+        "cache-control": "private, max-age=300",
+        "x-content-type-options": "nosniff",
+      },
+    });
   });
 
   // --- Lancer une génération : seul le brief.json + raw/ de la campagne seront lus ---
@@ -723,8 +723,22 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
   });
 
   // ---------------------------------------------------------------------------
-  // Runner interne : liste des fichiers de la campagne + morceaux KV des gros raw/
+  // Runner interne : brief + fichiers de la campagne (stockage privé KV)
   // ---------------------------------------------------------------------------
+
+  app.get("/api/runner/campaigns/:campaignId/brief", async (c) => {
+    const campaignId = c.req.param("campaignId");
+    const camp = await c.env.DB.prepare("SELECT id, slug, name, brief FROM campaigns WHERE id = ?")
+      .bind(campaignId)
+      .first<Row>();
+    if (!camp) return error("Campagne introuvable.", 404);
+    const brief = safeJsonParse<CampaignBrief | null>(camp.brief, null);
+    if (!brief) return error("Brief de campagne illisible.", 500);
+    return json({
+      campaign: { id: String(camp.id), slug: String(camp.slug), name: String(camp.name) },
+      brief,
+    });
+  });
 
   app.get("/api/runner/campaigns/:campaignId/files", async (c) => {
     const campaignId = c.req.param("campaignId");

@@ -1,32 +1,33 @@
 # Campagnes — guide complet
 
 Une **campagne** regroupe tout ce qu'il faut pour produire les clips d'un client ou d'un projet :
-un dossier versionné dans le dépôt du studio, un brief éditable, des rushes et des preuves.
+un brief éditable, des rushes et des preuves, stockés dans l'**espace privé du studio** (base Cloudflare D1 pour le
+brief, Cloudflare KV pour les fichiers). **Rien n'est commité dans le dépôt GitHub public.**
 
 ```
-campaigns/<slug>/
-├── brief.json        # source de vérité de la génération (pré-rempli à la création)
-├── raw/              # rushes : vidéos (rendues en clips), images, musique d'ambiance
-├── refs/             # références visuelles (exemples de clips, moodboard, logos)
-├── renders/          # manifeste des rendus : manifest.json (écrit à la fin d'une génération)
-└── proofs/           # preuves J+3 : captures de statistiques, résultats
+campaigns/<slug>/        # dossier logique (stockage privé, pas un dossier du dépôt git)
+├── brief.json           # source de vérité de la génération (base D1, pré-rempli à la création)
+├── raw/                 # rushes : vidéos (rendues en clips), images, musique d'ambiance (KV)
+├── refs/                # références visuelles : exemples de clips, moodboard, logos (KV)
+├── renders/             # manifeste des rendus : manifest/<projet> en KV (écrit à la fin d'une génération)
+└── proofs/              # preuves J+3 : captures de statistiques, résultats (KV)
 ```
 
-**Règle d'or : chaque génération lit uniquement `campaigns/<slug>/brief.json` et le dossier
-`campaigns/<slug>/raw/` de cette campagne.** Rien d'autre n'est utilisé pour choisir les moments, écrire les
-légendes ou rendre les clips (la configuration technique du moteur mise à part).
+**Règle d'or : chaque génération lit uniquement le brief et les fichiers du dossier logique `raw/` de cette
+campagne.** Rien d'autre n'est utilisé pour choisir les moments, écrire les légendes ou rendre les clips (la
+configuration technique du moteur mise à part). Le runner les récupère par l'API du Worker (Bearer `RUNNER_SECRET`)
+dans un dossier temporaire du runner : il ne lit jamais le dépôt git pour les données de campagne.
 
 ## Créer une campagne
 
 Studio → **Campagnes** → **Nouvelle campagne**. Le studio demande un nom, le brief, puis :
 
-1. crée le dossier `campaigns/<slug>/` dans le dépôt GitHub (`brief.json` + `raw/`, `refs/`, `renders/`, `proofs/`
-   avec un `.gitkeep`) en un seul commit ;
-2. pré-remplit `brief.json` (dates, preuve J+3 à +3 jours, valeurs par défaut) ;
+1. crée l'espace privé `campaigns/<slug>/` dans le stockage du studio (base D1 + KV) — **aucun commit GitHub** ;
+2. pré-remplit le brief (dates, preuve J+3 à +3 jours, valeurs par défaut) ;
 3. vous redirige vers la page de la campagne pour déposer vos fichiers et lancer la génération.
 
 Le **slug** est dérivé du nom (`Démo Campagne Sans Voix-off` → `demo-campagne-sans-voix-off`), avec un suffixe
-`-2`, `-3`… si un dossier existe déjà.
+`-2`, `-3`… si un slug existe déjà.
 
 ## Déposer des images et des vidéos
 
@@ -35,12 +36,16 @@ glissez-déposez ou cliquez pour choisir un ou plusieurs fichiers.
 
 | Dossier | Contenu accepté | Stockage |
 | --- | --- | --- |
-| `raw/` | vidéos (MP4, MOV, M4V, MKV, WEBM, AVI), images, audio (MP3, WAV, M4A, OGG, FLAC) | ≤ 10 Mo : commité dans le dépôt. Vidéo > 10 Mo (400 Mo max) : stockée par morceaux dans Cloudflare KV puis **matérialisée dans `campaigns/<slug>/raw/`** par le moteur au moment du rendu. |
-| `refs/` | images (10 Mo max) et vidéos | ≤ 10 Mo : dépôt. Vidéo > 10 Mo : KV. |
-| `proofs/` | images (JPG, PNG, WEBP — 10 Mo max) | dépôt. |
+| `raw/` | vidéos (MP4, MOV, M4V, MKV, WEBM, AVI), images, audio (MP3, WAV, M4A, OGG, FLAC) | **Privé** : Cloudflare KV par morceaux (8 Mo par défaut), servi au runner par l'API. Vidéo jusqu'à 400 Mo. |
+| `refs/` | images (10 Mo max) et vidéos | **Privé** : Cloudflare KV. |
+| `proofs/` | images (JPG, PNG, WEBP — 10 Mo max) | **Privé** : Cloudflare KV. |
+
+Tout fichier de campagne reste dans le stockage privé Cloudflare KV (clé `cup/<campagne>/<fichier>/<morceau>`,
+sans expiration). Il n'est jamais commité dans le dépôt public. Les images et les fichiers sont servis aux personnes
+connectées au studio par `GET /api/campaigns/:id/files/:fileId/content`.
 
 Le nom du fichier est normalisé (minuscules, tirets, extension conservée). Déposer un fichier qui existe déjà
-le remplace. Supprimer un fichier le retire du dépôt (ou du KV) et de la campagne.
+le remplace. Supprimer un fichier le retire du KV et de la campagne.
 
 ## Le brief (`brief.json`)
 
@@ -91,8 +96,8 @@ Exemple de fichier pré-rempli :
 | `sfx` | `true` : ajoute des effets sonores (whoosh à l'arrivée du titre, pop sur l'accroche). |
 | `music` | Fichier audio du dossier `raw/` à mixer en fond (boucle, volume bas, fondu). Vide = aucune musique. |
 
-Chaque champ est modifiable sur la page de la campagne ; **Enregistrer le brief** réécrit `brief.json` dans le
-dépôt (un commit) puis la génération suivante l'utilise tel quel.
+Chaque champ est modifiable sur la page de la campagne ; **Enregistrer le brief** réécrit le brief dans la base
+privée D1 (aucun commit GitHub) puis la génération suivante l'utilise tel quel.
 
 ## Option « Sans voix-off »
 
@@ -120,8 +125,8 @@ original et le manifeste l'indique (`"tts": "unavailable"`).
 Page de la campagne → **Générer les clips** (il faut au moins une vidéo dans `raw/`, et le brief enregistré).
 
 1. Le Worker crée un projet de type `campaign` et réveille le moteur GitHub Actions.
-2. Le runner lit `campaigns/<slug>/brief.json`, récupère les vidéos `raw/` stockées en KV et les place dans
-   `campaigns/<slug>/raw/`, puis liste uniquement ce dossier.
+2. Le runner demande le brief et la liste des fichiers `raw/` à l'API du Worker, télécharge les morceaux KV dans
+   un dossier temporaire (`raw/`), puis liste uniquement ce dossier.
 3. Pour chaque vidéo de `raw/` (4 max, 10 clips au total) :
    - **sous-titres WhisperX** (alignement mot-à-mot sur l'audio source) — repli Whisper Workers AI si WhisperX
      n'est pas disponible ou échoue ;
@@ -134,9 +139,10 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
      CC0 / domaine public (crédit dans le manifeste) ;
    - **mixage audio** : audio original (+ musique d'ambiance + SFX + voix-off IA uniquement si autorisée) ;
    - **rendu** HyperFrames ou FFmpeg en 1080×1920, publication des MP4 et covers.
-4. Fin : `campaigns/<slug>/renders/manifest.json` est commité (clips, moteur, `voiceover`, `tts`, `music`, `sfx`,
-   crédits, coupe, source de transcription), la campagne passe en **Clips prêts** et les clips sont dans
-   **Bibliothèque** et sur la page du projet.
+4. Fin : le manifeste de rendu (clips, moteur, `voiceover`, `tts`, `music`, `sfx`, crédits, coupe, source de
+   transcription) est écrit dans le stockage privé KV (`manifest/<projet>`), la campagne passe en **Clips prêts** et
+   les clips sont dans **Bibliothèque** et sur la page du projet. Les MP4 et couvertures sont publiés dans les
+   releases GitHub du dépôt (contenu public destiné aux réseaux).
 
 ## Outils open-source utilisés pour les campagnes
 
@@ -158,11 +164,13 @@ Studio (cookie de session) :
 - `GET /api/campaigns` · `POST /api/campaigns` · `GET /api/campaigns/:id` · `PUT /api/campaigns/:id` ·
   `DELETE /api/campaigns/:id`
 - `POST /api/campaigns/:id/files` `{folder, name, size}` → `PUT …/files/:fileId/chunks/:index` →
-  `POST …/files/:fileId/complete` · `DELETE /api/campaigns/:id/files/:fileId`
+  `POST …/files/:fileId/complete` · `DELETE /api/campaigns/:id/files/:fileId` ·
+  `GET /api/campaigns/:id/files/:fileId/content` (fichier servi depuis le KV privé)
 - `POST /api/campaigns/:id/generate`
 
 Runner (Bearer `RUNNER_SECRET`) :
 
+- `GET /api/runner/campaigns/:campaignId/brief`
 - `GET /api/runner/campaigns/:campaignId/files` · `GET /api/runner/campaigns/:campaignId/files/:fileId/chunk?index=N`
 - `POST /api/runner/projects/:id/tts` (voix-off IA, jamais appelée si `"voiceover": false`)
 - `/transcribe`, `/analyze` (champs `brief`, `append`, `idxOffset`), `/complete` (champ `meta`), `/fail`

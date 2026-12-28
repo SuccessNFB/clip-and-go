@@ -1,5 +1,5 @@
-// Écriture de fichiers dans le dépôt GitHub du projet (dossier campaigns/<slug>/…).
-// Passe par l'API Git Data : un seul commit par opération, fichiers binaires ou texte.
+// Accès GitHub du Worker : en-têtes/repo pour supprimer une release de clips et utilitaires
+// base64. Les données de campagne ne sont plus écrites dans le dépôt (stockage privé D1 + KV).
 
 import type { Bindings } from "./env";
 
