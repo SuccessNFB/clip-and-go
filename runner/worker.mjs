@@ -15,6 +15,16 @@ import {
   renderClip,
   run,
 } from "./lib/render.mjs";
+import {
+  applyCutPlan,
+  buildCutPlan,
+  listRawVideos,
+  loadCampaignBrief,
+  remapWords,
+  resolveRawFile,
+  transcribeWithWhisperX,
+} from "./lib/campaign.mjs";
+import { buildSfxBank, sfxCuesForClip } from "./lib/sfx.mjs";
 
 const APP_URL = (process.env.APP_URL || "https://clip-and-go.fagebisson-nollan.workers.dev").replace(/\/+$/, "");
 const RUNNER_SECRET = process.env.RUNNER_SECRET || "";
@@ -376,6 +386,7 @@ function friendlyError(e) {
 }
 
 async function processJob(project) {
+  if (project.sourceType === "campaign") return processCampaignJob(project);
   const id = project.id;
   const dir = await mkdtemp(path.join(os.tmpdir(), "cg-"));
   log(`projet ${id} « ${project.title} » — ${project.platform}/${project.style}/${project.engine}, ${project.clipCount} clips ${project.minDur}-${project.maxDur}s`);
@@ -482,6 +493,299 @@ async function processJob(project) {
   } catch (e) {
     const message = friendlyError(e);
     log("échec projet", message);
+    if (e?.stack) console.log(String(e.stack).split("\n").slice(0, 6).join("\n"));
+    await api(`/api/runner/projects/${id}/fail`, { method: "POST", body: { error: message } }).catch((e2) => log("fail report failed", e2.message));
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Campagnes : la génération lit UNIQUEMENT campaigns/<slug>/brief.json + raw/
+// ---------------------------------------------------------------------------
+
+async function materializeCampaignFiles(campaign) {
+  const list = await api(`/api/runner/campaigns/${campaign.id}/files`, { allowFail: true });
+  const files = Array.isArray(list?.files) ? list.files : [];
+  const rawDir = path.join(process.env.GITHUB_WORKSPACE || process.cwd(), "campaigns", campaign.slug, "raw");
+  for (const f of files) {
+    if (f.folder !== "raw" || f.storage !== "kv") continue;
+    const chunks = Number(f.chunkCount || 0);
+    if (!chunks) continue;
+    const dest = path.join(rawDir, f.name);
+    await writeFile(dest, new Uint8Array(0));
+    for (let i = 0; i < chunks; i++) {
+      let ok = false;
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        const res = await fetch(`${APP_URL}/api/runner/campaigns/${campaign.id}/files/${encodeURIComponent(f.id)}/chunk?index=${i}`, {
+          headers: { authorization: `Bearer ${RUNNER_SECRET}` },
+        });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (!buf.length) throw new Error("Morceau vide");
+          await appendFile(dest, buf);
+          ok = true;
+        } else {
+          await sleep(1500);
+        }
+      }
+      if (!ok) throw new Error(`Morceau ${i + 1}/${chunks} du fichier raw/${f.name} introuvable`);
+    }
+    log(`raw/${f.name} récupéré (${chunks} morceaux) et placé dans campaigns/${campaign.slug}/raw/`);
+  }
+}
+
+/** Voix-off IA (TTS) : appelée UNIQUEMENT si le brief n'a pas "voiceover": false. */
+async function synthVoiceover(project, text, lang, dir) {
+  const res = await api(`/api/runner/projects/${project.id}/tts`, {
+    method: "POST",
+    body: { text, lang },
+    allowFail: true,
+  });
+  if (!res || !res.ok || !res.audio) {
+    log(`voix-off IA indisponible : ${String(res?.error || "réponse vide").slice(0, 160)}`);
+    return null;
+  }
+  const buf = Buffer.from(res.audio, "base64");
+  if (buf.length < 1000) return null;
+  const out = path.join(dir, `vo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.mp3`);
+  await writeFile(out, buf);
+  return out;
+}
+
+async function processCampaignJob(project) {
+  const id = project.id;
+  const campaign = project.campaign;
+  const dir = await mkdtemp(path.join(os.tmpdir(), "cg-camp-"));
+  const repoRoot = process.env.GITHUB_WORKSPACE || process.cwd();
+  log(`campagne ${campaign?.slug || "?"} → projet ${id} « ${project.title} »`);
+  try {
+    if (!campaign?.slug) throw new Error("Campagne introuvable pour ce projet.");
+    const campDir = path.join(repoRoot, "campaigns", campaign.slug);
+    await progress(id, "downloading", 4, "Lecture du brief.json et du dossier raw/", 1800);
+
+    // 1. Seules sources lues : brief.json + le dossier raw/ de cette campagne.
+    const brief = await loadCampaignBrief(campDir);
+    await materializeCampaignFiles(campaign);
+    const rawVideos = await listRawVideos(campDir);
+    if (!rawVideos.length) {
+      throw new UserError(
+        `Aucune vidéo dans campaigns/${campaign.slug}/raw/. Déposez au moins un rush vidéo dans raw/ puis relancez la génération.`,
+      );
+    }
+    log(
+      `brief : voix-off=${brief.voiceover ? "autorisée" : "DÉSACTIVÉE (Sans voix-off)"}, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune"}, ${brief.clipCount} clip(s), style=${brief.style}, moteur=${brief.engine}`,
+    );
+    await progress(id, "downloading", 8, `Brief lu • ${rawVideos.length} rush(es) dans raw/`, 1800);
+
+    // 2. Banque SFX (earshot puis Openverse) + musique d'ambiance définie dans le brief (raw/ uniquement).
+    const sfxBank = brief.sfx ? await buildSfxBank(dir, (m) => log(m)) : {};
+    const musicPath = brief.music ? resolveRawFile(campDir, brief.music, "audio") : null;
+    if (brief.music && !musicPath) log(`musique d'ambiance « ${brief.music} » introuvable dans raw/ → ignorée`);
+    const ttsLang = brief.language === "auto" ? "fr" : brief.language;
+
+    const rendered = [];
+    let idxOffset = 0;
+    let totalClips = 0;
+    let ttsUsed = 0;
+    let ttsUnavailable = 0;
+    let anyCut = false;
+    let lastError = null;
+    let firstDuration = 0;
+    const transcriptSources = [];
+
+    for (const raw of rawVideos.slice(0, 4)) {
+      const remaining = Math.min(brief.clipCount, 10 - totalClips);
+      if (remaining <= 0) break;
+      let meta;
+      try {
+        meta = await probe(raw.path);
+      } catch (e) {
+        lastError = new Error(`raw/${raw.name} illisible : ${e.message}`);
+        log(lastError.message);
+        continue;
+      }
+      if (!firstDuration) firstDuration = meta.duration;
+      log(`raw/${raw.name} : ${meta.width}x${meta.height}, ${fmtDur(meta.duration)}, audio=${meta.hasAudio}`);
+      if (meta.duration > MAX_SOURCE_MIN * 60 + 8) {
+        lastError = new UserError(`Vidéo raw/${raw.name} trop longue (${fmtDur(meta.duration)}). Limite : ${MAX_SOURCE_MIN} minutes.`);
+        log(lastError.message);
+        continue;
+      }
+      if (!meta.hasAudio) {
+        lastError = new UserError(`raw/${raw.name} n'a pas de piste audio : impossible de transcrire et de synchroniser les sous-titres.`);
+        log(lastError.message);
+        continue;
+      }
+
+      await progress(id, "transcribing", 12 + Math.round((totalClips / Math.max(1, brief.clipCount)) * 24), `Transcription WhisperX • raw/${raw.name}`, 1800, meta.duration);
+
+      // 3. Sous-titres : WhisperX (alignement mot-à-mot sur l'audio source) ; repli Whisper Workers AI.
+      let transcriptSource = "whisperx";
+      let words = await transcribeWithWhisperX(raw.path, dir, brief.language, (m) => log(m));
+      if (!words || words.length < 8) {
+        transcriptSource = "workers-ai";
+        const audioChunks = await extractAudioChunks(raw.path, meta, dir, id);
+        words = await transcribeAll(project, audioChunks);
+      }
+      if (!words || words.length < 12) {
+        lastError = new UserError(`Pas assez de parole détectée dans raw/${raw.name}.`);
+        log(lastError.message);
+        continue;
+      }
+
+      // 4. Coupe des passages vides (méthode video-use) : silences + mots parasites, audio original intact.
+      let sourceUsed = raw.path;
+      let plan = { applied: false, segments: [{ start: 0, end: meta.duration }], removedSec: 0, fillerRemoved: 0, gapsCut: 0 };
+      if (brief.cutSilences) {
+        plan = buildCutPlan(words, meta.duration);
+        if (plan.applied) {
+          await progress(id, "analyzing", 38, "Coupe des passages vides (silences)", 1200, meta.duration);
+          try {
+            const cutOut = path.join(dir, `cut-${Date.now().toString(36)}.mp4`);
+            await applyCutPlan({ source: raw.path, plan, out: cutOut, log: (m) => log(m) });
+            const cutMeta = await probe(cutOut);
+            const mapped = remapWords(words, plan);
+            if (mapped.length < 12) throw new Error("trop peu de mots après la coupe");
+            sourceUsed = cutOut;
+            meta = cutMeta;
+            words = mapped;
+            anyCut = true;
+          } catch (e) {
+            log(`coupe des passages vides ignorée : ${e.message}`);
+            plan = { applied: false, segments: [{ start: 0, end: meta.duration }], removedSec: 0, fillerRemoved: 0, gapsCut: 0 };
+            sourceUsed = raw.path;
+            meta = await probe(raw.path);
+          }
+        } else if (plan.skipped) {
+          log(`coupe des passages vides ignorée : ${plan.skipped}`);
+        } else {
+          log("pas de passage vide à couper");
+        }
+      }
+      transcriptSources.push({ file: raw.name, transcript: transcriptSource, cut: plan.applied ? { removedSec: plan.removedSec, segments: plan.segments.length } : null });
+
+      const utterances = buildUtterances(words);
+      if (!utterances.length) {
+        lastError = new UserError(`Transcription vide pour raw/${raw.name}.`);
+        continue;
+      }
+      await progress(id, "analyzing", 42, `Analyse de ${utterances.length} phrases • brief de campagne appliqué`, 900, meta.duration);
+      const analysis = await api(`/api/runner/projects/${id}/analyze`, {
+        method: "POST",
+        body: {
+          duration: meta.duration,
+          utterances,
+          append: totalClips > 0,
+          idxOffset,
+          brief: { name: brief.name, cpm: brief.cpm, geo: brief.geo, tags: brief.tags, forbidden: brief.forbidden, accounts: brief.accounts },
+        },
+      });
+      const clips = (analysis.clips || []).slice(0, remaining);
+      if (!clips.length) {
+        log(`aucun clip retenu pour raw/${raw.name}`);
+        if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
+        continue;
+      }
+      idxOffset += clips.length;
+      totalClips += clips.length;
+      log(`analyse ${raw.name} : ${clips.length} clip(s) (source=${analysis.source}) — scores ${clips.map((c) => c.score).join(", ")}`);
+
+      for (const clip of clips) {
+        const dur = Math.max(1, Number(clip.endSec) - Number(clip.startSec));
+        const pct = 48 + Math.round((rendered.length / Math.max(1, brief.clipCount)) * 42);
+        await progress(id, "rendering", Math.min(94, pct), `Rendu du clip ${rendered.length + 1}/${brief.clipCount} • score ${clip.score}/100 • ${String(clip.title).slice(0, 40)}`, 1800);
+        try {
+          // « Sans voix-off » : brief.voiceover === false → AUCUN TTS ni voix-off IA n'est généré ou ajouté.
+          let voicePath = null;
+          if (brief.voiceover) {
+            const text = String(clip.hook || clip.title || "").trim();
+            if (text) {
+              voicePath = await synthVoiceover(project, text, ttsLang, dir);
+              if (voicePath) ttsUsed++;
+              else ttsUnavailable++;
+            }
+          }
+          const audioMix = {
+            voiceover: voicePath ? { path: voicePath, gain: 1.0, duck: 0.16 } : null,
+            music: musicPath ? { path: musicPath, gain: 0.12 } : null,
+            sfx: brief.sfx ? sfxCuesForClip(sfxBank, dur) : [],
+          };
+          const res = await renderClip({
+            source: sourceUsed,
+            meta,
+            clip: { ...clip, words },
+            workDir: dir,
+            styleId: brief.style,
+            options: { captions: true, hook: true, progress: true, watermark: true },
+            engine: brief.engine,
+            quality: QUALITY,
+            audioMix,
+            log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
+          });
+          rendered.push(res);
+          const audioNote = brief.voiceover ? (voicePath ? "voix-off IA" : "audio original") : "audio original (Sans voix-off)";
+          log(
+            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, ${audioNote}${musicPath ? " + musique" : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""})`,
+          );
+          await rm(path.join(dir, `base-${clip.idx}.mp4`), { force: true }).catch(() => {});
+          await rm(path.join(dir, `base-mix-${clip.idx}.mp4`), { force: true }).catch(() => {});
+          await rm(path.join(dir, `comp-${clip.idx}`), { recursive: true, force: true }).catch(() => {});
+          if (voicePath) await rm(voicePath, { force: true }).catch(() => {});
+        } catch (e) {
+          lastError = e;
+          log(`clip ${clip.idx + 1} en échec`, e.message);
+        }
+      }
+      if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
+    }
+
+    if (!rendered.length) {
+      throw new Error(`Aucun clip n'a pu être rendu. ${lastError ? String(lastError.message).slice(0, 300) : ""}`);
+    }
+
+    await progress(id, "rendering", 93, `Publication de ${rendered.length} clip(s) prêts à poster`, 1200);
+    const urls = await publishAssets(project, rendered, (m) => log(m));
+    for (const r of rendered) {
+      await rm(r.finalPath, { force: true }).catch(() => {});
+      await rm(r.coverPath, { force: true }).catch(() => {});
+    }
+    const urlByIdx = new Map(urls.map((u) => [u.idx, u]));
+    const payload = rendered.map((r) => {
+      const u = urlByIdx.get(r.idx) || {};
+      return {
+        idx: r.idx,
+        videoUrl: u.videoUrl,
+        coverUrl: u.coverUrl,
+        renderEngine: r.engine,
+        width: r.width || 1080,
+        height: r.height || 1920,
+        durationSec: r.durationSec,
+        sizeBytes: r.sizeBytes,
+      };
+    });
+    const metaInfo = {
+      readOnly: ["brief.json", "raw/"],
+      voiceover: brief.voiceover,
+      // Preuve exécutable : voix-off désactivée → aucun TTS appelé, audio original du rush uniquement.
+      tts: brief.voiceover ? (ttsUsed > 0 ? "used" : "unavailable") : "disabled",
+      ttsClips: ttsUsed,
+      originalAudio: true,
+      music: musicPath ? `raw/${path.basename(musicPath)}` : null,
+      sfx: Object.values(sfxBank).filter(Boolean).map((s) => `${s.source}:${s.kind}`),
+      sfxCredits: [sfxBank.whoosh?.credit, sfxBank.pop?.credit].filter(Boolean),
+      cutSilences: { applied: anyCut, method: "video-use (silences >= 0,55 s + mots parasites)" },
+      transcript: transcriptSources,
+      language: brief.language,
+    };
+    await api(`/api/runner/projects/${id}/complete`, {
+      method: "POST",
+      body: { durationSec: firstDuration || null, clips: payload, meta: metaInfo },
+    });
+    log(`campagne ${campaign.slug} terminée : ${rendered.length} clip(s) — voix-off ${brief.voiceover ? `IA (${ttsUsed} TTS)` : "DÉSACTIVÉE (Sans voix-off)"}`);
+  } catch (e) {
+    const message = friendlyError(e);
+    log("échec campagne", message);
     if (e?.stack) console.log(String(e.stack).split("\n").slice(0, 6).join("\n"));
     await api(`/api/runner/projects/${id}/fail`, { method: "POST", body: { error: message } }).catch((e2) => log("fail report failed", e2.message));
   } finally {

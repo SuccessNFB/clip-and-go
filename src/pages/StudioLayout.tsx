@@ -6,6 +6,7 @@ import type { StatusInfo } from "../shared/types";
 
 const NAV = [
   { to: "/studio", label: "Créer", icon: "sparkles", end: true },
+  { to: "/studio/campaigns", label: "Campagnes", icon: "layers" },
   { to: "/studio/projects", label: "Projets", icon: "folder" },
   { to: "/studio/library", label: "Bibliothèque", icon: "film" },
   { to: "/studio/publish", label: "Publier", icon: "calendar" },

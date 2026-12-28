@@ -11,6 +11,9 @@ import ProjectPage from "./pages/ProjectPage";
 import LibraryPage from "./pages/LibraryPage";
 import PublishPage from "./pages/PublishPage";
 import ConnectPage from "./pages/ConnectPage";
+import CampaignsPage from "./pages/CampaignsPage";
+import NewCampaignPage from "./pages/NewCampaignPage";
+import CampaignPage from "./pages/CampaignPage";
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -66,6 +69,9 @@ export default function App() {
           }
         >
           <Route index element={<CreatePage />} />
+          <Route path="campaigns" element={<CampaignsPage />} />
+          <Route path="campaigns/new" element={<NewCampaignPage />} />
+          <Route path="campaigns/:id" element={<CampaignPage />} />
           <Route path="projects" element={<ProjectsPage />} />
           <Route path="projects/:id" element={<ProjectPage />} />
           <Route path="library" element={<LibraryPage />} />

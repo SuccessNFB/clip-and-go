@@ -1,0 +1,731 @@
+// Campagnes « brief-first » : chaque campagne = un dossier campaigns/<slug>/ du dépôt
+// (brief.json + raw/, refs/, renders/, proofs/). La génération ne lit que brief.json et raw/.
+
+import type { Hono } from "hono";
+import type { Bindings, Row } from "./env";
+import type {
+  Campaign,
+  CampaignAccount,
+  CampaignBrief,
+  CampaignFile,
+  CampaignFileKind,
+  CampaignFolder,
+  CampaignStatus,
+  EngineId,
+  PlatformId,
+  StyleId,
+} from "../shared/types";
+import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
+import { bytesToBase64, githubCommit, type CommitChange } from "./github";
+
+const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
+const STYLES: StyleId[] = ["neon", "clean", "emerald", "street"];
+const ENGINES: EngineId[] = ["hyperframes", "ffmpeg"];
+const UPLOAD_FOLDERS: CampaignFolder[] = ["raw", "refs", "proofs"];
+const VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
+const IMAGE_EXT = ["jpg", "jpeg", "png", "webp", "gif"];
+const AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "flac"];
+const ALLOWED_KINDS: Record<string, CampaignFileKind[]> = {
+  raw: ["video", "image", "audio"],
+  refs: ["image", "video"],
+  proofs: ["image"],
+};
+const MAX_CHUNKS = 64;
+/** Au-delà, un fichier n'est pas commité dans git : il passe en stockage KV (raw/ matérialisé au rendu). */
+const REPO_MAX_BYTES = 10 * 1024 * 1024;
+
+type Env = Bindings;
+type Deps = {
+  triggerRunner: (env: Bindings) => Promise<{ ok: boolean; detail?: string }>;
+  activeStatuses: string[];
+};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+export function slugifyCampaign(name: string): string {
+  const s = String(name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+  return s || "campagne";
+}
+
+async function uniqueSlug(env: Env, base: string): Promise<string> {
+  for (let i = 1; i < 100; i++) {
+    const slug = i === 1 ? base : `${base.slice(0, 37)}-${i}`;
+    const row = await env.DB.prepare("SELECT id FROM campaigns WHERE slug = ?").bind(slug).first<Row>();
+    if (!row) return slug;
+  }
+  return `${base.slice(0, 30)}-${Date.now().toString(36)}`;
+}
+
+function chunkBytes(env: Env): number {
+  return int(env.CHUNK_MB, 8, 1, 20) * 1024 * 1024;
+}
+
+function mapCampaign(r: Row): Campaign {
+  const status = ["draft", "generating", "done", "error"].includes(String(r.status)) ? (String(r.status) as CampaignStatus) : "draft";
+  return {
+    id: String(r.id),
+    slug: String(r.slug),
+    name: String(r.name ?? ""),
+    status,
+    error: r.error ? String(r.error) : null,
+    generationId: r.generation_id ? String(r.generation_id) : null,
+    folder: `campaigns/${String(r.slug)}`,
+    filesCount: r.files_count != null ? Number(r.files_count) : undefined,
+    rawVideos: r.raw_videos != null ? Number(r.raw_videos) : undefined,
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+  };
+}
+
+function mapFile(r: Row): CampaignFile {
+  const folder = (["raw", "refs", "proofs", "renders"].includes(String(r.folder)) ? r.folder : "raw") as CampaignFolder;
+  const kind = (["video", "image", "audio", "file"].includes(String(r.kind)) ? r.kind : "file") as CampaignFileKind;
+  return {
+    id: String(r.id),
+    campaignId: String(r.campaign_id),
+    folder,
+    name: String(r.name),
+    path: String(r.path),
+    kind,
+    size: Number(r.size ?? 0),
+    storage: r.storage === "kv" ? "kv" : "repo",
+    chunkCount: Number(r.chunk_count ?? 0),
+    status: r.status === "ready" ? "ready" : "uploading",
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+  };
+}
+
+function toList(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x ?? "").trim()).filter(Boolean);
+  if (typeof v === "string") return v.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
+  return [];
+}
+
+function sanitizeRelPath(v: unknown): string {
+  return String(v ?? "")
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "")
+    .split("/")
+    .filter((p) => p && p !== "." && p !== "..")
+    .join("/")
+    .replace(/[^A-Za-z0-9._/-]/g, "-")
+    .slice(0, 120);
+}
+
+function sanitizeFileName(raw: string): string {
+  const base = String(raw || "").replace(/\\/g, "/").split("/").pop() || "";
+  const m = base.match(/^(.*?)(\.[A-Za-z0-9]{1,6})?$/);
+  const stemRaw = m?.[1] || base || "fichier";
+  const ext = (m?.[2] || "").toLowerCase();
+  const stem =
+    stemRaw
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 70) || "fichier";
+  return `${stem}${ext}`;
+}
+
+function extOf(name: string): string {
+  const m = name.toLowerCase().match(/\.([a-z0-9]{1,6})$/);
+  return m ? m[1] : "";
+}
+
+function kindFromExt(ext: string): CampaignFileKind {
+  if (VIDEO_EXT.includes(ext)) return "video";
+  if (IMAGE_EXT.includes(ext)) return "image";
+  if (AUDIO_EXT.includes(ext)) return "audio";
+  return "file";
+}
+
+function isoDatePlusDays(days: number): string {
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function normalizeBriefInput(
+  input: Record<string, unknown>,
+  meta: { slug: string; name: string; createdAt: string; updatedAt: string; existing: CampaignBrief | null },
+): CampaignBrief {
+  const prev = meta.existing;
+  const has = (k: string) => input[k] !== undefined;
+  const pick = <T>(k: string, fallback: T): T => (has(k) ? (input[k] as T) : fallback);
+
+  const voiceover = typeof input.voiceover === "boolean" ? input.voiceover : prev ? prev.voiceover : true;
+
+  let cpm: number | null = prev ? prev.cpm : null;
+  if (has("cpm")) {
+    if (input.cpm === null || input.cpm === "") cpm = null;
+    else {
+      const n = Number(input.cpm);
+      if (!Number.isFinite(n) || n < 0 || n > 100000) throw new Error("CPM invalide : indiquez un nombre positif (ex. 2,5).");
+      cpm = Math.round(n * 100) / 100;
+    }
+  }
+
+  const geo = has("geo")
+    ? Array.from(new Set(toList(input.geo).map((g) => g.toUpperCase().slice(0, 24))))
+        .filter((g) => /^[A-Z0-9 -]{2,24}$/.test(g))
+        .slice(0, 12)
+    : prev
+      ? prev.geo
+      : ["FR"];
+
+  const tags = has("tags")
+    ? Array.from(
+        new Set(
+          toList(input.tags)
+            .map((t) => `#${t.replace(/^#+/, "").replace(/[^\p{L}\p{N}_-]+/gu, "").slice(0, 30)}`)
+            .filter((t) => t.length > 1),
+        ),
+      ).slice(0, 15)
+    : prev
+      ? prev.tags
+      : [];
+
+  const forbidden = has("forbidden") ? toList(input.forbidden).map((f) => f.slice(0, 140)).slice(0, 20) : prev ? prev.forbidden : [];
+
+  let accounts: CampaignAccount[] = prev ? prev.accounts : [];
+  if (has("accounts")) {
+    const raw = Array.isArray(input.accounts) ? input.accounts : toList(input.accounts);
+    accounts = raw
+      .map((a) => {
+        if (a && typeof a === "object") {
+          const o = a as Record<string, unknown>;
+          return { network: str(o.network).trim().toLowerCase().slice(0, 24), handle: str(o.handle).trim().slice(0, 60) };
+        }
+        const s = String(a ?? "").trim();
+        const m = s.match(/^([^:]+):\s*(.+)$/);
+        return m ? { network: m[1].trim().toLowerCase().slice(0, 24), handle: m[2].trim().slice(0, 60) } : { network: "compte", handle: s.slice(0, 60) };
+      })
+      .filter((a) => a.handle);
+    accounts = accounts.slice(0, 12);
+  }
+
+  const logo = has("logo") ? sanitizeRelPath(input.logo) : prev ? prev.logo : "";
+  const music = has("music") ? sanitizeRelPath(input.music) : prev ? prev.music : "";
+
+  let driveUrl = prev ? prev.driveUrl : "";
+  if (has("driveUrl")) {
+    const v = str(input.driveUrl).trim();
+    if (!v) driveUrl = "";
+    else if (!/^https?:\/\/[^\s]+$/i.test(v) || v.length > 600) throw new Error("Lien Drive invalide : collez une adresse https://…");
+    else driveUrl = v;
+  }
+
+  const inProof = (input.proofJ3 && typeof input.proofJ3 === "object" ? input.proofJ3 : {}) as Record<string, unknown>;
+  const prevProof = prev?.proofJ3;
+  const dueDate =
+    typeof inProof.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(inProof.dueDate)
+      ? inProof.dueDate
+      : prevProof?.dueDate || isoDatePlusDays(3);
+  const proofJ3 = {
+    dueDate,
+    done: typeof inProof.done === "boolean" ? inProof.done : prevProof?.done ?? false,
+    note: inProof.note !== undefined ? str(inProof.note).trim().slice(0, 500) : prevProof?.note ?? "",
+  };
+
+  const platform = (PLATFORMS.includes(pick("platform", prev?.platform ?? "tiktok") as PlatformId)
+    ? pick("platform", prev?.platform ?? "tiktok")
+    : "tiktok") as PlatformId;
+  const style = (STYLES.includes(pick("style", prev?.style ?? "neon") as StyleId) ? pick("style", prev?.style ?? "neon") : "neon") as StyleId;
+  const engine = (ENGINES.includes(pick("engine", prev?.engine ?? "hyperframes") as EngineId)
+    ? pick("engine", prev?.engine ?? "hyperframes")
+    : "hyperframes") as EngineId;
+  const rawLang = str(pick("language", prev?.language ?? "auto"), "auto").toLowerCase();
+  const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(rawLang) ? rawLang : "auto";
+  const clipCount = int(pick("clipCount", prev?.clipCount ?? 5), 5, 1, 10);
+  const minDur = int(pick("minDur", prev?.minDur ?? 15), 15, 10, 90);
+  let maxDur = int(pick("maxDur", prev?.maxDur ?? 60), 60, 12, 120);
+  if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
+  const sfx = typeof input.sfx === "boolean" ? input.sfx : prev ? prev.sfx : true;
+  const cutSilences = typeof input.cutSilences === "boolean" ? input.cutSilences : prev ? prev.cutSilences : true;
+
+  return {
+    version: 1,
+    slug: meta.slug,
+    name: meta.name,
+    createdAt: meta.createdAt,
+    updatedAt: meta.updatedAt,
+    voiceover,
+    cpm,
+    geo,
+    tags,
+    logo,
+    forbidden,
+    accounts,
+    driveUrl,
+    proofJ3,
+    platform,
+    style,
+    engine,
+    language,
+    clipCount,
+    minDur,
+    maxDur,
+    sfx,
+    cutSilences,
+    music,
+  };
+}
+
+async function cleanupFileChunks(env: Env, campaignId: string, fileId: string, chunkCount: number): Promise<void> {
+  const jobs: Promise<void>[] = [];
+  for (let i = 0; i < Math.min(chunkCount, MAX_CHUNKS); i++) {
+    jobs.push(env.UPLOADS.delete(`cup/${campaignId}/${fileId}/${i}`).catch(() => undefined));
+  }
+  await Promise.all(jobs);
+}
+
+/** Fichiers restés « uploading » plus de 2 h : abandonnés (onglet fermé, réseau coupé…). */
+async function failStaleCampaignFiles(env: Env): Promise<void> {
+  const cutoff = nowMs() - 2 * 60 * 60 * 1000;
+  const { results } = await env.DB.prepare("SELECT * FROM campaign_files WHERE status='uploading' AND updated_at < ? LIMIT 30")
+    .bind(cutoff)
+    .all<Row>();
+  for (const row of results || []) {
+    await cleanupFileChunks(env, String(row.campaign_id), String(row.id), Number(row.chunk_count ?? 0));
+    await env.DB.prepare("DELETE FROM campaign_files WHERE id = ?").bind(String(row.id)).run();
+  }
+}
+
+async function getCampaignRow(env: Env, id: string): Promise<Row | null> {
+  return env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(id).first<Row>();
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: Deps): void {
+  // --- Liste ---
+  app.get("/api/campaigns", async (c) => {
+    await failStaleCampaignFiles(c.env);
+    const { results } = await c.env.DB.prepare(
+      `SELECT c.*,
+        (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready') AS files_count,
+        (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready' AND f.folder = 'raw' AND f.kind = 'video') AS raw_videos
+       FROM campaigns c ORDER BY c.created_at DESC LIMIT 60`,
+    ).all<Row>();
+    return json({
+      campaigns: (results || []).map((r) => ({ ...mapCampaign(r), brief: safeJsonParse<CampaignBrief | undefined>(r.brief, undefined) })),
+    });
+  });
+
+  // --- Création : dossier campaigns/<slug>/ + brief.json pré-rempli ---
+  app.post("/api/campaigns", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") return error("Requête invalide.");
+    const name = str(body.name).trim().replace(/\s+/g, " ").slice(0, 90);
+    if (name.length < 2) return error("Donnez un nom à la campagne (2 caractères minimum).");
+    const env = c.env;
+    const now = nowMs();
+    const slug = await uniqueSlug(env, slugifyCampaign(name));
+    const iso = new Date(now).toISOString();
+    let brief: CampaignBrief;
+    try {
+      brief = normalizeBriefInput(body, { slug, name, createdAt: iso, updatedAt: iso, existing: null });
+    } catch (e) {
+      return error((e as Error).message);
+    }
+    const commit = await githubCommit(env, `Campagne « ${name} » : dossier et brief.json`, [
+      { path: `campaigns/${slug}/brief.json`, content: `${JSON.stringify(brief, null, 2)}\n` },
+      { path: `campaigns/${slug}/raw/.gitkeep`, content: "" },
+      { path: `campaigns/${slug}/refs/.gitkeep`, content: "" },
+      { path: `campaigns/${slug}/renders/.gitkeep`, content: "" },
+      { path: `campaigns/${slug}/proofs/.gitkeep`, content: "" },
+    ]);
+    if (!commit.ok) return error(`Création du dossier campaigns/${slug}/ impossible : ${commit.detail || "GitHub indisponible"}`, 502);
+    const id = newId("cmp");
+    await env.DB.prepare(
+      "INSERT INTO campaigns (id, slug, name, brief, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'draft', ?, ?)",
+    )
+      .bind(id, slug, name, JSON.stringify(brief), now, now)
+      .run();
+    const row = await getCampaignRow(env, id);
+    const campaign: Campaign = { ...mapCampaign(row || {}), brief, filesCount: 0, rawVideos: 0 };
+    return json({ campaign }, 201);
+  });
+
+  // --- Détail ---
+  app.get("/api/campaigns/:id", async (c) => {
+    const id = c.req.param("id");
+    await failStaleCampaignFiles(c.env);
+    const row = await getCampaignRow(c.env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
+    if (!brief) return error("Brief de campagne illisible.", 500);
+    const { results } = await c.env.DB.prepare(
+      "SELECT * FROM campaign_files WHERE campaign_id = ? AND status = 'ready' ORDER BY folder, name",
+    )
+      .bind(id)
+      .all<Row>();
+    let generation = null;
+    if (row.generation_id) {
+      const p = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(String(row.generation_id)).first<Row>();
+      if (p) {
+        generation = {
+          id: String(p.id),
+          title: String(p.title ?? ""),
+          status: String(p.status ?? "queued"),
+          progress: Number(p.progress ?? 0),
+          stage: String(p.stage ?? ""),
+          error: p.error ? String(p.error) : null,
+        };
+      }
+    }
+    return json({
+      campaign: { ...mapCampaign(row), brief },
+      files: (results || []).map(mapFile),
+      generation,
+    });
+  });
+
+  // --- Mise à jour du brief ---
+  app.put("/api/campaigns/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || typeof body !== "object") return error("Requête invalide.");
+    const env = c.env;
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    const existing = safeJsonParse<CampaignBrief | null>(row.brief, null);
+    if (!existing) return error("Brief de campagne illisible.", 500);
+    if (row.status === "generating") return error("Génération en cours : modifiez le brief une fois le rendu terminé.", 409);
+    const name = body.name !== undefined ? str(body.name).trim().replace(/\s+/g, " ").slice(0, 90) : String(row.name);
+    if (name.length < 2) return error("Nom de campagne trop court.");
+    const now = nowMs();
+    let brief: CampaignBrief;
+    try {
+      brief = normalizeBriefInput(body, {
+        slug: String(row.slug),
+        name,
+        createdAt: existing.createdAt,
+        updatedAt: new Date(now).toISOString(),
+        existing,
+      });
+    } catch (e) {
+      return error((e as Error).message);
+    }
+    const commit = await githubCommit(env, `Campagne « ${name} » : brief.json mis à jour`, [
+      { path: `campaigns/${String(row.slug)}/brief.json`, content: `${JSON.stringify(brief, null, 2)}\n` },
+    ]);
+    if (!commit.ok) return error(`Mise à jour de brief.json impossible : ${commit.detail || "GitHub indisponible"}`, 502);
+    await env.DB.prepare("UPDATE campaigns SET name = ?, brief = ?, updated_at = ? WHERE id = ?")
+      .bind(name, JSON.stringify(brief), now, id)
+      .run();
+    const updated = await getCampaignRow(env, id);
+    return json({ campaign: { ...mapCampaign(updated || row), brief } });
+  });
+
+  // --- Suppression (dossier compris) ---
+  app.delete("/api/campaigns/:id", async (c) => {
+    const id = c.req.param("id");
+    const env = c.env;
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    if (row.status === "generating") return error("Génération en cours : attendez la fin avant de supprimer la campagne.", 409);
+    const slug = String(row.slug);
+    const { results } = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ?").bind(id).all<Row>();
+    const files = results || [];
+    const deletes: CommitChange[] = [
+      { path: `campaigns/${slug}/brief.json`, sha: null },
+      { path: `campaigns/${slug}/raw/.gitkeep`, sha: null },
+      { path: `campaigns/${slug}/refs/.gitkeep`, sha: null },
+      { path: `campaigns/${slug}/renders/.gitkeep`, sha: null },
+      { path: `campaigns/${slug}/proofs/.gitkeep`, sha: null },
+    ];
+    for (const f of files) {
+      if (f.storage !== "kv" && f.status === "ready") deletes.push({ path: String(f.path), sha: null });
+    }
+    if (row.generation_id) deletes.push({ path: `campaigns/${slug}/renders/manifest.json`, sha: null });
+    const commit = await githubCommit(env, `Campagne « ${String(row.name)} » : suppression du dossier`, deletes);
+    // Si le manifeste n'existait pas, GitHub refuse l'arbre entier : on réessaie sans lui.
+    if (!commit.ok && row.generation_id) {
+      const retry = await githubCommit(env, `Campagne « ${String(row.name)} » : suppression du dossier`, deletes.slice(0, -1));
+      if (!retry.ok) return error(`Suppression du dossier campaigns/${slug}/ impossible : ${retry.detail || "GitHub indisponible"}`, 502);
+    } else if (!commit.ok) {
+      return error(`Suppression du dossier campaigns/${slug}/ impossible : ${commit.detail || "GitHub indisponible"}`, 502);
+    }
+    for (const f of files) {
+      if (f.storage === "kv") await cleanupFileChunks(env, id, String(f.id), Number(f.chunk_count ?? 0));
+    }
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM campaign_files WHERE campaign_id = ?").bind(id),
+      env.DB.prepare("DELETE FROM campaigns WHERE id = ?").bind(id),
+    ]);
+    return json({ ok: true });
+  });
+
+  // --- Déposer un fichier (image, vidéo, audio) dans raw/, refs/ ou proofs/ ---
+  app.post("/api/campaigns/:id/files", async (c) => {
+    const id = c.req.param("id");
+    const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body) return error("Requête invalide.");
+    const env = c.env;
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    if (row.status === "generating") return error("Génération en cours : attendez la fin avant d'ajouter des fichiers.", 409);
+    const folder = str(body.folder) as CampaignFolder;
+    if (!UPLOAD_FOLDERS.includes(folder)) return error("Dossier invalide (raw, refs ou proofs).");
+    const name = sanitizeFileName(str(body.name));
+    const ext = extOf(name);
+    const kind = kindFromExt(ext);
+    if (!ALLOWED_KINDS[folder].includes(kind)) {
+      const allowed =
+        folder === "proofs"
+          ? "images (JPG, PNG, WEBP)"
+          : folder === "refs"
+            ? "images et vidéos"
+            : "vidéos, images ou audio";
+      return error(`Type de fichier non accepté dans ${folder}/ : ${allowed}.`);
+    }
+    const rawSize = Number(body.size);
+    if (!Number.isFinite(rawSize) || rawSize < 1024) return error("Fichier vide ou invalide.");
+    const maxUploadMb = int(env.MAX_UPLOAD_MB, 400, 10, 2000);
+    const size = Math.round(rawSize);
+    let storage: "repo" | "kv" = "repo";
+    if (size > REPO_MAX_BYTES) {
+      if (kind !== "video") return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.");
+      if (size > maxUploadMb * 1024 * 1024) return error(`Vidéo trop lourde (max ${maxUploadMb} Mo).`);
+      storage = "kv";
+    }
+    const chunkSize = chunkBytes(env);
+    const chunks = Math.max(1, Math.ceil(size / chunkSize));
+    if (storage === "kv" && chunks > MAX_CHUNKS) return error("Vidéo trop lourde pour l'envoi direct.");
+
+    // Remplace un fichier existant du même nom.
+    const existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?")
+      .bind(id, folder, name)
+      .first<Row>();
+    if (existing) {
+      if (existing.storage === "kv") await cleanupFileChunks(env, id, String(existing.id), Number(existing.chunk_count ?? 0));
+      await env.DB.prepare("DELETE FROM campaign_files WHERE id = ?").bind(String(existing.id)).run();
+    }
+
+    const fileId = newId("cf");
+    const now = nowMs();
+    await env.DB.prepare(
+      `INSERT INTO campaign_files (id, campaign_id, folder, name, path, kind, size, storage, chunk_count, uploaded_chunks, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', 'uploading', ?, ?)`,
+    )
+      .bind(fileId, id, folder, name, `campaigns/${String(row.slug)}/${folder}/${name}`, kind, size, storage, chunks, now, now)
+      .run();
+    const fileRow = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ?").bind(fileId).first<Row>();
+    return json(
+      {
+        file: mapFile(fileRow || {}),
+        upload: { chunkSize, chunks, chunkUrl: `/api/campaigns/${id}/files/${fileId}/chunks` },
+      },
+      201,
+    );
+  });
+
+  app.put("/api/campaigns/:id/files/:fileId/chunks/:index", async (c) => {
+    const id = c.req.param("id");
+    const fileId = c.req.param("fileId");
+    const index = int(c.req.param("index"), -1, -1, MAX_CHUNKS);
+    const env = c.env;
+    const file = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, id).first<Row>();
+    if (!file) return error("Fichier introuvable.", 404);
+    if (file.status !== "uploading") return error("Cet envoi est déjà terminé.", 409);
+    const chunks = Number(file.chunk_count ?? 0);
+    if (index < 0 || index >= chunks) return error("Morceau invalide.", 400);
+    const chunkSize = chunkBytes(env);
+    const buf = await c.req.arrayBuffer();
+    if (buf.byteLength <= 0) return error("Morceau vide.", 400);
+    if (buf.byteLength > chunkSize) return error("Morceau trop volumineux.", 413);
+    await env.UPLOADS.put(`cup/${id}/${fileId}/${index}`, buf, { expirationTtl: 60 * 60 * 24 * 7 });
+    const uploaded = safeJsonParse<number[]>(file.uploaded_chunks, []);
+    if (!uploaded.includes(index)) {
+      uploaded.push(index);
+      uploaded.sort((a, b) => a - b);
+      await env.DB.prepare("UPDATE campaign_files SET uploaded_chunks = ?, updated_at = ? WHERE id = ?")
+        .bind(JSON.stringify(uploaded), nowMs(), fileId)
+        .run();
+    }
+    return json({ ok: true, index, received: uploaded.length, chunks });
+  });
+
+  app.post("/api/campaigns/:id/files/:fileId/complete", async (c) => {
+    const id = c.req.param("id");
+    const fileId = c.req.param("fileId");
+    const env = c.env;
+    const row = await getCampaignRow(env, id);
+    const file = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, id).first<Row>();
+    if (!row || !file) return error("Fichier introuvable.", 404);
+    if (file.status === "ready") return json({ file: mapFile(file) });
+    const chunks = Number(file.chunk_count ?? 0);
+    const uploaded = new Set(safeJsonParse<number[]>(file.uploaded_chunks, []));
+    const missing: number[] = [];
+    for (let i = 0; i < chunks; i++) if (!uploaded.has(i)) missing.push(i);
+    if (missing.length) return error("Il manque des morceaux du fichier.", 400, { missing });
+
+    if (file.storage === "repo") {
+      const parts: Uint8Array[] = [];
+      let total = 0;
+      for (let i = 0; i < chunks; i++) {
+        const part = (await env.UPLOADS.get(`cup/${id}/${fileId}/${i}`, "arrayBuffer")) as ArrayBuffer | null;
+        if (!part) return error(`Morceau ${i + 1}/${chunks} introuvable.`, 410);
+        parts.push(new Uint8Array(part));
+        total += part.byteLength;
+      }
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const p of parts) {
+        merged.set(p, offset);
+        offset += p.byteLength;
+      }
+      const commit = await githubCommit(
+        env,
+        `Campagne « ${String(row.name)} » : ajout de ${String(file.folder)}/${String(file.name)}`,
+        [{ path: String(file.path), base64: bytesToBase64(merged), encoding: "base64" }],
+      );
+      if (!commit.ok) return error(`Enregistrement dans le dépôt impossible : ${commit.detail || "GitHub indisponible"}`, 502);
+      await cleanupFileChunks(env, id, fileId, chunks);
+    }
+    await env.DB.prepare("UPDATE campaign_files SET status = 'ready', updated_at = ? WHERE id = ?").bind(nowMs(), fileId).run();
+    const updated = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ?").bind(fileId).first<Row>();
+    return json({ ok: true, file: mapFile(updated || file) });
+  });
+
+  app.delete("/api/campaigns/:id/files/:fileId", async (c) => {
+    const id = c.req.param("id");
+    const fileId = c.req.param("fileId");
+    const env = c.env;
+    const row = await getCampaignRow(env, id);
+    const file = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, id).first<Row>();
+    if (!row || !file) return error("Fichier introuvable.", 404);
+    if (row.status === "generating") return error("Génération en cours : attendez la fin avant de supprimer un fichier.", 409);
+    if (file.storage === "kv") {
+      await cleanupFileChunks(env, id, fileId, Number(file.chunk_count ?? 0));
+    } else if (file.status === "ready") {
+      const commit = await githubCommit(env, `Campagne « ${String(row.name)} » : suppression de ${String(file.folder)}/${String(file.name)}`, [
+        { path: String(file.path), sha: null },
+      ]);
+      if (!commit.ok) return error(`Suppression dans le dépôt impossible : ${commit.detail || "GitHub indisponible"}`, 502);
+    }
+    await env.DB.prepare("DELETE FROM campaign_files WHERE id = ?").bind(fileId).run();
+    return json({ ok: true });
+  });
+
+  // --- Lancer une génération : seul le brief.json + raw/ de la campagne seront lus ---
+  app.post("/api/campaigns/:id/generate", async (c) => {
+    const id = c.req.param("id");
+    const env = c.env;
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
+    if (!brief) return error("Brief de campagne illisible.", 500);
+
+    const activeGen = await env.DB.prepare(
+      `SELECT id FROM projects WHERE campaign_id = ? AND status IN (${deps.activeStatuses.map(() => "?").join(",")}) LIMIT 1`,
+    )
+      .bind(id, ...deps.activeStatuses)
+      .first<Row>();
+    if (activeGen) return error("Une génération est déjà en cours pour cette campagne.", 409);
+
+    const rawVideo = await env.DB.prepare(
+      "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1",
+    )
+      .bind(id)
+      .first<Row>();
+    if (!rawVideo) {
+      return error("Le dossier raw/ ne contient aucune vidéo. Glissez au moins un rush vidéo dans raw/ avant de générer.");
+    }
+
+    const active = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM projects WHERE status IN (${deps.activeStatuses.map(() => "?").join(",")})`,
+    )
+      .bind(...deps.activeStatuses)
+      .first<{ n: number }>();
+    if (Number(active?.n ?? 0) >= 3) {
+      return error("3 projets sont déjà en file. Attendez qu'ils se terminent avant de lancer une génération.", 429);
+    }
+
+    const pid = newId("prj");
+    const now = nowMs();
+    const title = `${String(row.name).slice(0, 90)} — clips`;
+    const options = { captions: true, hook: true, progress: true, watermark: true, voiceover: brief.voiceover };
+    await env.DB.prepare(
+      `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
+        clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)
+       VALUES (?, ?, 'campaign', ?, NULL, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, 'En file d’attente', ?, ?, ?)`,
+    )
+      .bind(
+        pid,
+        title,
+        `campaigns/${String(row.slug)}`,
+        brief.platform,
+        brief.style,
+        brief.language,
+        brief.clipCount,
+        brief.minDur,
+        brief.maxDur,
+        brief.engine,
+        JSON.stringify(options),
+        id,
+        now,
+        now,
+      )
+      .run();
+    await env.DB.prepare("UPDATE campaigns SET status = 'generating', generation_id = ?, error = NULL, updated_at = ? WHERE id = ?")
+      .bind(pid, now, id)
+      .run();
+    const dispatch = await deps.triggerRunner(env);
+    const updated = await getCampaignRow(env, id);
+    return json({
+      ok: true,
+      generation: { id: pid, title, status: "queued", progress: 0, stage: "En file d’attente", error: null },
+      campaign: mapCampaign(updated || row),
+      dispatch,
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Runner interne : liste des fichiers de la campagne + morceaux KV des gros raw/
+  // ---------------------------------------------------------------------------
+
+  app.get("/api/runner/campaigns/:campaignId/files", async (c) => {
+    const campaignId = c.req.param("campaignId");
+    const { results } = await c.env.DB.prepare(
+      "SELECT id, folder, name, kind, storage, chunk_count FROM campaign_files WHERE campaign_id = ? AND status = 'ready' ORDER BY folder, name",
+    )
+      .bind(campaignId)
+      .all<Row>();
+    return json({
+      files: (results || []).map((r) => ({
+        id: String(r.id),
+        folder: String(r.folder),
+        name: String(r.name),
+        kind: String(r.kind),
+        storage: r.storage === "kv" ? "kv" : "repo",
+        chunkCount: Number(r.chunk_count ?? 0),
+      })),
+    });
+  });
+
+  app.get("/api/runner/campaigns/:campaignId/files/:fileId/chunk", async (c) => {
+    const campaignId = c.req.param("campaignId");
+    const fileId = c.req.param("fileId");
+    const index = int(c.req.query("index"), 0, 0, MAX_CHUNKS);
+    const data = (await c.env.UPLOADS.get(`cup/${campaignId}/${fileId}/${index}`, "arrayBuffer")) as ArrayBuffer | null;
+    if (!data) return error("Morceau de fichier introuvable.", 404);
+    return new Response(data, {
+      status: 200,
+      headers: { "content-type": "application/octet-stream", "content-length": String(data.byteLength) },
+    });
+  });
+}

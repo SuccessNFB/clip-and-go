@@ -24,6 +24,10 @@ import {
   type AiBinding,
   type AnalyzedClip,
 } from "./ai";
+import type { Bindings, Row } from "./env";
+import { registerCampaignRoutes } from "./campaigns";
+import { base64ToBytes, bytesToBase64, githubCommit, githubRepo } from "./github";
+export type { Bindings } from "./env";
 import {
   checkPassword,
   clearSessionCookie,
@@ -50,43 +54,7 @@ import {
   str,
 } from "./util";
 
-interface D1Prepared {
-  bind(...values: unknown[]): D1Prepared;
-  first<T = Record<string, unknown>>(): Promise<T | null>;
-  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
-  run(): Promise<{ success: boolean; meta?: { changes?: number } }>;
-}
-interface D1Database {
-  prepare(query: string): D1Prepared;
-  batch(statements: D1Prepared[]): Promise<unknown[]>;
-}
-interface KVNamespace {
-  get(key: string, type?: "text" | "arrayBuffer"): Promise<unknown>;
-  put(key: string, value: ArrayBuffer | string, options?: Record<string, unknown>): Promise<void>;
-  delete(key: string): Promise<void>;
-}
-interface Fetcher {
-  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
-}
-
-export interface Bindings {
-  DB: D1Database;
-  UPLOADS: KVNamespace;
-  AI: AiBinding;
-  ASSETS: Fetcher;
-  APP_NAME: string;
-  APP_URL: string;
-  GITHUB_REPO: string;
-  CHUNK_MB: string;
-  MAX_UPLOAD_MB: string;
-  MAX_SOURCE_MIN: string;
-  STUDIO_PASSWORD?: string;
-  SESSION_SECRET?: string;
-  RUNNER_SECRET?: string;
-  GITHUB_DISPATCH_TOKEN?: string;
-}
-
-type Row = Record<string, unknown>;
+type D1Prepared = import("./env").D1Prepared;
 type Ctx = { env: Bindings };
 
 const app = new Hono<{ Bindings: Bindings }>();
@@ -104,7 +72,8 @@ function mapProject(r: Row, withTranscript = false): Project {
   const p: Project = {
     id: String(r.id),
     title: String(r.title ?? ""),
-    sourceType: r.source_type === "upload" ? "upload" : "url",
+    sourceType: r.source_type === "upload" ? "upload" : r.source_type === "campaign" ? "campaign" : "url",
+    campaignId: r.campaign_id ? String(r.campaign_id) : null,
     sourceUrl: r.source_url ? String(r.source_url) : null,
     fileName: r.file_name ? String(r.file_name) : null,
     fileSize: Number(r.file_size ?? 0),
@@ -803,6 +772,9 @@ app.use("/api/runner/*", async (c, next) => {
   await next();
 });
 
+// Campagnes (studio + routes runner /api/runner/campaigns/*), protégées par les middlewares ci-dessus.
+registerCampaignRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
+
 async function runnerProject(env: Bindings, id: string): Promise<Row | null> {
   return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
 }
@@ -841,9 +813,17 @@ app.post("/api/runner/claim", async (c) => {
   const row = (res as unknown as { results?: Row[] }).results?.[0];
   if (!row) return c.body(null, 204);
   const project = mapProject(row, true);
+  let campaign: { id: string; slug: string; name: string } | null = null;
+  if (row.source_type === "campaign" && row.campaign_id) {
+    const camp = await env.DB.prepare("SELECT id, slug, name FROM campaigns WHERE id = ?")
+      .bind(String(row.campaign_id))
+      .first<Row>();
+    if (camp) campaign = { id: String(camp.id), slug: String(camp.slug), name: String(camp.name) };
+  }
   return json({
     project: {
       ...project,
+      campaign,
       upload: project.sourceType === "upload" ? { chunks: Number(row.chunk_count ?? 0), fileSize: Number(row.file_size ?? 0) } : null,
     },
   });
@@ -905,6 +885,39 @@ app.post("/api/runner/projects/:id/transcribe", async (c) => {
   }
 });
 
+app.post("/api/runner/projects/:id/tts", async (c) => {
+  // Voix-off IA (optionnelle) : jamais appelée quand le brief dit "voiceover": false.
+  const id = c.req.param("id");
+  const row = await runnerProject(c.env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const body = (await c.req.json().catch(() => ({}))) as { text?: string; lang?: string };
+  const text = str(body.text).replace(/\s+/g, " ").trim().slice(0, 240);
+  if (text.length < 2) return error("Texte de voix-off vide.", 400);
+  const lang = str(body.lang, "fr").slice(0, 2).toLowerCase();
+  const model = lang === "es" ? "@cf/deepgram/aura-2-es" : lang === "en" ? "@cf/deepgram/aura-1" : null;
+  if (!model) return error(`Voix-off IA indisponible pour la langue « ${lang} » (anglais et espagnol uniquement).`, 422);
+  let out: unknown;
+  try {
+    out = await c.env.AI.run(model, lang === "es" ? { text } : { text, speaker: "angus" });
+  } catch (e) {
+    return error(`Voix-off IA indisponible : ${(e as Error).message}`, 502);
+  }
+  let bytes: Uint8Array | null = null;
+  try {
+    if (out instanceof ArrayBuffer) bytes = new Uint8Array(out);
+    else if (out instanceof Uint8Array) bytes = out;
+    else if (out && typeof (out as { arrayBuffer?: unknown }).arrayBuffer === "function") {
+      bytes = new Uint8Array(await (out as Response).arrayBuffer());
+    } else if (out && typeof (out as { audio?: unknown }).audio === "string") {
+      bytes = base64ToBytes((out as { audio: string }).audio);
+    }
+  } catch {
+    bytes = null;
+  }
+  if (!bytes || bytes.length < 500) return error("Voix-off IA : réponse vide du modèle.", 502);
+  return json({ ok: true, model, mime: "audio/mpeg", audio: bytesToBase64(bytes) });
+});
+
 app.post("/api/runner/projects/:id/analyze", async (c) => {
   const id = c.req.param("id");
   const env = c.env;
@@ -914,9 +927,30 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     duration?: number;
     utterances?: Utterance[];
+    append?: boolean;
+    idxOffset?: number;
+    brief?: Record<string, unknown> | null;
   };
   const duration = Number(body.duration || 0);
   const utterances = Array.isArray(body.utterances) ? body.utterances : [];
+  const append = body.append === true;
+  const idxOffset = int(body.idxOffset, 0, 0, 50);
+  const briefRaw = body.brief && typeof body.brief === "object" ? body.brief : null;
+  const campaign = briefRaw
+    ? {
+        name: str(briefRaw.name).slice(0, 90) || undefined,
+        cpm: briefRaw.cpm != null && Number.isFinite(Number(briefRaw.cpm)) ? Number(briefRaw.cpm) : null,
+        geo: Array.isArray(briefRaw.geo) ? briefRaw.geo.map((x) => String(x).slice(0, 24)).slice(0, 12) : [],
+        tags: Array.isArray(briefRaw.tags) ? briefRaw.tags.map((x) => String(x).slice(0, 40)).slice(0, 15) : [],
+        forbidden: Array.isArray(briefRaw.forbidden) ? briefRaw.forbidden.map((x) => String(x).slice(0, 140)).slice(0, 20) : [],
+        accounts: Array.isArray(briefRaw.accounts)
+          ? briefRaw.accounts
+              .map((a) => ({ network: str((a as Row)?.network).slice(0, 24), handle: str((a as Row)?.handle).slice(0, 60) }))
+              .filter((a) => a.handle)
+              .slice(0, 12)
+          : [],
+      }
+    : null;
   const clean = utterances
     .filter((u) => u && typeof u.text === "string" && Number.isFinite(Number(u.s)) && Number.isFinite(Number(u.e)))
     .map((u) => ({ s: Math.max(0, Number(u.s)), e: Math.max(0, Number(u.e)), text: String(u.text).slice(0, 2000) }))
@@ -938,23 +972,25 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       platform: project.platform,
       language: project.language,
       videoTitle: project.title,
+      campaign,
     });
     const created = nowMs();
-    const stmts: D1Prepared[] = [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
+    const stmts: D1Prepared[] = append ? [] : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
     const outClips: Clip[] = [];
     clips.forEach((cl, i) => {
       const clipId = newId("clip");
+      const idx = idxOffset + i;
       stmts.push(
         env.DB.prepare(
           `INSERT INTO clips (id, project_id, idx, title, hook, description, caption, hashtags, quote, reason,
              start_sec, end_sec, score, scores, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
-          clipId, id, i, cl.title, cl.hook, cl.description, cl.caption, JSON.stringify(cl.hashtags), cl.quote, cl.reason,
-          cl.startSec, cl.endSec, cl.score, JSON.stringify(cl.scores), created + i,
+          clipId, id, idx, cl.title, cl.hook, cl.description, cl.caption, JSON.stringify(cl.hashtags), cl.quote, cl.reason,
+          cl.startSec, cl.endSec, cl.score, JSON.stringify(cl.scores), created + idx,
         ),
       );
-      outClips.push(clipRowToClip(clipId, id, i, cl, created + i));
+      outClips.push(clipRowToClip(clipId, id, idx, cl, created + idx));
     });
     await env.DB.batch(stmts);
     return json({ clips: outClips, source, count: outClips.length });
@@ -1007,6 +1043,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
       sizeBytes?: number;
     }[];
     durationSec?: number;
+    meta?: Record<string, unknown>;
   };
   const rendered = Array.isArray(body.clips) ? body.clips : [];
   const now = nowMs();
@@ -1038,6 +1075,49 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
   );
   await env.DB.batch(stmts);
   await cleanupUploads(env, id, Number(row.chunk_count ?? 0));
+
+  // Projet de campagne : statut de la campagne + manifeste dans campaigns/<slug>/renders/manifest.json.
+  if (row.source_type === "campaign" && row.campaign_id) {
+    const camp = await env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first<Row>();
+    if (camp) {
+      const slug = String(camp.slug);
+      await env.DB.prepare("UPDATE campaigns SET status='done', error=NULL, updated_at=? WHERE id=?").bind(now, String(camp.id)).run();
+      const brief = safeJsonParse<Record<string, unknown>>(camp.brief, {});
+      const { results: clipRows } = await env.DB.prepare("SELECT * FROM clips WHERE project_id = ? AND video_url IS NOT NULL ORDER BY idx ASC")
+        .bind(id)
+        .all<Row>();
+      const manifest = {
+        campaign: { slug, name: String(camp.name) },
+        projectId: id,
+        generatedAt: new Date(now).toISOString(),
+        source: { brief: `campaigns/${slug}/brief.json`, raw: `campaigns/${slug}/raw/` },
+        brief: {
+          voiceover: brief.voiceover !== false,
+          platform: brief.platform,
+          style: brief.style,
+          engine: brief.engine,
+          clipCount: brief.clipCount,
+          sfx: brief.sfx !== false,
+          cutSilences: brief.cutSilences !== false,
+          music: brief.music || "",
+        },
+        render: body.meta && typeof body.meta === "object" ? body.meta : {},
+        clips: (clipRows || []).map((cl) => ({
+          idx: Number(cl.idx ?? 0),
+          title: String(cl.title ?? ""),
+          hook: String(cl.hook ?? ""),
+          durationSec: cl.duration_sec != null ? Number(cl.duration_sec) : null,
+          score: Number(cl.score ?? 0),
+          renderEngine: cl.render_engine ? String(cl.render_engine) : null,
+          videoUrl: String(cl.video_url),
+          coverUrl: cl.cover_url ? String(cl.cover_url) : null,
+        })),
+      };
+      await githubCommit(env, `Campagne « ${String(camp.name)} » : rendu de ${count} clip(s)`, [
+        { path: `campaigns/${slug}/renders/manifest.json`, content: `${JSON.stringify(manifest, null, 2)}\n` },
+      ]).catch(() => undefined);
+    }
+  }
   return json({ ok: true, clips: count });
 });
 
@@ -1049,11 +1129,17 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { error?: string };
   const message = str(body.error, "Le rendu a échoué.").slice(0, 600);
   const now = nowMs();
-  await env.DB.batch([
+  const failStmts: D1Prepared[] = [
     env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND video_url IS NULL").bind(id),
     env.DB.prepare("UPDATE projects SET status='error', stage='Erreur', error=?, lease_until=NULL, updated_at=? WHERE id=?")
       .bind(message, now, id),
-  ]);
+  ];
+  if (row.source_type === "campaign" && row.campaign_id) {
+    failStmts.push(
+      env.DB.prepare("UPDATE campaigns SET status='error', error=?, updated_at=? WHERE id=?").bind(message, now, String(row.campaign_id)),
+    );
+  }
+  await env.DB.batch(failStmts);
   // Les morceaux importés sont conservés pour permettre une relance (TTL KV 7 jours,
   // nettoyage immédiat à la fin du projet ou à sa suppression).
   return json({ ok: true });

@@ -51,7 +51,8 @@ export interface ClipScores {
 export interface Project {
   id: string;
   title: string;
-  sourceType: "url" | "upload";
+  sourceType: "url" | "upload" | "campaign";
+  campaignId?: string | null;
   sourceUrl?: string | null;
   fileName?: string | null;
   fileSize: number;
@@ -112,6 +113,117 @@ export interface Clip {
 }
 
 export type ClipWithProject = Clip & { projectTitle?: string; projectPlatform?: PlatformId };
+
+// ---------------------------------------------------------------------------
+// Campagnes : dossier campaigns/<slug>/ dans le dépôt (brief.json + raw/…)
+// ---------------------------------------------------------------------------
+
+export type CampaignStatus = "draft" | "generating" | "done" | "error";
+export type CampaignFolder = "raw" | "refs" | "proofs" | "renders";
+export type CampaignFileKind = "video" | "image" | "audio" | "file";
+
+export interface CampaignAccount {
+  network: string;
+  handle: string;
+}
+
+export interface CampaignBrief {
+  version: number;
+  slug: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  /** false = « Sans voix-off » : aucun TTS ni voix-off IA, audio original du rush (+ musique d'ambiance si définie). */
+  voiceover: boolean;
+  cpm: number | null;
+  geo: string[];
+  tags: string[];
+  logo: string;
+  forbidden: string[];
+  accounts: CampaignAccount[];
+  driveUrl: string;
+  proofJ3: { dueDate: string; done: boolean; note: string };
+  platform: PlatformId;
+  style: StyleId;
+  engine: EngineId;
+  language: string;
+  clipCount: number;
+  minDur: number;
+  maxDur: number;
+  sfx: boolean;
+  cutSilences: boolean;
+  /** Fichier audio du dossier raw/ à mixer en fond (ex. « ambiance.mp3 »), ou "". */
+  music: string;
+}
+
+/** Champs modifiables du brief depuis l'interface. */
+export interface CampaignBriefInput {
+  name?: string;
+  voiceover?: boolean;
+  cpm?: number | null;
+  geo?: string[];
+  tags?: string[];
+  logo?: string;
+  forbidden?: string[];
+  accounts?: CampaignAccount[];
+  driveUrl?: string;
+  proofJ3?: { dueDate?: string; done?: boolean; note?: string };
+  platform?: PlatformId;
+  style?: StyleId;
+  engine?: EngineId;
+  language?: string;
+  clipCount?: number;
+  minDur?: number;
+  maxDur?: number;
+  sfx?: boolean;
+  cutSilences?: boolean;
+  music?: string;
+}
+
+export interface Campaign {
+  id: string;
+  slug: string;
+  name: string;
+  status: CampaignStatus;
+  error?: string | null;
+  generationId?: string | null;
+  folder: string;
+  brief?: CampaignBrief;
+  filesCount?: number;
+  rawVideos?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CampaignFile {
+  id: string;
+  campaignId: string;
+  folder: CampaignFolder;
+  name: string;
+  path: string;
+  kind: CampaignFileKind;
+  size: number;
+  storage: "repo" | "kv";
+  chunkCount: number;
+  status: "uploading" | "ready";
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CampaignGeneration {
+  id: string;
+  title: string;
+  status: ClipStatus;
+  progress: number;
+  stage: string;
+  error?: string | null;
+}
+
+export interface CampaignDetail {
+  campaign: Campaign & { brief: CampaignBrief };
+  files: CampaignFile[];
+  generation: CampaignGeneration | null;
+}
 
 export interface PostizIntegration {
   id: string;

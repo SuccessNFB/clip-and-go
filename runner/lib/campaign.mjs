@@ -1,0 +1,321 @@
+// Campagne « brief-first » : la génération lit UNIQUEMENT campaigns/<slug>/brief.json
+// et les rushes du dossier campaigns/<slug>/raw/.
+//
+// - Coupe des passages vides / mots parasites : méthode adaptée de video-use (MIT,
+//   https://github.com/browser-use/video-use) : coupes sur les frontières de mots,
+//   silences >= 0,55 s retirés, marge 60 ms avant / 100 ms après, fondu audio 30 ms
+//   à chaque raccord.
+// - Sous-titres : WhisperX (https://github.com/m-bain/whisperX) pour l'alignement
+//   mot-à-mot sur l'audio source ; repli Whisper Workers AI si indisponible.
+
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { run } from "./render.mjs";
+
+export const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|webm|avi)$/i;
+const AUDIO_EXT_RE = /\.(mp3|wav|m4a|aac|ogg|flac)$/i;
+const FILLER_RE = /^(euh+|heu+m?|hum+|hmm+|heum|um+|uh+|erm+|mm+|mmm+|ben|bah)$/i;
+const PLATFORMS = ["tiktok", "reels", "shorts"];
+const STYLES = ["neon", "clean", "emerald", "street"];
+const ENGINES = ["hyperframes", "ffmpeg"];
+
+function round3(n) {
+  return Math.round(n * 1000) / 1000;
+}
+
+function clampInt(v, def, min, max) {
+  const n = Math.round(Number(v));
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}
+
+function strList(v, maxItems = 20) {
+  if (Array.isArray(v)) return v.map((x) => String(x ?? "").trim()).filter(Boolean).slice(0, maxItems);
+  return [];
+}
+
+function rawBasename(v) {
+  const base = String(v ?? "").replace(/\\/g, "/").split("/").pop() || "";
+  return base.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
+}
+
+/** Normalise le contenu de brief.json (valeurs par défaut sûres). */
+export function normalizeBrief(raw, fallbackSlug = "") {
+  const b = raw && typeof raw === "object" ? raw : {};
+  const minDur = clampInt(b.minDur, 15, 10, 90);
+  let maxDur = clampInt(b.maxDur, 60, 12, 120);
+  if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
+  const lang = String(b.language ?? "auto").toLowerCase();
+  return {
+    slug: String(b.slug || fallbackSlug || ""),
+    name: String(b.name || b.slug || fallbackSlug || "Campagne").slice(0, 120),
+    // false UNIQUEMENT si le brief dit explicitement "voiceover": false (case « Sans voix-off »).
+    voiceover: b.voiceover === false ? false : true,
+    cpm: b.cpm != null && Number.isFinite(Number(b.cpm)) ? Number(b.cpm) : null,
+    geo: strList(b.geo, 12),
+    tags: strList(b.tags, 15).map((t) => (t.startsWith("#") ? t : `#${t}`)),
+    forbidden: strList(b.forbidden, 20),
+    accounts: Array.isArray(b.accounts)
+      ? b.accounts
+          .filter((a) => a && typeof a === "object" && a.handle)
+          .map((a) => ({ network: String(a.network || "compte").slice(0, 24), handle: String(a.handle).slice(0, 60) }))
+          .slice(0, 12)
+      : [],
+    logo: rawBasename(b.logo),
+    music: rawBasename(b.music),
+    platform: PLATFORMS.includes(b.platform) ? b.platform : "tiktok",
+    style: STYLES.includes(b.style) ? b.style : "neon",
+    engine: ENGINES.includes(b.engine) ? b.engine : "hyperframes",
+    language: /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(lang) ? lang : "auto",
+    clipCount: clampInt(b.clipCount, 5, 1, 10),
+    minDur,
+    maxDur,
+    sfx: b.sfx !== false,
+    cutSilences: b.cutSilences !== false,
+  };
+}
+
+/** Lit campaigns/<slug>/brief.json (source de vérité de la génération). */
+export async function loadCampaignBrief(campaignDir) {
+  const briefPath = path.join(campaignDir, "brief.json");
+  if (!existsSync(briefPath)) {
+    throw new Error(`brief.json introuvable dans ${path.relative(process.cwd(), campaignDir) || campaignDir}`);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(await readFile(briefPath, "utf8"));
+  } catch (e) {
+    throw new Error(`brief.json illisible : ${e.message}`);
+  }
+  if (!raw || typeof raw !== "object") throw new Error("brief.json invalide (objet JSON attendu).");
+  return normalizeBrief(raw, path.basename(campaignDir));
+}
+
+/** Liste les vidéos du dossier raw/ de la campagne (et rien d'autre). */
+export async function listRawVideos(campaignDir) {
+  const rawDir = path.join(campaignDir, "raw");
+  if (!existsSync(rawDir)) return [];
+  const names = await readdir(rawDir);
+  const out = [];
+  for (const name of names.sort((a, b) => a.localeCompare(b, "fr"))) {
+    if (name.startsWith(".") || !VIDEO_EXT_RE.test(name)) continue;
+    const p = path.join(rawDir, name);
+    const st = await stat(p).catch(() => null);
+    if (st && st.isFile() && st.size > 1024) out.push({ name, path: p, size: st.size });
+  }
+  return out;
+}
+
+/** Fichier du dossier raw/ (musique d'ambiance par ex.) ; aucun autre dossier n'est lu. */
+export function resolveRawFile(campaignDir, relName, kind = "any") {
+  const base = rawBasename(relName);
+  if (!base) return null;
+  if (kind === "audio" && !AUDIO_EXT_RE.test(base) && !VIDEO_EXT_RE.test(base)) return null;
+  const p = path.join(campaignDir, "raw", base);
+  return existsSync(p) ? p : null;
+}
+
+// ---------------------------------------------------------------------------
+// Coupe des passages vides (adapté de video-use)
+// ---------------------------------------------------------------------------
+
+/**
+ * Construit le plan de coupe : enlève les mots parasites (euh, hum, um…) et les
+ * silences entre les mots (>= minGap), avec marges et sans jamais couper un mot.
+ */
+export function buildCutPlan(words, duration, opts = {}) {
+  const minGap = opts.minGap ?? 0.55;
+  const padStart = opts.padStart ?? 0.06;
+  const padEnd = opts.padEnd ?? 0.1;
+  const clean = (words || [])
+    .filter((w) => w && w.w && Number.isFinite(w.s) && Number.isFinite(w.e) && w.e > w.s && w.s < duration)
+    .sort((a, b) => a.s - b.s);
+  const full = { applied: false, segments: [{ start: 0, end: duration }], removedSec: 0, fillerRemoved: 0, gapsCut: 0 };
+  if (clean.length < 4) return full;
+
+  let fillerRemoved = 0;
+  const kept = [];
+  for (const w of clean) {
+    const t = String(w.w).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "");
+    if (t && FILLER_RE.test(t)) {
+      fillerRemoved++;
+      continue;
+    }
+    kept.push(w);
+  }
+  if (kept.length < 4) return full;
+
+  const segments = [];
+  let cur = null;
+  for (const w of kept) {
+    const s = Math.max(0, w.s - padStart);
+    const e = Math.min(duration, w.e + padEnd);
+    if (!cur) cur = { start: s, end: e };
+    else if (s - cur.end >= minGap) {
+      segments.push(cur);
+      cur = { start: s, end: e };
+    } else cur.end = Math.max(cur.end, e);
+  }
+  if (cur) segments.push(cur);
+
+  // Colle les micro-segments (< 0,45 s) au voisin pour éviter des raccords hachés.
+  const merged = [];
+  for (const seg of segments) {
+    const prev = merged[merged.length - 1];
+    if (prev && (seg.end - seg.start < 0.45 || prev.end - prev.start < 0.45)) prev.end = Math.max(prev.end, seg.end);
+    else merged.push({ ...seg });
+  }
+  if (merged.length) {
+    if (merged[0].start < 0.35) merged[0].start = 0;
+    if (duration - merged[merged.length - 1].end < 0.45) merged[merged.length - 1].end = duration;
+  }
+  const keptDur = merged.reduce((n, s) => n + Math.max(0, s.end - s.start), 0);
+  const removedSec = Math.max(0, duration - keptDur);
+  if (!merged.length || removedSec < 0.8) return full;
+  // Trop agressif (plus de 60 segments ou moins de 35 % conservé) : on ne coupe pas.
+  if (merged.length > 60 || keptDur < Math.max(6, duration * 0.35)) {
+    return { ...full, fillerRemoved, skipped: "coupe trop agressive" };
+  }
+  return {
+    applied: true,
+    segments: merged.map((s) => ({ start: round3(s.start), end: round3(s.end) })),
+    removedSec: Math.round(removedSec * 100) / 100,
+    fillerRemoved,
+    gapsCut: Math.max(0, merged.length - 1),
+  };
+}
+
+/** Temps d'origine → temps du montage compacté. */
+export function remapTime(t, plan) {
+  if (!plan || !plan.applied) return t;
+  let base = 0;
+  for (const seg of plan.segments) {
+    if (t < seg.start) return base;
+    if (t <= seg.end) return base + (t - seg.start);
+    base += seg.end - seg.start;
+  }
+  return base;
+}
+
+/** Décale les mots (horodatages WhisperX/Whisper) sur la timeline compactée. */
+export function remapWords(words, plan) {
+  if (!plan || !plan.applied) return words || [];
+  const out = [];
+  for (const w of words || []) {
+    let base = 0;
+    let hit = null;
+    for (const seg of plan.segments) {
+      if (w.s >= seg.start - 0.03 && w.e <= seg.end + 0.08 && w.e > seg.start) {
+        hit = { base, seg };
+        break;
+      }
+      base += seg.end - seg.start;
+    }
+    if (!hit) continue;
+    const s = Math.max(0, hit.base + Math.max(0, w.s - hit.seg.start));
+    const e = Math.max(s + 0.05, hit.base + Math.min(hit.seg.end - hit.seg.start, w.e - hit.seg.start));
+    out.push({ w: w.w, s: round3(s), e: round3(e) });
+  }
+  return out;
+}
+
+/** Applique le plan de coupe : coupe vidéo + audio original ensemble (fondu 30 ms aux raccords). */
+export async function applyCutPlan({ source, plan, out, log = () => {} }) {
+  const segs = plan.segments;
+  const parts = [];
+  const concatIn = [];
+  segs.forEach((seg, i) => {
+    const s = seg.start.toFixed(3);
+    const e = seg.end.toFixed(3);
+    const len = Math.max(0.1, seg.end - seg.start);
+    parts.push(`[0:v]trim=start=${s}:end=${e},setpts=PTS-STARTPTS[v${i}]`);
+    parts.push(
+      `[0:a]atrim=start=${s}:end=${e},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.03,afade=t=out:st=${Math.max(0, len - 0.03).toFixed(3)}:d=0.03[a${i}]`,
+    );
+    concatIn.push(`[v${i}][a${i}]`);
+  });
+  parts.push(`${concatIn.join("")}concat=n=${segs.length}:v=1:a=1[v][a]`);
+  await run("ffmpeg", [
+    "-y", "-hide_banner", "-loglevel", "error",
+    "-i", source,
+    "-filter_complex", parts.join(";"),
+    "-map", "[v]", "-map", "[a]",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+    "-movflags", "+faststart",
+    out,
+  ]);
+  log(`passages vides coupés : ${plan.removedSec.toFixed(1)} s retirés (${segs.length} segments conservés, ${plan.gapsCut} silences, ${plan.fillerRemoved} mots parasites)`);
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Transcription WhisperX (alignement mot-à-mot sur l'audio source)
+// ---------------------------------------------------------------------------
+
+/** Retourne les mots [{w,s,e}] alignés par WhisperX, ou null si indisponible/échec. */
+export async function transcribeWithWhisperX(sourcePath, dir, language, log = () => {}) {
+  if (String(process.env.WHISPERX || "1") === "0") return null;
+  try {
+    const help = await run("whisperx", ["--help"], { allowFail: true, timeoutMs: 30000 });
+    if (help.code !== 0) {
+      log("whisperx non installé → repli Whisper (Workers AI)");
+      return null;
+    }
+    const outDir = path.join(dir, "whisperx-out");
+    await mkdir(outDir, { recursive: true });
+    const wav = path.join(dir, "whisperx.wav");
+    await run("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-vn", "-ac", "1", "-ar", "16000", wav]);
+    const model = process.env.WHISPERX_MODEL || "small";
+    const args = [
+      wav,
+      "--model", model,
+      "--compute_type", "int8",
+      "--batch_size", "4",
+      "--output_format", "json",
+      "--output_dir", outDir,
+    ];
+    if (language && language !== "auto") args.push("--language", String(language).slice(0, 2));
+    log(`transcription WhisperX (modèle ${model}, alignement mot-à-mot)…`);
+    const res = await run("whisperx", args, { allowFail: true, timeoutMs: 18 * 60 * 1000 });
+    if (res.code !== 0) {
+      log(`whisperx échoué (code ${res.code}) : ${String(res.stderr || "").trim().split("\n").slice(-2).join(" | ").slice(0, 240)} → repli Whisper`);
+      return null;
+    }
+    const files = await readdir(outDir);
+    const jsonName = files.find((f) => f.endsWith(".json"));
+    if (!jsonName) {
+      log("whisperx : aucun JSON produit → repli Whisper");
+      return null;
+    }
+    const data = JSON.parse(await readFile(path.join(outDir, jsonName), "utf8"));
+    const words = [];
+    for (const seg of data.segments || []) {
+      const segStart = Number(seg.start ?? 0);
+      const segEnd = Number(seg.end ?? segStart);
+      if (Array.isArray(seg.words) && seg.words.length) {
+        for (const w of seg.words) {
+          const t = String(w.word ?? w.text ?? "").trim();
+          const s = Number(w.start);
+          const e = Number(w.end);
+          if (t && Number.isFinite(s) && Number.isFinite(e) && e > s) words.push({ w: t, s: round3(s), e: round3(e) });
+        }
+      } else if (seg.text) {
+        const parts = String(seg.text).trim().split(/\s+/).filter(Boolean);
+        const step = parts.length ? (segEnd - segStart) / parts.length : 0;
+        parts.forEach((p, i) => words.push({ w: p, s: round3(segStart + i * step), e: round3(segStart + (i + 1) * step) }));
+      }
+    }
+    if (words.length < 8) {
+      log("whisperx : moins de 8 mots alignés → repli Whisper");
+      return null;
+    }
+    words.sort((a, b) => a.s - b.s);
+    log(`whisperx ok : ${words.length} mots alignés`);
+    return words;
+  } catch (e) {
+    log(`whisperx erreur : ${String(e?.message || e).slice(0, 200)} → repli Whisper`);
+    return null;
+  }
+}

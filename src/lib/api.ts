@@ -1,4 +1,9 @@
 import type {
+  Campaign,
+  CampaignBriefInput,
+  CampaignDetail,
+  CampaignFile,
+  CampaignGeneration,
   Clip,
   ClipWithProject,
   PostizIntegration,
@@ -87,6 +92,8 @@ export interface SettingsResponse {
   lastPostizTest: number | null;
 }
 
+export type { Campaign, CampaignDetail, CampaignFile };
+
 export const api = {
   me: () => request<{ authed: boolean; appName: string }>("/api/auth/me"),
   login: (password: string) => request<{ ok: boolean }>("/api/auth/login", { method: "POST", json: { password } }),
@@ -136,7 +143,80 @@ export const api = {
   posts: {
     list: () => request<{ posts: ScheduledPost[] }>("/api/posts"),
   },
+
+  campaigns: {
+    list: () => request<{ campaigns: Campaign[] }>("/api/campaigns"),
+    create: (input: CampaignBriefInput & { name: string }) =>
+      request<{ campaign: Campaign }>("/api/campaigns", { method: "POST", json: input }),
+    get: (id: string) => request<CampaignDetail>(`/api/campaigns/${encodeURIComponent(id)}`),
+    update: (id: string, input: CampaignBriefInput) =>
+      request<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "PUT", json: input }),
+    remove: (id: string) => request<{ ok: boolean }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    generate: (id: string) =>
+      request<{ ok: boolean; generation: CampaignGeneration; campaign: Campaign; dispatch?: { ok: boolean; detail?: string } }>(
+        `/api/campaigns/${encodeURIComponent(id)}/generate`,
+        { method: "POST", json: {} },
+      ),
+    addFile: (id: string, body: { folder: string; name: string; size: number }) =>
+      request<{ file: CampaignFile; upload: { chunkSize: number; chunks: number; chunkUrl: string } }>(
+        `/api/campaigns/${encodeURIComponent(id)}/files`,
+        { method: "POST", json: body },
+      ),
+    removeFile: (id: string, fileId: string) =>
+      request<{ ok: boolean }>(`/api/campaigns/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}`, {
+        method: "DELETE",
+      }),
+  },
 };
+
+/** Envoie un fichier (image, vidéo, audio) dans le dossier raw/, refs/ ou proofs/ d'une campagne. */
+export async function uploadCampaignFile(
+  campaignId: string,
+  folder: string,
+  file: File,
+  onProgress: (pct: number) => void,
+): Promise<CampaignFile> {
+  const created = await api.campaigns.addFile(campaignId, { folder, name: file.name, size: file.size });
+  const { file: meta, upload } = created;
+  const dropPending = () =>
+    request<{ ok: boolean }>(
+      `/api/campaigns/${encodeURIComponent(campaignId)}/files/${encodeURIComponent(meta.id)}`,
+      { method: "DELETE" },
+    ).catch(() => undefined);
+  for (let i = 0; i < upload.chunks; i++) {
+    const start = i * upload.chunkSize;
+    const blob = file.slice(start, Math.min(file.size, start + upload.chunkSize));
+    let tries = 0;
+    for (;;) {
+      try {
+        await request<{ ok: boolean }>(
+          `/api/campaigns/${encodeURIComponent(campaignId)}/files/${encodeURIComponent(meta.id)}/chunks/${i}`,
+          { method: "PUT", body: blob, headers: { "content-type": "application/octet-stream" } },
+        );
+        break;
+      } catch (e) {
+        tries++;
+        if (tries >= 3 || (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408)) {
+          await dropPending();
+          throw e;
+        }
+        await new Promise((r) => setTimeout(r, 1200 * tries));
+      }
+    }
+    onProgress(Math.round(((i + 1) / upload.chunks) * 92));
+  }
+  try {
+    const done = await request<{ file: CampaignFile }>(
+      `/api/campaigns/${encodeURIComponent(campaignId)}/files/${encodeURIComponent(meta.id)}/complete`,
+      { method: "POST", json: {} },
+    );
+    onProgress(100);
+    return done.file;
+  } catch (e) {
+    await dropPending();
+    throw e;
+  }
+}
 
 export async function uploadFileChunks(
   projectId: string,

@@ -44,6 +44,18 @@ jobs:
           ffmpeg -version | head -1
           yt-dlp --version
 
+      - name: Install WhisperX (sous-titres alignés) + earshot (SFX)
+        continue-on-error: true
+        run: |
+          python3 -m pip install --quiet --upgrade pip
+          # WhisperX : alignement mot-à-mot sur l'audio source (repli Whisper Workers AI si échec).
+          python3 -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu || true
+          python3 -m pip install --quiet whisperx || true
+          # earshot : banque locale de SFX rendus en code (repli Openverse si échec).
+          python3 -m pip install --quiet "earshot @ git+https://github.com/Leonxlnx/earshot" || true
+          (whisperx --help > /dev/null 2>&1 && echo "whisperx OK") || echo "whisperx indisponible : repli Whisper Workers AI"
+          (earshot --help > /dev/null 2>&1 && echo "earshot OK") || echo "earshot indisponible : repli Openverse"
+
       - name: Install HyperFrames runner
         working-directory: runner
         run: |

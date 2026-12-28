@@ -92,6 +92,16 @@ export async function transcribeAudio(
 // Analyse éditoriale
 // ---------------------------------------------------------------------------
 
+/** Contexte issu de campaigns/<slug>/brief.json (campagnes uniquement). */
+export interface CampaignContext {
+  name?: string;
+  cpm?: number | null;
+  geo?: string[];
+  tags?: string[];
+  forbidden?: string[];
+  accounts?: { network: string; handle: string }[];
+}
+
 export interface AnalyzeContext {
   utterances: Utterance[];
   duration: number;
@@ -101,6 +111,7 @@ export interface AnalyzeContext {
   platform: PlatformId;
   language: string;
   videoTitle: string;
+  campaign?: CampaignContext | null;
 }
 
 export interface AnalyzedClip {
@@ -184,6 +195,31 @@ function clock(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 
+function campaignPrompt(campaign?: CampaignContext | null): string {
+  if (!campaign) return "";
+  const lines: string[] = [];
+  if (campaign.name) lines.push(`- Campaign: "${campaign.name}".`);
+  if (campaign.cpm != null && Number.isFinite(Number(campaign.cpm))) {
+    lines.push(
+      `- Target CPM: ${campaign.cpm} € per 1000 views. Favor clips with the strongest first-3-second hook and high completion/retention, broad enough for the target geography.`,
+    );
+  }
+  if (campaign.geo?.length) lines.push(`- Target geography: ${campaign.geo.join(", ")}.`);
+  if (campaign.accounts?.length) {
+    lines.push(`- Distribution accounts: ${campaign.accounts.map((a) => `${a.network} ${a.handle}`).join(", ")}.`);
+  }
+  if (campaign.tags?.length) {
+    lines.push(`- Mandatory campaign hashtags (use them in hashtags and caption): ${campaign.tags.join(" ")}.`);
+  }
+  if (campaign.forbidden?.length) {
+    lines.push(
+      `- STRICT PROHIBITIONS (never select, mention, promise or imply any of these, and do not write hooks/captions that violate them): ${campaign.forbidden.join(" ; ")}.`,
+    );
+  }
+  if (!lines.length) return "";
+  return `\n\nCAMPAIGN BRIEF (written by the client in brief.json — apply it strictly):\n${lines.join("\n")}`;
+}
+
 function systemPrompt(ctx: AnalyzeContext): string {
   return `You are the editorial director of an elite short-form clipping studio (TikTok, Instagram Reels, YouTube Shorts). Your job: find the moments in a long video that have the HIGHEST viral potential, then write the packaging around them.
 
@@ -207,7 +243,7 @@ PACKAGING RULES:
 - hashtags: 4 to 6 relevant hashtags, mix of broad and niche, each starting with #.
 - quote: the most important exact sentence from the transcript (verbatim, short).
 - scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak.
-- reason: one short sentence ${langName(ctx.language)} explaining why this clip can perform.
+- reason: one short sentence ${langName(ctx.language)} explaining why this clip can perform.${campaignPrompt(ctx.campaign)}
 
 Return ONLY valid JSON, no Markdown, with this exact shape:
 {"clips":[{"start":12.3,"end":42.9,"title":"...","hook":"...","caption":"...","description":"...","hashtags":["#..."],"quote":"...","reason":"...","scores":{"hook":9,"clarity":8,"emotion":8,"share":9,"overall":88}}]}`;
@@ -639,15 +675,25 @@ export async function analyzeClips(
     }
   });
 
+  // Interdictions du brief : un clip qui les mentionne est écarté.
+  const forbidden = (ctx.campaign?.forbidden || []).map((f) => f.trim().toLowerCase()).filter((f) => f.length >= 3);
+  const violatesForbidden = (c: WorkingClip): boolean => {
+    if (!forbidden.length) return false;
+    const hay = `${c.title} ${c.hook} ${c.caption} ${c.description} ${c.quote}`.toLowerCase();
+    return forbidden.some((f) => hay.includes(f));
+  };
+  const allowedPool = pool.filter((c) => !violatesForbidden(c));
+
   // Complète avec l'heuristique si besoin.
   const selected: WorkingClip[] = [];
   const consider = (c: WorkingClip) => {
     if (selected.length >= ctx.clipCount) return;
+    if (violatesForbidden(c)) return;
     if (selected.some((x) => overlapRatio(x, c) > 0.25 || Math.abs(x.startSec - c.startSec) < 2)) return;
     selected.push(c);
   };
-  pool.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  pool.forEach(consider);
+  allowedPool.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
+  allowedPool.forEach(consider);
 
   if (selected.length < ctx.clipCount) {
     const heur = heuristicCandidates(ctx, ctx.clipCount - selected.length);
@@ -664,6 +710,19 @@ export async function analyzeClips(
       if (e - s < 5) break;
       const c = materialize({}, { s, e }, utts, ctx);
       if (c) selected.push(c);
+    }
+  }
+
+  // Hashtags imposés par le brief de campagne (prioritaires dans la caption).
+  const briefTags = (ctx.campaign?.tags || []).map((t) => (t.startsWith("#") ? t : `#${t}`)).filter((t) => t.length > 1);
+  for (const c of selected) {
+    if (!briefTags.length) continue;
+    const missing = briefTags.filter((t) => !c.hashtags.some((h) => h.toLowerCase() === t.toLowerCase()));
+    if (missing.length) {
+      const keep = c.hashtags.filter((h) => !briefTags.some((t) => t.toLowerCase() === h.toLowerCase())).slice(0, Math.max(0, 9 - briefTags.length));
+      c.hashtags = Array.from(new Set([...briefTags, ...keep])).slice(0, 10);
+      const capMissing = c.hashtags.filter((t) => !c.caption.toLowerCase().includes(t.toLowerCase()));
+      if (capMissing.length) c.caption = `${c.caption}\n${capMissing.join(" ")}`.trim().slice(0, 700);
     }
   }
 
