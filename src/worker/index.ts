@@ -1013,7 +1013,8 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
     env.DB.prepare("UPDATE projects SET status='error', stage='Erreur', error=?, lease_until=NULL, updated_at=? WHERE id=?")
       .bind(message, now, id),
   ]);
-  await cleanupUploads(env, id, Number(row.chunk_count ?? 0));
+  // Les morceaux importés sont conservés pour permettre une relance (TTL KV 7 jours,
+  // nettoyage immédiat à la fin du projet ou à sa suppression).
   return json({ ok: true });
 });
 

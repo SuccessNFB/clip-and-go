@@ -182,7 +182,8 @@ async function downloadChunks(project, dir) {
       await progress(id, "downloading", Math.min(14, 4 + Math.round(((i + 1) / chunks) * 10)), `Réception de la vidéo ${i + 1}/${chunks}`, 600).catch(() => {});
     }
   }
-  await api(`/api/runner/projects/${id}/source-done`, { method: "POST", body: {} }).catch((e) => log("source-done failed", e.message));
+  // Les morceaux KV restent disponibles jusqu'à la fin du projet (relance possible)
+  // et sont nettoyés par /complete ou à la suppression du projet.
   return out;
 }
 
@@ -215,7 +216,8 @@ async function transcribeAll(project, chunks) {
     const buf = await readFile(chunk.path);
     const res = await api(`/api/runner/projects/${project.id}/transcribe?offset=${chunk.offset}`, {
       method: "POST",
-      raw: buf,
+      raw: true,
+      body: buf,
       headers: { "content-type": "audio/mpeg" },
     });
     for (const w of res.words || []) {
