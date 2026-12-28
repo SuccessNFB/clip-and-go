@@ -198,6 +198,9 @@ async function main() {
         activeProject: st.activeProject || null,
         processed: Number(st.processed || 0),
         startedAt,
+        workerConnected: st.lastPingOk !== false,
+        lastPingAt: st.lastPingAt || null,
+        lastError: String(st.lastError || "").slice(0, 200),
         tools: await probeTools(),
       });
       return;
@@ -222,18 +225,21 @@ async function main() {
     send(404, { ok: false, error: "Route inconnue." });
   });
 
-  server.on("error", (err) => {
-    if (err && err.code === "EADDRINUSE") {
+  // Écouter d'abord : une seconde instance s'arrête proprement sans jamais réclamer de projet.
+  const listenError = await new Promise((resolve) => {
+    server.once("error", (err) => resolve(err));
+    server.listen(port, "127.0.0.1", () => resolve(null));
+  });
+  if (listenError) {
+    if (listenError.code === "EADDRINUSE") {
       log(`port ${port} déjà utilisé : un moteur local tourne probablement déjà.`);
       process.exit(0);
     }
-    console.error("Erreur du serveur de contrôle :", err);
+    console.error("Erreur du serveur de contrôle :", listenError);
     process.exit(1);
-  });
-
-  server.listen(port, "127.0.0.1", () => {
-    log(`serveur de contrôle prêt : http://127.0.0.1:${port}/health`);
-  });
+  }
+  server.on("error", (err) => log("erreur du serveur de contrôle", err?.message || err));
+  log(`serveur de contrôle prêt : http://127.0.0.1:${port}/health`);
 
   const shutdown = (sig) => {
     log(`arrêt demandé (${sig})`);

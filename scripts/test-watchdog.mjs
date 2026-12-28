@@ -369,6 +369,25 @@ try {
     assert.ok(Number(state.settings.runner_last_seen) > 0);
   });
 
+  await check("ping cloud après activation locale → n'écrase pas le mode local ni le heartbeat local", async () => {
+    const state = makeState();
+    const before = Date.now() - 5000;
+    state.settings.local_runner_enabled = "1";
+    state.settings.runner_mode = "local";
+    state.settings.runner_last_seen = String(before);
+    installFetch(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/ping?mode=cloud", { headers: { authorization: "Bearer test-secret" } }),
+      env,
+      { waitUntil() {} },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(state.settings.runner_mode, "local");
+    assert.equal(state.settings.local_runner_enabled, "1");
+    assert.equal(state.settings.runner_last_seen, String(before));
+  });
+
   await check("moteur local activé mais arrêté → aucun appel GitHub, projet en file, message explicite", async () => {
     const state = makeState();
     state.settings.local_runner_enabled = "1";

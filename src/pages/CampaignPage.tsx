@@ -180,7 +180,7 @@ export default function CampaignPage() {
     try {
       const res = await api.campaigns.generate(id);
       const detail = res.dispatch?.detail || "";
-      const local = /local|Mac/i.test(detail);
+      const local = res.dispatch?.mode === "local" || (!res.dispatch?.mode && /local|Mac/i.test(detail));
       if (res.dispatch?.ok) void wakeLocalRunner();
       toast(
         res.dispatch?.ok

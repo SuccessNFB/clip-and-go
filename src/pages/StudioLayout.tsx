@@ -54,6 +54,8 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
   const remoteLocal = localEnabled && online && status?.runner.mode === "local";
   const localOnline = !!local || remoteLocal;
   const localMode = localEnabled || !!local;
+  // Sonde locale OK mais dernier ping Worker en échec : le moteur ne peut pas prendre de projet.
+  const workerUnreachable = !!local && local.workerConnected === false;
 
   return (
     <div className="studio">
@@ -78,20 +80,28 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
           {localMode ? (
             <div className="engine-card">
               <div className="engine-row">
-                <span className={`dot ${localOnline ? "on" : ""}`} />
+                <span className={`dot ${localOnline && !workerUnreachable ? "on" : ""}`} />
                 <b>Moteur local</b>
               </div>
               <span className="engine-state">
-                {localOnline ? (local?.busy ? "Rendu en cours…" : "Prêt sur ce Mac") : "Arrêté"}
+                {localOnline
+                  ? workerUnreachable
+                    ? "Serveur injoignable"
+                    : local?.busy
+                      ? "Rendu en cours…"
+                      : "Prêt sur ce Mac"
+                  : "Arrêté"}
               </span>
               <small>
                 {localOnline
-                  ? local?.activeProject
-                    ? `Projet ${local.activeProject}`
-                    : "Rendu sur votre Mac, sans GitHub Actions"
+                  ? workerUnreachable
+                    ? "Connexion au Worker impossible : vérifiez le réseau ou relancez scripts/setup-local-runner.sh."
+                    : local?.activeProject
+                      ? `Projet ${local.activeProject}`
+                      : "Rendu sur votre Mac, sans GitHub Actions"
                   : "Lancez « CLIP & GO Moteur local » sur ce Mac"}
               </small>
-              {local && (
+              {local && !workerUnreachable && (
                 <button type="button" className="engine-btn" onClick={wakeNow} disabled={waking}>
                   {waking ? "Réveil…" : "Rendre maintenant"}
                 </button>

@@ -49,7 +49,15 @@ function log(...args) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-let workerState = { running: false, activeProject: null, processed: 0, startedAt: 0 };
+let workerState = {
+  running: false,
+  activeProject: null,
+  processed: 0,
+  startedAt: 0,
+  lastPingOk: null,
+  lastPingAt: 0,
+  lastError: "",
+};
 const wakeResolvers = [];
 
 /** Réveille immédiatement la boucle de claim (utilisé par le serveur de contrôle local). */
@@ -241,11 +249,14 @@ async function downloadUrl(url, dir, projectId) {
   // Liens directs vers un fichier vidéo : téléchargement HTTP simple.
   const direct = await directDownload(url, dir);
   if (direct) return direct;
-  const hint = /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
-    ? "La plateforme source bloque le téléchargement depuis le cloud pour cette vidéo. Téléchargez le fichier MP4 et utilisez l'import de fichier."
-    : /unsupported url|is not a valid url/i.test(lastErr)
-      ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."
-      : `Téléchargement impossible depuis ce lien. Téléchargez la vidéo puis importez le fichier MP4. (${lastErr.trim().split("\n").slice(-1)[0].slice(0, 160)})`;
+  const ytdlpMissing = /ENOENT|not found|introuvable/i.test(lastErr);
+  const hint = ytdlpMissing
+    ? "yt-dlp n'est pas installé sur ce Mac : installez-le avec « brew install yt-dlp » (gratuit), ou téléchargez la vidéo puis importez le fichier MP4."
+    : /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
+      ? "La plateforme source bloque le téléchargement pour cette vidéo. Téléchargez le fichier MP4 et utilisez l'import de fichier."
+      : /unsupported url|is not a valid url/i.test(lastErr)
+        ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."
+        : `Téléchargement impossible depuis ce lien. Téléchargez la vidéo puis importez le fichier MP4. (${lastErr.trim().split("\n").slice(-1)[0].slice(0, 160)})`;
   throw new UserError(hint);
 }
 
@@ -893,14 +904,30 @@ export async function startWorker() {
   if (!RUNNER_SECRET) {
     throw new Error("RUNNER_SECRET manquant : impossible de joindre le Worker.");
   }
-  workerState = { running: true, activeProject: null, processed: 0, startedAt: Date.now() };
+  workerState = {
+    running: true,
+    activeProject: null,
+    processed: 0,
+    startedAt: Date.now(),
+    lastPingOk: null,
+    lastPingAt: 0,
+    lastError: "",
+  };
   const pingPath = `/api/runner/ping?mode=${RUNNER_MODE}`;
   log(`moteur prêt (${RUNNER_MODE}) — app=${APP_URL} repo=${GITHUB_REPO}`);
-  await api(pingPath, { allowFail: true });
+  const ping = async () => {
+    const res = await api(pingPath, { allowFail: true });
+    workerState.lastPingAt = Date.now();
+    const ok = Boolean(res && res.ok === true);
+    workerState.lastPingOk = ok;
+    workerState.lastError = ok ? "" : String(res?.error || "Worker injoignable").slice(0, 200);
+    return res;
+  };
+  await ping();
   // Heartbeat : le Worker sait que le runner est vivant pendant un long rendu.
   // Le watchdog ne reprend un projet actif que si le runner a vraiment disparu.
   const heartbeat = setInterval(() => {
-    api(pingPath, { allowFail: true }).catch(() => {});
+    ping().catch(() => {});
   }, 45000);
   heartbeat.unref?.();
   const startedAt = Date.now();
@@ -912,6 +939,7 @@ export async function startWorker() {
         claim = await api("/api/runner/claim", { method: "POST", body: {} });
       } catch (e) {
         log("claim erreur", e.message);
+        workerState.lastError = `Worker injoignable : ${e.message}`.slice(0, 200);
         if (MAX_RUN_SECONDS > 0 && Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
           log("fin de session (API injoignable)");
           break;

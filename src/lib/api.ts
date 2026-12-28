@@ -74,10 +74,16 @@ export interface CreateProjectInput {
   options: ProjectOptions;
 }
 
+export interface DispatchResult {
+  ok: boolean;
+  detail?: string;
+  mode?: "local" | "cloud";
+}
+
 export interface CreateProjectResponse {
   project: Project;
   upload: { chunkSize: number; chunks: number; chunkUrl: string } | null;
-  dispatch?: { ok: boolean; detail?: string };
+  dispatch?: DispatchResult;
 }
 
 export interface ProjectDetail {
@@ -102,7 +108,7 @@ export const api = {
   publicStatus: () =>
     request<{ appName: string; runnerOnline: boolean; stats: { projects: number; clips: number } }>("/api/public/status"),
   status: () => request<StatusInfo>("/api/status"),
-  dispatch: () => request<{ ok: boolean; detail?: string }>("/api/dispatch", { method: "POST", json: {} }),
+  dispatch: () => request<DispatchResult>("/api/dispatch", { method: "POST", json: {} }),
 
   projects: {
     list: () => request<{ projects: Project[] }>("/api/projects"),
@@ -110,12 +116,12 @@ export const api = {
     get: (id: string) => request<ProjectDetail>(`/api/projects/${encodeURIComponent(id)}`),
     remove: (id: string) => request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
     retry: (id: string) =>
-      request<{ ok: boolean; dispatch?: { ok: boolean; detail?: string } }>(`/api/projects/${encodeURIComponent(id)}/retry`, {
+      request<{ ok: boolean; dispatch?: DispatchResult }>(`/api/projects/${encodeURIComponent(id)}/retry`, {
         method: "POST",
         json: {},
       }),
     completeUpload: (id: string) =>
-      request<{ ok: boolean; project: Project; dispatch?: { ok: boolean; detail?: string } }>(
+      request<{ ok: boolean; project: Project; dispatch?: DispatchResult }>(
         `/api/projects/${encodeURIComponent(id)}/upload/complete`,
         { method: "POST", json: {} },
       ),
@@ -154,7 +160,7 @@ export const api = {
       request<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "PUT", json: input }),
     remove: (id: string) => request<{ ok: boolean }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "DELETE" }),
     generate: (id: string) =>
-      request<{ ok: boolean; generation: CampaignGeneration; campaign: Campaign; dispatch?: { ok: boolean; detail?: string } }>(
+      request<{ ok: boolean; generation: CampaignGeneration; campaign: Campaign; dispatch?: DispatchResult }>(
         `/api/campaigns/${encodeURIComponent(id)}/generate`,
         { method: "POST", json: {} },
       ),

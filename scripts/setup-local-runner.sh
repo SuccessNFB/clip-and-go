@@ -21,6 +21,10 @@ if [ -f "$ENV_FILE" ]; then
   SECRET="$(grep -E '^RUNNER_SECRET=' "$ENV_FILE" | tail -1 | cut -d= -f2- || true)"
   EXISTING_URL="$(grep -E '^APP_URL=' "$ENV_FILE" | tail -1 | cut -d= -f2- || true)"
   if [ -n "$EXISTING_URL" ]; then APP_URL="$EXISTING_URL"; fi
+  EXISTING_REPO="$(grep -E '^GITHUB_REPO=' "$ENV_FILE" | tail -1 | cut -d= -f2- || true)"
+  if [ -n "$EXISTING_REPO" ]; then GITHUB_REPO="$EXISTING_REPO"; fi
+  EXISTING_PORT="$(grep -E '^LOCAL_RUNNER_PORT=' "$ENV_FILE" | tail -1 | cut -d= -f2- || true)"
+  if [ -n "$EXISTING_PORT" ]; then PORT="$EXISTING_PORT"; fi
 fi
 if [ -z "$SECRET" ]; then
   SECRET="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
@@ -65,5 +69,8 @@ fi
 
 echo ""
 echo "Moteur local configuré. Le Worker ne lance plus GitHub Actions : il attend ce Mac."
+if ! command -v yt-dlp >/dev/null 2>&1; then
+  echo "Info : yt-dlp absent — les imports par lien échoueront (optionnel : brew install yt-dlp ; uploads et campagnes OK)."
+fi
 echo "Démarrage maintenant (au premier plan) :  ./demarrer-moteur-local.command"
 echo "Démarrage automatique à l'ouverture de session :  bash scripts/install-local-agent.sh"

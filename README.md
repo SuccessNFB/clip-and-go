@@ -35,8 +35,8 @@ bash scripts/install-tools.sh
 ```
 
 Le rendu utilise les paquets npm de `runner/` (`remotion`, `@remotion/bundler`, `@remotion/renderer`, `react`) ; le
-navigateur Chrome Headless Shell de Remotion s'installe avec `cd runner && npx remotion browser ensure` (déjà fait
-par le workflow GitHub Actions). Un moteur de secours **FFmpeg + ASS** est aussi disponible (choix « Rapide FFmpeg »
+navigateur Chrome Headless Shell de Remotion s'installe avec `cd runner && npx remotion browser ensure` (déjà
+présent sur ce Mac ; le workflow GitHub Actions de secours le fait aussi). Un moteur de secours **FFmpeg + ASS** est aussi disponible (choix « Rapide FFmpeg »
 dans l'éditeur de projet), et une copie du template Cloudflare HyperFrames est conservée dans
 `vendor/hyperframes-cloudflare-template`.
 

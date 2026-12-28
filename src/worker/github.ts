@@ -4,7 +4,7 @@
 // privé Cloudflare (D1 + KV).
 
 import type { Bindings } from "./env";
-import { RUNNER_OFFLINE_MS } from "./constants";
+import { engineState, type EngineMode } from "./engine";
 import { getSettings } from "./settings";
 
 export function githubRepo(env: Bindings): string {
@@ -27,16 +27,29 @@ export function ghHeaders(env: Bindings, extra: Record<string, string> = {}): Re
  *   sinon on explique qu'il faut lancer « CLIP & GO Moteur local » sur le Mac.
  * - Sinon : workflow_dispatch sur le workflow GitHub Actions de rendu.
  */
-export async function triggerRunner(env: Bindings): Promise<{ ok: boolean; detail?: string }> {
-  const settings = await getSettings(env);
-  if (settings.local_runner_enabled === "1") {
-    const lastSeen = Number(settings.runner_last_seen || 0);
-    const localOnline = settings.runner_mode === "local" && lastSeen > 0 && Date.now() - lastSeen < RUNNER_OFFLINE_MS;
-    if (localOnline) return { ok: true, detail: "Moteur local actif : rendu sur votre Mac." };
-    return { ok: false, detail: "Moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac." };
+export interface TriggerResult {
+  ok: boolean;
+  detail?: string;
+  /** Moteur visé : "local" (Mac, prioritaire) ou "cloud" (GitHub Actions, secours). */
+  mode?: EngineMode;
+}
+
+export async function triggerRunner(env: Bindings): Promise<TriggerResult> {
+  const engine = engineState(await getSettings(env));
+  if (engine.localEnabled) {
+    if (engine.localOnline) return { ok: true, mode: "local", detail: "Moteur local actif : rendu sur votre Mac." };
+    return {
+      ok: false,
+      mode: "local",
+      detail: "Moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac.",
+    };
   }
   if (!env.GITHUB_DISPATCH_TOKEN) {
-    return { ok: false, detail: "Jeton GitHub non configuré : le moteur local (Mac) prend le relais s'il est lancé." };
+    return {
+      ok: false,
+      mode: "cloud",
+      detail: "Jeton GitHub non configuré : le moteur local (Mac) prend le relais s'il est lancé.",
+    };
   }
   const repo = githubRepo(env);
   try {
@@ -45,11 +58,11 @@ export async function triggerRunner(env: Bindings): Promise<{ ok: boolean; detai
       headers: ghHeaders(env, { "content-type": "application/json" }),
       body: JSON.stringify({ ref: "main" }),
     });
-    if (res.ok || res.status === 204) return { ok: true };
+    if (res.ok || res.status === 204) return { ok: true, mode: "cloud" };
     const txt = await res.text();
-    return { ok: false, detail: `GitHub ${res.status}: ${txt.slice(0, 180)}` };
+    return { ok: false, mode: "cloud", detail: `GitHub ${res.status}: ${txt.slice(0, 180)}` };
   } catch (e) {
-    return { ok: false, detail: (e as Error).message };
+    return { ok: false, mode: "cloud", detail: (e as Error).message };
   }
 }
 

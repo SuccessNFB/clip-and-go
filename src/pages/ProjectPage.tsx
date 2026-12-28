@@ -217,7 +217,7 @@ export default function ProjectPage() {
           <span className="error-icon"><Icon name="alert" size={22} /></span>
           <div>
             <h2>Le traitement s'est arrêté</h2>
-            <p>{p.error || "Le moteur cloud a rencontré une erreur pendant le rendu."}</p>
+            <p>{p.error || "Le moteur de rendu a rencontré une erreur pendant le rendu."}</p>
             <div className="error-actions">
               <button className="btn btn-primary btn-sm" onClick={retry} disabled={!!busy}>
                 <Icon name="refresh" size={16} /> Relancer le traitement
@@ -256,12 +256,12 @@ export default function ProjectPage() {
           <p className="pipeline-note">
             <Icon name="clock" size={14} />{" "}
             {p.status === "uploading"
-              ? "Envoi de votre vidéo vers le cloud. Gardez cette page ouverte."
+              ? "Envoi de votre vidéo vers le stockage sécurisé. Gardez cette page ouverte."
               : p.status === "queued"
-                ? "Le moteur cloud se réveille automatiquement (watchdog toutes les 5 min, puis 2 à 4 min de démarrage GitHub). Le bouton « Réveiller le moteur » accélère le démarrage."
+                ? "Le projet attend le moteur de rendu. Le bouton « Réveiller le moteur » le démarre tout de suite sur votre Mac si le moteur local est actif."
                 : p.status === "rendering"
-                  ? "Chaque clip est rendu en 1080×1920. Comptez environ 2 à 4 minutes par clip avec Remotion Motion 4K. Vous pouvez quitter la page : le traitement continue."
-                  : "Le moteur cloud travaille. Vous pouvez quitter cette page : le traitement continue en arrière-plan."}
+                  ? "Chaque clip est rendu en 1080×1920. Comptez environ 2 à 3 minutes par clip avec Remotion Motion 4K. Vous pouvez quitter la page : le traitement continue."
+                  : "Le moteur de rendu travaille. Vous pouvez quitter cette page : le traitement continue en arrière-plan."}
           </p>
         </section>
       )}

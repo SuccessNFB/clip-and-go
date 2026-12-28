@@ -14,11 +14,11 @@
 // (toutes les 5 min, léger retard possible) ; s'y ajoute le démarrage du moteur (2 à 4 min).
 
 import type { Bindings, D1Prepared } from "./env";
-import { RUNNER_OFFLINE_MS, RUNNER_STATUSES } from "./constants";
+import { RUNNER_STATUSES } from "./constants";
+import { engineState } from "./engine";
 import { cancelActiveWorkflowRuns, triggerRunner, workflowRunnerActive } from "./github";
 import { getSettings, setSetting } from "./settings";
 
-export { RUNNER_OFFLINE_MS, RUNNER_STATUSES };
 export const MAX_AUTO_ATTEMPTS = 3;
 /** Un projet actif doit aussi être sans mise à jour depuis ce délai pour être repris. */
 const ACTIVE_STALE_MS = 2 * 60 * 1000;
@@ -101,11 +101,9 @@ export async function requeueStaleProjects(
 /** Passage du watchdog : reprise des projets bloqués puis réveil du moteur si nécessaire. */
 export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): Promise<WatchdogResult> {
   const now = opts.now ?? Date.now();
-  const settings = await getSettings(env);
-  const lastSeen = settings.runner_last_seen ? Number(settings.runner_last_seen) : null;
-  const runnerOnline = lastSeen != null && Number.isFinite(lastSeen) && now - lastSeen < RUNNER_OFFLINE_MS;
-  const localOnly = settings.local_runner_enabled === "1";
-  const runnerMode = settings.runner_mode === "local" ? "local" : "cloud";
+  const engine = engineState(await getSettings(env), now);
+  const runnerOnline = engine.runnerOnline;
+  const localOnly = engine.localEnabled;
 
   const { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
 
@@ -133,9 +131,9 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
     detail = "file vide";
   } else if (localOnly) {
     // Moteur local (Mac) : jamais de GitHub Actions. L'agent local réclame la file tout seul.
-    if (!runnerOnline) {
+    if (!engine.localOnline) {
       detail = "moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac";
-    } else if (runnerStalled && activeLive === 0 && runnerMode === "local") {
+    } else if (runnerStalled && activeLive === 0) {
       detail = "moteur local en ligne mais inactif : relancez « CLIP & GO Moteur local »";
     } else {
       detail = "runner actif";

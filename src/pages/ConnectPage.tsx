@@ -293,10 +293,20 @@ export default function ConnectPage() {
           <span className="conn-icon ci-violet"><Icon name="layers" size={20} /></span>
           <span className="conn-label">Moteur de rendu</span>
           <b className={`conn-value ${status?.runner.online ? "ok" : ""}`}>
-            {status ? (status.runner.online ? "En ligne" : "En veille") : "…"}
+            {status
+              ? status.runner.online
+                ? status.runner.mode === "local"
+                  ? "Prêt (Mac)"
+                  : "En ligne"
+                : status.runner.localEnabled
+                  ? "Arrêté (Mac)"
+                  : "En veille"
+              : "…"}
           </b>
           <p>
-            GitHub Actions · {status?.github.repo || "SuccessNFB/clip-and-go"}.
+            {status?.runner.localEnabled
+              ? "Moteur local sur votre Mac, sans GitHub Actions."
+              : `GitHub Actions · ${status?.github.repo || "SuccessNFB/clip-and-go"}.`}
             {status?.runner.lastSeen ? ` Dernier signe ${timeAgo(status.runner.lastSeen)}.` : " Démarre à la demande."}
           </p>
         </div>
@@ -518,14 +528,15 @@ export default function ConnectPage() {
           <div className="card-head">
             <span className="step-badge"><Icon name="bolt" size={16} /></span>
             <div>
-              <h2>Rien à payer, rien à installer</h2>
-              <p>Le studio fonctionne tel quel, avec les offres gratuites.</p>
+              <h2>Rien à payer, aucune offre payante</h2>
+              <p>Le studio fonctionne avec les offres gratuites (Cloudflare Free et moteur local sur votre Mac).</p>
             </div>
           </div>
           <p className="conn-text">
-            Le rendu vidéo tourne tout seul dans le moteur cloud (GitHub Actions, gratuit sur le dépôt du projet) :
-            chaque génération démarre automatiquement, sans action de votre part. Les clips sont stockés dans les
-            releases GitHub du dépôt. Aucun abonnement Cloudflare n'est nécessaire.
+            Le rendu vidéo tourne sur votre Mac via le moteur local, sans GitHub Actions : chaque génération démarre
+            automatiquement en quelques secondes. Si le moteur local est désactivé, GitHub Actions prend le relais
+            gratuitement sur le dépôt public. Les clips sont stockés dans les releases GitHub du dépôt. Aucun abonnement
+            Cloudflare n'est nécessaire.
           </p>
           <Link to="/studio" className="btn btn-primary btn-sm">
             <Icon name="plus" size={15} /> Commencer un projet
@@ -541,12 +552,13 @@ export default function ConnectPage() {
             <ul className="kv-list">
               <li><code>STUDIO_PASSWORD</code><span>Code d'accès au studio</span></li>
               <li><code>SESSION_SECRET</code><span>Signature des cookies de session</span></li>
-              <li><code>RUNNER_SECRET</code><span>Jeton partagé avec le moteur de rendu</span></li>
-              <li><code>GITHUB_DISPATCH_TOKEN</code><span>Réveille le workflow GitHub Actions</span></li>
+              <li><code>RUNNER_SECRET</code><span>Jeton du moteur cloud (secours GitHub Actions)</span></li>
+              <li><code>LOCAL_RUNNER_SECRET</code><span>Jeton dédié au moteur local sur votre Mac</span></li>
+              <li><code>GITHUB_DISPATCH_TOKEN</code><span>Secours : réveille le workflow GitHub Actions</span></li>
             </ul>
           </div>
           <div>
-            <h3>Dépôt GitHub (Actions)</h3>
+            <h3>Dépôt GitHub (secours Actions)</h3>
             <ul className="kv-list">
               <li><code>RUNNER_SECRET</code><span>Secret Actions identique à celui du Worker</span></li>
               <li><code>APP_URL</code><span>Variable Actions : adresse du Worker</span></li>

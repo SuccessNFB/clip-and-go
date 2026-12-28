@@ -1,6 +1,6 @@
 // CLIP & GO by SuccessNFB — Worker Cloudflare (API + orchestration).
-// Le rendu vidéo est exécuté par le moteur cloud open-source (GitHub Actions,
-// runner/worker.mjs) qui consomme cette API avec RUNNER_SECRET.
+// Le rendu vidéo est exécuté par le moteur local sur le Mac (runner/local.mjs, prioritaire,
+// LOCAL_RUNNER_SECRET) ou, en secours, par GitHub Actions (RUNNER_SECRET, runner/worker.mjs).
 
 import { Hono } from "hono";
 import type {
@@ -26,8 +26,9 @@ import {
 } from "./ai";
 import type { Bindings, Row } from "./env";
 import { registerCampaignRoutes } from "./campaigns";
-import { base64ToBytes, bytesToBase64, triggerRunner } from "./github";
-import { ACTIVE_STATUSES, RUNNER_OFFLINE_MS } from "./constants";
+import { base64ToBytes, bytesToBase64, triggerRunner, type TriggerResult } from "./github";
+import { ACTIVE_STATUSES } from "./constants";
+import { engineState } from "./engine";
 import { deleteSetting, getSettings, setSetting } from "./settings";
 import { requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
@@ -213,14 +214,13 @@ app.use("/api/*", async (c, next) => {
 // ---------------------------------------------------------------------------
 
 app.get("/api/public/status", async (c) => {
-  const s = await getSettings(c.env);
-  const lastSeen = s.runner_last_seen ? Number(s.runner_last_seen) : null;
+  const engine = engineState(await getSettings(c.env));
   const counts = await c.env.DB.prepare(
     "SELECT (SELECT COUNT(*) FROM projects) AS projects, (SELECT COUNT(*) FROM clips WHERE video_url IS NOT NULL) AS clips",
   ).first<{ projects: number; clips: number }>();
   return json({
     appName: c.env.APP_NAME,
-    runnerOnline: lastSeen ? Date.now() - lastSeen < RUNNER_OFFLINE_MS : false,
+    runnerOnline: engine.runnerOnline,
     stats: { projects: Number(counts?.projects ?? 0), clips: Number(counts?.clips ?? 0) },
   });
 });
@@ -344,7 +344,7 @@ app.post("/api/projects", async (c) => {
     )
     .run();
 
-  let dispatch: { ok: boolean; detail?: string } = { ok: false };
+  let dispatch: TriggerResult = { ok: false };
   if (sourceType === "url") dispatch = await triggerRunner(env);
 
   const row = await env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
@@ -710,15 +710,15 @@ app.get("/api/status", async (c) => {
             (SELECT COUNT(*) FROM clips WHERE video_url IS NOT NULL) AS clips,
             (SELECT COUNT(*) FROM posts) AS posts`,
   ).first<{ projects: number; clips: number; posts: number }>();
-  const lastSeen = s.runner_last_seen ? Number(s.runner_last_seen) : null;
+  const engine = engineState(s);
   const info: StatusInfo = {
     appName: env.APP_NAME,
     appUrl: env.APP_URL,
     runner: {
-      online: lastSeen ? Date.now() - lastSeen < RUNNER_OFFLINE_MS : false,
-      lastSeen,
-      mode: s.runner_mode === "local" ? "local" : "cloud",
-      localEnabled: s.local_runner_enabled === "1",
+      online: engine.runnerOnline,
+      lastSeen: engine.lastSeen,
+      mode: engine.mode,
+      localEnabled: engine.localEnabled,
     },
     postiz: {
       configured: Boolean(s.postiz_key),
@@ -782,13 +782,22 @@ async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<
 app.get("/api/runner/ping", async (c) => {
   const now = nowMs();
   const mode = c.req.query("mode") === "local" ? "local" : "cloud";
-  await setSetting(c.env, "runner_last_seen", String(now));
-  await setSetting(c.env, "runner_mode", mode);
-  // Dès qu'un moteur local (Mac) se présente, le studio ne dépend plus de GitHub Actions :
-  // les projets en file sont pris par ce moteur, et le watchdog ne réveille plus le workflow.
-  if (mode === "local") await setSetting(c.env, "local_runner_enabled", "1");
+  const current = await getSettings(c.env);
+  const localEnabled = current.local_runner_enabled === "1";
+  if (mode === "local") {
+    // Dès qu'un moteur local (Mac) se présente, le studio ne dépend plus de GitHub Actions :
+    // les projets en file sont pris par ce moteur, et le watchdog ne réveille plus le workflow.
+    await setSetting(c.env, "runner_last_seen", String(now));
+    await setSetting(c.env, "runner_mode", "local");
+    await setSetting(c.env, "local_runner_enabled", "1");
+  } else if (!localEnabled) {
+    // Un ping cloud (run GitHub Actions manuel) n'écrase jamais la présence du moteur local.
+    await setSetting(c.env, "runner_last_seen", String(now));
+    await setSetting(c.env, "runner_mode", "cloud");
+  }
+  const effectiveMode = mode === "local" || localEnabled ? "local" : "cloud";
   const counts = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'queued'").first<{ n: number }>();
-  return json({ ok: true, now, mode, queued: Number(counts?.n ?? 0) });
+  return json({ ok: true, now, mode: effectiveMode, queued: Number(counts?.n ?? 0) });
 });
 
 // Passage manuel du watchdog (même logique que le Cron Trigger Cloudflare toutes les 5 min).
@@ -799,12 +808,10 @@ app.post("/api/runner/claim", async (c) => {
   const now = nowMs();
   const lease = now + 30 * 60 * 1000;
   // Projets bloqués (runner mort) : remis en file, ou en erreur après 3 interruptions.
-  const s = await getSettings(env);
-  const lastSeen = s.runner_last_seen ? Number(s.runner_last_seen) : null;
-  const runnerOnline = lastSeen != null && Number.isFinite(lastSeen) && now - lastSeen < RUNNER_OFFLINE_MS;
-  await requeueStaleProjects(env, now, runnerOnline);
+  const engine = engineState(await getSettings(env), now);
+  await requeueStaleProjects(env, now, engine.runnerOnline);
   const res = await env.DB.prepare(
-    `UPDATE projects SET status='claimed', stage='Moteur cloud connecté', progress=3, lease_until=?, attempts=attempts+1, updated_at=?
+    `UPDATE projects SET status='claimed', stage='Moteur connecté', progress=3, lease_until=?, attempts=attempts+1, updated_at=?
      WHERE id = (SELECT id FROM projects WHERE status='queued' ORDER BY created_at ASC LIMIT 1) AND status='queued'
      RETURNING *`,
   )

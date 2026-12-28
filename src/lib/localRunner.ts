@@ -9,6 +9,9 @@ export interface LocalRunnerHealth {
   activeProject?: string | null;
   processed?: number;
   startedAt?: number;
+  workerConnected?: boolean;
+  lastPingAt?: number | null;
+  lastError?: string;
   tools?: Record<string, boolean>;
 }
 
