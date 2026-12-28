@@ -835,8 +835,9 @@ async function main() {
     }
     if (claim?.project) {
       processed++;
-      lastJobAt = Date.now();
       await processJob(claim.project);
+      // Le décompte d'inactivité démarre à la FIN du projet (et non au claim).
+      lastJobAt = Date.now();
       continue;
     }
     if (Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
