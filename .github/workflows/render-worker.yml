@@ -25,6 +25,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_REPO: ${{ github.repository }}
       MAX_RUN_SECONDS: "540"
+      IDLE_EXIT_SECONDS: "60"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,6 +42,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Cache des outils Python (WhisperX, earshot, PyTorch CPU) : évite ~90 s de pip à chaque génération.
+      - name: Cache outils Python (WhisperX, earshot)
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/cg-python
+          key: cg-py312-${{ hashFiles('runner/requirements-campaigns.txt') }}
+
+      # Cache des modèles WhisperX (téléchargés une seule fois depuis Hugging Face).
+      - name: Cache modèles WhisperX
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/huggingface
+            ~/.cache/torch
+          key: cg-models-small-v1
+
       - name: Install ffmpeg + yt-dlp
         run: |
           sudo apt-get update -qq
@@ -52,13 +69,20 @@ jobs:
       - name: Install WhisperX (sous-titres alignés) + earshot (SFX)
         continue-on-error: true
         run: |
-          python -m pip install --quiet --upgrade pip
-          # WhisperX : alignement mot-à-mot sur l'audio source (repli Whisper Workers AI si échec).
-          # Python 3.12 + PyTorch CPU 2.8 (version imposée par WhisperX) pour éviter les roues CUDA.
-          python -m pip install --quiet "torch~=2.8.0" "torchaudio~=2.8.0" "torchvision~=0.23.0" --index-url https://download.pytorch.org/whl/cpu || true
-          python -m pip install --quiet whisperx || true
-          # earshot : banque locale de SFX rendus en code (repli Openverse si échec).
-          python -m pip install --quiet "earshot @ git+https://github.com/Leonxlnx/earshot" || true
+          VENV="$HOME/.local/cg-python"
+          if [ ! -x "$VENV/bin/whisperx" ] || [ ! -x "$VENV/bin/earshot" ]; then
+            python -m venv "$VENV"
+            "$VENV/bin/python" -m pip install --quiet --upgrade pip
+            # WhisperX : alignement mot-à-mot sur l'audio source (repli Whisper Workers AI si échec).
+            # Python 3.12 + PyTorch CPU 2.8 (version imposée par WhisperX) pour éviter les roues CUDA.
+            "$VENV/bin/python" -m pip install --quiet "torch~=2.8.0" "torchaudio~=2.8.0" "torchvision~=0.23.0" --index-url https://download.pytorch.org/whl/cpu || true
+            "$VENV/bin/python" -m pip install --quiet whisperx || true
+            # earshot : banque locale de SFX rendus en code (repli Openverse si échec).
+            "$VENV/bin/python" -m pip install --quiet "earshot @ git+https://github.com/Leonxlnx/earshot" || true
+          else
+            echo "Outils Python restaurés du cache (pas de pip)."
+          fi
+          echo "$VENV/bin" >> "$GITHUB_PATH"
           (whisperx --help > /dev/null 2>&1 && echo "whisperx OK") || echo "whisperx indisponible : repli Whisper Workers AI"
           (earshot --help > /dev/null 2>&1 && echo "earshot OK") || echo "earshot indisponible : repli Openverse"
 

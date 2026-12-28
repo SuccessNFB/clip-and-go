@@ -518,28 +518,18 @@ export default function ConnectPage() {
           <div className="card-head">
             <span className="step-badge"><Icon name="bolt" size={16} /></span>
             <div>
-              <h2>Facultatif : accélérer avec Cloudflare</h2>
-              <p>Le plan gratuit actuel fonctionne déjà. Voici les options payantes.</p>
+              <h2>Rien à payer, rien à installer</h2>
+              <p>Le studio fonctionne tel quel, avec les offres gratuites.</p>
             </div>
           </div>
-          <ul className="bullets">
-            <li>
-              <b>Workers Paid (5 $/mois)</b> — débloque les Containers Cloudflare pour faire tourner le moteur de rendu
-              directement chez Cloudflare, sans GitHub Actions.
-            </li>
-            <li>
-              <b>R2 Storage</b> — stockage objet sans frais de sortie, à la place des releases GitHub, pour les clips
-              très regardés.
-            </li>
-            <li>
-              <b>Domaine personnalisé</b> — par exemple <code>clipandgo.votredomaine.com</code> à la place de l'adresse{" "}
-              <code>workers.dev</code>.
-            </li>
-          </ul>
-          <p className="conn-text small">
-            Ces options se règlent dans le tableau de bord Cloudflare, puis dans <code>wrangler.jsonc</code> du dépôt{" "}
-            <a href="https://github.com/SuccessNFB/clip-and-go" target="_blank" rel="noreferrer" className="inline-link">SuccessNFB/clip-and-go</a>.
+          <p className="conn-text">
+            Le rendu vidéo tourne tout seul dans le moteur cloud (GitHub Actions, gratuit sur le dépôt du projet) :
+            chaque génération démarre automatiquement, sans action de votre part. Les clips sont stockés dans les
+            releases GitHub du dépôt. Aucun abonnement Cloudflare n'est nécessaire.
           </p>
+          <Link to="/studio/create" className="btn btn-primary btn-sm">
+            <Icon name="plus" size={15} /> Commencer un projet
+          </Link>
         </section>
       </div>
 

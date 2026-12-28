@@ -1,0 +1,8 @@
+# Outils Python du moteur de rendu des campagnes (installés par .github/workflows/render-worker.yml).
+# Ce fichier sert aussi de clé de cache au workflow : changez-le pour forcer une réinstallation.
+# Python 3.12 + PyTorch CPU 2.8 (version imposée par WhisperX) pour éviter les roues CUDA.
+torch~=2.8.0
+torchaudio~=2.8.0
+torchvision~=0.23.0
+whisperx
+earshot @ git+https://github.com/Leonxlnx/earshot

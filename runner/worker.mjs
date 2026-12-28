@@ -31,6 +31,7 @@ const RUNNER_SECRET = process.env.RUNNER_SECRET || "";
 const GITHUB_REPO = process.env.GITHUB_REPO || "SuccessNFB/clip-and-go";
 const MAX_SOURCE_MIN = Number(process.env.MAX_SOURCE_MIN || 45);
 const MAX_RUN_SECONDS = Number(process.env.MAX_RUN_SECONDS || 540);
+const IDLE_EXIT_SECONDS = Number(process.env.IDLE_EXIT_SECONDS || 60);
 const AUDIO_CHUNK_SEC = 420;
 const QUALITY = process.env.HYPERFRAMES_QUALITY || "looks";
 const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || "local")}`;
@@ -822,6 +823,7 @@ async function main() {
   await api("/api/runner/ping", { allowFail: true });
   const startedAt = Date.now();
   let processed = 0;
+  let lastJobAt = 0;
   while (true) {
     let claim = null;
     try {
@@ -833,11 +835,18 @@ async function main() {
     }
     if (claim?.project) {
       processed++;
+      lastJobAt = Date.now();
       await processJob(claim.project);
       continue;
     }
     if (Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
       log(`fin de session (${processed} projet(s) traité(s))`);
+      break;
+    }
+    // Après au moins un projet traité, on rend la main dès que la file reste vide :
+    // le job GitHub Actions se termine (cache enregistré) et un nouveau projet réveille un runner neuf.
+    if (processed > 0 && Date.now() - lastJobAt > IDLE_EXIT_SECONDS * 1000) {
+      log(`file vide depuis ${IDLE_EXIT_SECONDS} s — fin de session (${processed} projet(s) traité(s))`);
       break;
     }
     await sleep(7000);

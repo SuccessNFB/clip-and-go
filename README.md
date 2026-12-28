@@ -66,21 +66,20 @@ earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
         Postiz (Cloud ou self-hosted) ──► TikTok · Instagram · YouTube · X · LinkedIn · …
 ```
 
-### Pourquoi GitHub Actions pour le rendu ?
+### Le rendu : gratuit et automatique (rien à payer)
 
-Au moment du déploiement, le compte Cloudflare est sur le **plan Free** :
+CLIP & GO tourne uniquement sur des offres **gratuites** : le Worker, D1, KV et Workers AI sont sur le plan Free
+de Cloudflare ; le rendu (FFmpeg + HyperFrames + WhisperX + earshot) tourne dans **GitHub Actions**, gratuit sur
+un dépôt public ; les MP4 sont stockés dans les **GitHub Releases** du dépôt.
 
-- `wrangler containers list` répond *« Deploying containers requires the Workers Paid plan »* ;
-- R2 n'est pas activé sur le compte (*« Please enable R2 through the Cloudflare Dashboard »*, code 10042).
+**Vous n'avez rien à payer, rien à installer et rien à lancer à la main.** Chaque génération réveille le moteur
+automatiquement (`workflow_dispatch`), un cron toutes les 10 minutes sert de filet de sécurité, et le studio
+suit l'avancement en direct (compter 1 à 3 minutes pour la première génération).
 
-Le rendu vidéo (Chromium + FFmpeg, plusieurs minutes de CPU) ne peut donc pas tourner dans un Worker.
-CLIP & GO utilise les **minutes gratuites de GitHub Actions** (dépôt public) comme moteur de rendu, et les
-**GitHub Releases publiques** comme stockage des clips. Le Worker Cloudflare reste l'unique point d'entrée.
-
-**Passer aux Containers Cloudflare plus tard** (optionnel, Workers Paid à 5 $/mois) : le dossier
-`vendor/hyperframes-cloudflare-template` contient le template HyperFrames pour Containers. Il suffit de
-déployer le même `runner/` dans un Container et de pointer le Worker vers celui-ci ; le reste de
-l'architecture ne change pas. R2 peut remplacer GitHub Releases de la même façon.
+Pourquoi pas dans le Worker lui-même ? Un Worker Cloudflare ne peut pas lancer Chromium ni FFmpeg (mémoire et
+temps CPU limités). Les Conteneurs Cloudflare demandent le plan payant Workers Paid (5 $/mois) : **ce n'est pas
+nécessaire**. Le dossier `vendor/hyperframes-cloudflare-template` reste disponible pour plus tard, si vous
+voulez un jour tout regrouper chez Cloudflare.
 
 ### Cycle de vie d'un projet
 
