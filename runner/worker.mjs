@@ -1,0 +1,462 @@
+// CLIP & GO by SuccessNFB — moteur de rendu cloud (GitHub Actions).
+// Boucle : récupère un projet via l'API du Worker, télécharge la source,
+// transcrit via Workers AI, analyse via LLM, rend les clips avec HyperFrames
+// (secours FFmpeg/ASS), publie les fichiers en GitHub Release et prévient le Worker.
+
+import { spawn } from "node:child_process";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  RUNNER_DIR,
+  buildUtterances,
+  probe,
+  renderClip,
+  run,
+} from "./lib/render.mjs";
+
+const APP_URL = (process.env.APP_URL || "https://clip-and-go.fagebisson-nollan.workers.dev").replace(/\/+$/, "");
+const RUNNER_SECRET = process.env.RUNNER_SECRET || "";
+const GITHUB_REPO = process.env.GITHUB_REPO || "SuccessNFB/clip-and-go";
+const MAX_SOURCE_MIN = Number(process.env.MAX_SOURCE_MIN || 45);
+const MAX_RUN_SECONDS = Number(process.env.MAX_RUN_SECONDS || 540);
+const AUDIO_CHUNK_SEC = 420;
+const QUALITY = process.env.HYPERFRAMES_QUALITY || "looks";
+const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || "local")}`;
+
+function log(...args) {
+  console.log(`[${new Date().toISOString()}] [${WORKER_ID}]`, ...args);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+class UserError extends Error {}
+
+function fmtDur(sec) {
+  const s = Math.round(sec);
+  return `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
+}
+
+async function api(pathname, { method = "GET", body, raw, headers = {}, allowFail = false } = {}) {
+  const h = { authorization: `Bearer ${RUNNER_SECRET}`, ...headers };
+  if (body !== undefined && !raw) h["content-type"] = "application/json";
+  if (raw) h["content-type"] = h["content-type"] || "application/octet-stream";
+  let res;
+  try {
+    res = await fetch(`${APP_URL}${pathname}`, {
+      method,
+      headers: h,
+      body: raw ? body : body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    if (allowFail) return { ok: false, status: 0, error: String(e) };
+    throw new Error(`API injoignable (${method} ${pathname}) : ${e.message}`);
+  }
+  if (res.status === 204) return null;
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    if (allowFail) return { ok: false, status: res.status, error: data?.error || text };
+    throw new Error(`API ${method} ${pathname} → ${res.status} : ${String(data?.error || text).slice(0, 300)}`);
+  }
+  return data;
+}
+
+async function progress(projectId, status, pct, stage, leaseSec = 1500, durationSec) {
+  log(`progress ${pct}% [${status}] ${stage}`);
+  await api(`/api/runner/projects/${projectId}/progress`, {
+    method: "POST",
+    body: { status, progress: pct, stage, leaseSec, ...(durationSec ? { durationSec } : {}) },
+  }).catch((e) => log("progress update failed", e.message));
+}
+
+async function mapLimit(items, limit, fn) {
+  const queue = items.map((item, i) => ({ item, i }));
+  const results = new Array(items.length);
+  async function next() {
+    const job = queue.shift();
+    if (!job) return;
+    results[job.i] = await fn(job.item, job.i);
+    await next();
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => next()));
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// Source
+// ---------------------------------------------------------------------------
+
+async function findSourceFile(dir) {
+  const files = await readdir(dir);
+  const candidates = [];
+  for (const f of files) {
+    if (!f.startsWith("source.")) continue;
+    if (f.endsWith(".part") || f.endsWith(".ytdl")) continue;
+    const st = await stat(path.join(dir, f));
+    if (st.size > 1024) candidates.push({ name: f, size: st.size });
+  }
+  candidates.sort((a, b) => b.size - a.size);
+  if (!candidates.length) throw new Error("Aucun fichier source téléchargé");
+  return path.join(dir, candidates[0].name);
+}
+
+async function downloadUrl(url, dir, projectId) {
+  const maxSec = MAX_SOURCE_MIN * 60;
+  const baseArgs = [
+    "--no-playlist",
+    "--no-warnings",
+    "--no-progress",
+    "--restrict-filenames",
+    "--match-filter",
+    `duration <= ${maxSec}`,
+    "-f",
+    "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b",
+    "--merge-output-format",
+    "mp4",
+    "-o",
+    path.join(dir, "source.%(ext)s"),
+  ];
+  const attempts = [
+    [],
+    ["--extractor-args", "youtube:player_client=tv,web_safari,android"],
+    ["--extractor-args", "youtube:player_client=ios,web_embedded"],
+  ];
+  let lastErr = "";
+  for (let i = 0; i < attempts.length; i++) {
+    const res = await run("yt-dlp", [...baseArgs, ...attempts[i], url], { allowFail: true, timeoutMs: 12 * 60 * 1000 });
+    if (res.code === 0) {
+      const file = await findSourceFile(dir);
+      const st = await stat(file);
+      log(`yt-dlp ok (${(st.size / 1048576).toFixed(1)} Mo) essai ${i + 1}`);
+      return file;
+    }
+    lastErr = res.stderr || res.stdout || "";
+    if (/does not pass filter|duration/i.test(lastErr) && /filter/i.test(lastErr)) {
+      throw new UserError(`Vidéo trop longue : la limite est de ${MAX_SOURCE_MIN} minutes. Choisissez un extrait plus court.`);
+    }
+    // Nettoie les fichiers partiels avant un nouvel essai.
+    for (const f of await readdir(dir)) {
+      if (f.startsWith("source.")) await rm(path.join(dir, f), { force: true }).catch(() => {});
+    }
+    if (!/youtube|sign in|bot|cookies|nsig|player/i.test(lastErr)) break;
+    log(`yt-dlp essai ${i + 1} échoué, nouvelle stratégie…`);
+  }
+  const hint = /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
+    ? "La plateforme source bloque le téléchargement depuis le cloud pour cette vidéo. Téléchargez le fichier MP4 et utilisez l'import de fichier."
+    : /unsupported url|is not a valid url/i.test(lastErr)
+      ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."
+      : `Téléchargement impossible depuis ce lien. Téléchargez la vidéo puis importez le fichier MP4. (${lastErr.trim().split("\n").slice(-1)[0].slice(0, 160)})`;
+  throw new UserError(hint);
+}
+
+async function downloadChunks(project, dir) {
+  const id = project.id;
+  const chunks = Number(project.upload?.chunks || 0);
+  if (!chunks) throw new UserError("Fichier source manquant pour cet import.");
+  const out = path.join(dir, "source.upload");
+  await writeFile(out, new Uint8Array(0));
+  for (let i = 0; i < chunks; i++) {
+    let ok = false;
+    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+      const res = await fetch(`${APP_URL}/api/runner/projects/${id}/source?chunk=${i}`, {
+        headers: { authorization: `Bearer ${RUNNER_SECRET}` },
+      });
+      if (res.ok) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (!buf.length) throw new Error("Morceau source vide");
+        await appendFile(out, buf);
+        ok = true;
+      } else {
+        await sleep(1500);
+      }
+    }
+    if (!ok) throw new Error(`Morceau source ${i + 1}/${chunks} introuvable`);
+    if (i === 0 || (i + 1) % 4 === 0 || i === chunks - 1) {
+      await progress(id, "downloading", Math.min(14, 4 + Math.round(((i + 1) / chunks) * 10)), `Réception de la vidéo ${i + 1}/${chunks}`, 600).catch(() => {});
+    }
+  }
+  await api(`/api/runner/projects/${id}/source-done`, { method: "POST", body: {} }).catch((e) => log("source-done failed", e.message));
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Audio + transcription
+// ---------------------------------------------------------------------------
+
+async function extractAudioChunks(sourcePath, meta, dir, projectId) {
+  const full = path.join(dir, "audio.mp3");
+  await run("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error", "-i", sourcePath, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "64k", full]);
+  const chunks = [];
+  const total = meta.duration;
+  for (let start = 0, idx = 0; start < total - 0.3; start += AUDIO_CHUNK_SEC, idx++) {
+    const out = path.join(dir, `audio-${String(idx).padStart(2, "0")}.mp3`);
+    await run("ffmpeg", [
+      "-y", "-hide_banner", "-loglevel", "error",
+      "-ss", String(start), "-t", String(AUDIO_CHUNK_SEC), "-i", full, "-c", "copy", out,
+    ]);
+    const st = await stat(out).catch(() => null);
+    if (st && st.size > 500) chunks.push({ path: out, offset: start, index: idx });
+  }
+  if (!chunks.length) throw new UserError("La vidéo ne contient pas d'audio exploitable.");
+  return chunks;
+}
+
+async function transcribeAll(project, chunks) {
+  const allWords = [];
+  let done = 0;
+  await mapLimit(chunks, 2, async (chunk) => {
+    const buf = await readFile(chunk.path);
+    const res = await api(`/api/runner/projects/${project.id}/transcribe?offset=${chunk.offset}`, {
+      method: "POST",
+      raw: buf,
+      headers: { "content-type": "audio/mpeg" },
+    });
+    for (const w of res.words || []) {
+      if (w && w.w && Number.isFinite(w.s) && Number.isFinite(w.e)) allWords.push(w);
+    }
+    done++;
+    await progress(
+      project.id,
+      "transcribing",
+      18 + Math.round((done / chunks.length) * 22),
+      `Transcription ${done}/${chunks.length}${chunks.length > 1 ? " du plan de parole" : " de l’audio"}`,
+      1200,
+    ).catch(() => {});
+  });
+  allWords.sort((a, b) => a.s - b.s);
+  const dedup = [];
+  for (const w of allWords) {
+    const prev = dedup[dedup.length - 1];
+    if (prev && Math.abs(prev.s - w.s) < 0.03 && String(prev.w).toLowerCase() === String(w.w).toLowerCase()) continue;
+    dedup.push({ w: String(w.w).trim(), s: Number(w.s), e: Number(w.e) });
+  }
+  return dedup;
+}
+
+// ---------------------------------------------------------------------------
+// Publication des rendus (GitHub Release publique = stockage open-source)
+// ---------------------------------------------------------------------------
+
+async function gh(args, opts = {}) {
+  return run("gh", args, {
+    allowFail: true,
+    env: { ...process.env, GH_TOKEN: process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "" },
+    timeoutMs: 6 * 60 * 1000,
+    ...opts,
+  });
+}
+
+async function publishAssets(project, rendered, logFn) {
+  const repo = process.env.GITHUB_REPO || GITHUB_REPO;
+  const vis = await gh(["repo", "view", repo, "--json", "visibility", "-q", ".visibility"]);
+  if (vis.code !== 0) {
+    throw new Error(`Dépôt GitHub introuvable ou jeton sans accès (${repo}).`);
+  }
+  if (vis.stdout.trim().toLowerCase() === "private") {
+    throw new UserError("Le dépôt GitHub du moteur doit être public pour héberger les clips (stockage et lecture gratuits).");
+  }
+  const tag = `media-${project.id}`;
+  const existing = await gh(["release", "view", tag, "--repo", repo]);
+  if (existing.code !== 0) {
+    const created = await gh([
+      "release", "create", tag, "--repo", repo,
+      "--title", `Clips — ${String(project.title || project.id).slice(0, 80)}`,
+      "--notes", `Clips générés automatiquement par CLIP & GO by SuccessNFB.\nProjet : ${project.id}`,
+      "--latest=false",
+    ]);
+    if (created.code !== 0) throw new Error(`Création de la release impossible : ${(created.stderr || "").slice(0, 200)}`);
+  }
+  const uploads = [];
+  for (const r of rendered) {
+    const videoName = `clip-${r.idx + 1}-${project.id}.mp4`;
+    const coverName = `cover-${r.idx + 1}-${project.id}.jpg`;
+    uploads.push({ r, videoName, coverName, videoPath: r.finalPath, coverPath: r.coverPath });
+  }
+  const args = ["release", "upload", tag, "--repo", repo, "--clobber"];
+  for (const u of uploads) args.push(u.videoPath, u.coverPath);
+  logFn(`upload ${uploads.length * 2} fichiers vers la release ${tag}`);
+  const up = await gh(args);
+  if (up.code !== 0) {
+    throw new Error(`Envoi des clips vers GitHub impossible : ${(up.stderr || up.stdout || "").slice(0, 240)}`);
+  }
+  const base = `https://github.com/${repo}/releases/download/${tag}`;
+  return uploads.map((u) => ({
+    idx: u.r.idx,
+    videoUrl: `${base}/${encodeURIComponent(u.videoName)}`,
+    coverUrl: `${base}/${encodeURIComponent(u.coverName)}`,
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Traitement d'un projet
+// ---------------------------------------------------------------------------
+
+function friendlyError(e) {
+  const msg = String(e?.message || e || "Erreur inconnue");
+  if (e instanceof UserError) return msg;
+  if (/Sign in to confirm|not a bot|cookies/i.test(msg)) {
+    return "La plateforme source demande une connexion (anti-robot). Téléchargez la vidéo en MP4 puis importez le fichier.";
+  }
+  if (/HTTP Error 429|Too Many Requests/i.test(msg)) {
+    return "La plateforme source limite les téléchargements pour le moment. Réessayez plus tard ou importez le fichier MP4.";
+  }
+  if (/No space left|ENOSPC/i.test(msg)) return "Espace disque insuffisant sur le moteur de rendu.";
+  return `Le moteur de rendu a échoué : ${msg.slice(0, 300)}`;
+}
+
+async function processJob(project) {
+  const id = project.id;
+  const dir = await mkdtemp(path.join(os.tmpdir(), "cg-"));
+  log(`projet ${id} « ${project.title} » — ${project.platform}/${project.style}/${project.engine}, ${project.clipCount} clips ${project.minDur}-${project.maxDur}s`);
+  try {
+    const options = { captions: true, hook: true, progress: true, watermark: true, ...(project.options || {}) };
+
+    await progress(id, "downloading", 4, "Préparation de la source", 1800);
+    let sourcePath;
+    if (project.sourceType === "upload") {
+      sourcePath = await downloadChunks(project, dir);
+    } else {
+      sourcePath = await downloadUrl(project.sourceUrl, dir, id);
+    }
+
+    const meta = await probe(sourcePath);
+    log(`source ${meta.width}x${meta.height}, ${fmtDur(meta.duration)}, audio=${meta.hasAudio}`);
+    if (meta.duration > MAX_SOURCE_MIN * 60 + 8) {
+      throw new UserError(`Vidéo trop longue (${fmtDur(meta.duration)}). La limite est de ${MAX_SOURCE_MIN} minutes.`);
+    }
+    if (meta.duration < 8) throw new UserError("Vidéo trop courte : il faut au moins 8 secondes de contenu.");
+    if (!meta.hasAudio) throw new UserError("Aucune piste audio détectée : impossible de transcrire la vidéo et de créer les sous-titres.");
+
+    await progress(id, "transcribing", 16, "Extraction de la piste audio", 1800, meta.duration);
+    const audioChunks = await extractAudioChunks(sourcePath, meta, dir, id);
+    const words = await transcribeAll(project, audioChunks);
+    if (words.length < 12) {
+      throw new UserError("Pas assez de parole détectée dans cette vidéo. CLIP & GO a besoin de dialogue pour trouver des moments forts.");
+    }
+    const utterances = buildUtterances(words);
+    if (!utterances.length) throw new UserError("Transcription vide : aucun texte exploitable.");
+
+    await progress(id, "analyzing", 43, `Analyse de ${utterances.length} phrases • détection des moments forts`, 900);
+    const analysis = await api(`/api/runner/projects/${id}/analyze`, {
+      method: "POST",
+      body: { duration: meta.duration, utterances },
+    });
+    const clips = analysis.clips || [];
+    if (!clips.length) throw new Error("L'analyse n'a produit aucun clip.");
+    log(`analyse : ${clips.length} clips (source=${analysis.source}) — ${clips.map((c) => `${c.score}`).join(", ")}`);
+
+    const rendered = [];
+    let lastClipError = null;
+    for (let i = 0; i < clips.length; i++) {
+      const clip = clips[i];
+      const pct = 48 + Math.round((i / clips.length) * 42);
+      await progress(
+        id,
+        "rendering",
+        pct,
+        `Rendu du clip ${i + 1}/${clips.length} • score ${clip.score}/100 • ${String(clip.title).slice(0, 42)}`,
+        1800,
+      );
+      try {
+        const res = await renderClip({
+          source: sourcePath,
+          meta,
+          clip: { ...clip, words },
+          workDir: dir,
+          styleId: project.style,
+          options,
+          engine: project.engine,
+          quality: QUALITY,
+          log: (m) => log(`clip ${i + 1}: ${m}`),
+        });
+        rendered.push(res);
+        log(`clip ${i + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo)`);
+        // Libère les gros intermédiaires, garde le MP4 final et la couverture pour l'envoi.
+        await rm(path.join(dir, `base-${clip.idx}.mp4`), { force: true }).catch(() => {});
+        await rm(path.join(dir, `comp-${clip.idx}`), { recursive: true, force: true }).catch(() => {});
+      } catch (e) {
+        lastClipError = e;
+        log(`clip ${i + 1} en échec`, e.message);
+      }
+    }
+    if (!rendered.length) {
+      throw new Error(`Aucun clip n'a pu être rendu. ${lastClipError ? String(lastClipError.message).slice(0, 260) : ""}`);
+    }
+
+    await progress(id, "rendering", 93, `Publication de ${rendered.length} clip(s) prêts à poster`, 1200);
+    const urls = await publishAssets(project, rendered, (m) => log(m));
+    for (const r of rendered) {
+      await rm(r.finalPath, { force: true }).catch(() => {});
+      await rm(r.coverPath, { force: true }).catch(() => {});
+    }
+    const urlByIdx = new Map(urls.map((u) => [u.idx, u]));
+    const payload = rendered.map((r) => {
+      const u = urlByIdx.get(r.idx) || {};
+      return {
+        idx: r.idx,
+        videoUrl: u.videoUrl,
+        coverUrl: u.coverUrl,
+        renderEngine: r.engine,
+        width: r.width || 1080,
+        height: r.height || 1920,
+        durationSec: r.durationSec,
+        sizeBytes: r.sizeBytes,
+      };
+    });
+    await api(`/api/runner/projects/${id}/complete`, {
+      method: "POST",
+      body: { durationSec: meta.duration, clips: payload },
+    });
+    log(`projet ${id} terminé : ${rendered.length} clip(s) en ligne`);
+  } catch (e) {
+    const message = friendlyError(e);
+    log("échec projet", message);
+    if (e?.stack) console.log(String(e.stack).split("\n").slice(0, 6).join("\n"));
+    await api(`/api/runner/projects/${id}/fail`, { method: "POST", body: { error: message } }).catch((e2) => log("fail report failed", e2.message));
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function main() {
+  if (!RUNNER_SECRET) {
+    console.error("RUNNER_SECRET manquant : impossible de joindre le Worker.");
+    process.exit(1);
+  }
+  log(`moteur prêt — app=${APP_URL} repo=${GITHUB_REPO}`);
+  await api("/api/runner/ping", { allowFail: true });
+  const startedAt = Date.now();
+  let processed = 0;
+  while (true) {
+    let claim = null;
+    try {
+      claim = await api("/api/runner/claim", { method: "POST", body: {} });
+    } catch (e) {
+      log("claim erreur", e.message);
+      await sleep(10000);
+      continue;
+    }
+    if (claim?.project) {
+      processed++;
+      await processJob(claim.project);
+      continue;
+    }
+    if (Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
+      log(`fin de session (${processed} projet(s) traité(s))`);
+      break;
+    }
+    await sleep(7000);
+  }
+}
+
+main().catch((e) => {
+  console.error("fatal runner", e);
+  process.exit(1);
+});

@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "clip-and-go",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-28",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "clip-and-go-db",
+      "database_id": "2209da88-0c77-46b7-ba06-24d03f9523e6"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "UPLOADS",
+      "id": "6832072a0653466bb283ad3d73fec56d"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  },
+  "vars": {
+    "APP_NAME": "CLIP & GO by SuccessNFB",
+    "APP_URL": "https://clip-and-go.fagebisson-nollan.workers.dev",
+    "GITHUB_REPO": "SuccessNFB/clip-and-go",
+    "CHUNK_MB": "8",
+    "MAX_UPLOAD_MB": "400",
+    "MAX_SOURCE_MIN": "45"
+  }
+}

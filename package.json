@@ -1,0 +1,29 @@
+{
+  "name": "clip-and-go",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CLIP & GO by SuccessNFB — studio de clipping open-source sur Cloudflare (AutoClip + HyperFrames + Postiz)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "deploy": "npm run build && wrangler deploy",
+    "db:migrate": "wrangler d1 execute clip-and-go-db --remote --file=./migrations/0001_init.sql",
+    "runner:worker": "node runner/worker.mjs"
+  },
+  "dependencies": {
+    "hono": "^4.10.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-router-dom": "^7.9.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.1.0",
+    "wrangler": "^4.177.0"
+  }
+}

@@ -1,0 +1,165 @@
+import type {
+  Clip,
+  ClipWithProject,
+  PostizIntegration,
+  Project,
+  ProjectOptions,
+  ScheduledPost,
+  StatusInfo,
+} from "../shared/types";
+
+export class ApiError extends Error {
+  status: number;
+  data: unknown;
+  constructor(message: string, status: number, data?: unknown) {
+    super(message);
+    this.status = status;
+    this.data = data;
+  }
+}
+
+async function request<T>(path: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const headers = new Headers(opts.headers || {});
+  let body: BodyInit | undefined = opts.body ?? undefined;
+  if (opts.json !== undefined) {
+    headers.set("content-type", "application/json");
+    body = JSON.stringify(opts.json);
+  }
+  let res: Response;
+  try {
+    res = await fetch(path, { ...opts, headers, body, credentials: "same-origin" });
+  } catch {
+    throw new ApiError("Connexion au serveur impossible. Vérifiez votre réseau.", 0);
+  }
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    const msg =
+      (data && typeof data === "object" && "error" in data && typeof (data as { error: unknown }).error === "string"
+        ? (data as { error: string }).error
+        : null) || `Erreur ${res.status}`;
+    throw new ApiError(msg, res.status, data);
+  }
+  return data as T;
+}
+
+export interface CreateProjectInput {
+  title?: string;
+  sourceType: "url" | "upload";
+  sourceUrl?: string;
+  fileName?: string;
+  fileSize?: number;
+  platform: string;
+  style: string;
+  language: string;
+  clipCount: number;
+  minDur: number;
+  maxDur: number;
+  engine: string;
+  options: ProjectOptions;
+}
+
+export interface CreateProjectResponse {
+  project: Project;
+  upload: { chunkSize: number; chunks: number; chunkUrl: string } | null;
+  dispatch?: { ok: boolean; detail?: string };
+}
+
+export interface ProjectDetail {
+  project: Project;
+  clips: Clip[];
+  upload: { chunkSize: number; chunks: number; chunkUrl: string } | null;
+}
+
+export interface SettingsResponse {
+  postizBase: string;
+  hasPostizKey: boolean;
+  channels: PostizIntegration[];
+  lastPostizTest: number | null;
+}
+
+export const api = {
+  me: () => request<{ authed: boolean; appName: string }>("/api/auth/me"),
+  login: (password: string) => request<{ ok: boolean }>("/api/auth/login", { method: "POST", json: { password } }),
+  logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST", json: {} }),
+  publicStatus: () =>
+    request<{ appName: string; runnerOnline: boolean; stats: { projects: number; clips: number } }>("/api/public/status"),
+  status: () => request<StatusInfo>("/api/status"),
+  dispatch: () => request<{ ok: boolean; detail?: string }>("/api/dispatch", { method: "POST", json: {} }),
+
+  projects: {
+    list: () => request<{ projects: Project[] }>("/api/projects"),
+    create: (input: CreateProjectInput) => request<CreateProjectResponse>("/api/projects", { method: "POST", json: input }),
+    get: (id: string) => request<ProjectDetail>(`/api/projects/${encodeURIComponent(id)}`),
+    remove: (id: string) => request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    retry: (id: string) =>
+      request<{ ok: boolean; dispatch?: { ok: boolean; detail?: string } }>(`/api/projects/${encodeURIComponent(id)}/retry`, {
+        method: "POST",
+        json: {},
+      }),
+    completeUpload: (id: string) =>
+      request<{ ok: boolean; project: Project; dispatch?: { ok: boolean; detail?: string } }>(
+        `/api/projects/${encodeURIComponent(id)}/upload/complete`,
+        { method: "POST", json: {} },
+      ),
+  },
+
+  clips: {
+    list: () => request<{ clips: ClipWithProject[] }>("/api/clips"),
+    patch: (id: string, patch: Partial<Pick<Clip, "title" | "hook" | "caption" | "description" | "hashtags">>) =>
+      request<{ clip: Clip }>(`/api/clips/${encodeURIComponent(id)}`, { method: "PATCH", json: patch }),
+    remove: (id: string) => request<{ ok: boolean }>(`/api/clips/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  },
+
+  settings: {
+    get: () => request<SettingsResponse>("/api/settings"),
+    put: (body: { postizBase?: string; postizKey?: string; clearPostizKey?: boolean }) =>
+      request<SettingsResponse>("/api/settings", { method: "PUT", json: body }),
+  },
+
+  postiz: {
+    test: (body: { postizBase?: string; postizKey?: string }) =>
+      request<{ ok: boolean; base: string; channels: PostizIntegration[] }>("/api/postiz/test", { method: "POST", json: body }),
+    schedule: (body: { clipId: string; integrationId: string; content: string; scheduledAt?: string | null }) =>
+      request<{ ok: boolean; id: string }>("/api/postiz/schedule", { method: "POST", json: body }),
+  },
+
+  posts: {
+    list: () => request<{ posts: ScheduledPost[] }>("/api/posts"),
+  },
+};
+
+export async function uploadFileChunks(
+  projectId: string,
+  file: File,
+  chunkSize: number,
+  chunks: number,
+  onProgress: (pct: number) => void,
+): Promise<void> {
+  for (let i = 0; i < chunks; i++) {
+    const start = i * chunkSize;
+    const end = Math.min(file.size, start + chunkSize);
+    const blob = file.slice(start, end);
+    let tries = 0;
+    for (;;) {
+      try {
+        await request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/upload/${i}`, {
+          method: "PUT",
+          body: blob,
+          headers: { "content-type": "application/octet-stream" },
+        });
+        break;
+      } catch (e) {
+        tries++;
+        if (tries >= 3 || (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408)) throw e;
+        await new Promise((r) => setTimeout(r, 1200 * tries));
+      }
+    }
+    onProgress(Math.round(((i + 1) / chunks) * 100));
+  }
+}

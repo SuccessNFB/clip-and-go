@@ -1,0 +1,56 @@
+name: Clip & Go — cloud render worker
+
+on:
+  schedule:
+    # Filet de sécurité : le Worker réveille ce workflow via workflow_dispatch
+    # dès qu'un projet est prêt. Le cron garantit qu'un runner reste disponible.
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: clip-and-go-render-worker
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      APP_URL: ${{ vars.APP_URL }}
+      RUNNER_SECRET: ${{ secrets.RUNNER_SECRET }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GITHUB_REPO: ${{ github.repository }}
+      MAX_RUN_SECONDS: "540"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: runner/package-lock.json
+
+      - name: Install ffmpeg + yt-dlp
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core > /dev/null
+          python3 -m pip install --quiet --upgrade yt-dlp
+          ffmpeg -version | head -1
+          yt-dlp --version
+
+      - name: Install HyperFrames runner
+        working-directory: runner
+        run: |
+          if [ ! -f package-lock.json ]; then npm install --no-audit --no-fund; else npm ci --no-audit --no-fund; fi
+          npx --no-install hyperframes browser ensure
+          ls node_modules/@fontsource/anton/files | head -5
+          ls node_modules/@fontsource/inter/files | head -8
+
+      - name: Run cloud render worker
+        run: node runner/worker.mjs
