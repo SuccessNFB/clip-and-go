@@ -82,22 +82,6 @@ export function normalizeBrief(raw, fallbackSlug = "") {
   };
 }
 
-/** Lit campaigns/<slug>/brief.json (source de vérité de la génération). */
-export async function loadCampaignBrief(campaignDir) {
-  const briefPath = path.join(campaignDir, "brief.json");
-  if (!existsSync(briefPath)) {
-    throw new Error(`brief.json introuvable dans ${path.relative(process.cwd(), campaignDir) || campaignDir}`);
-  }
-  let raw;
-  try {
-    raw = JSON.parse(await readFile(briefPath, "utf8"));
-  } catch (e) {
-    throw new Error(`brief.json illisible : ${e.message}`);
-  }
-  if (!raw || typeof raw !== "object") throw new Error("brief.json invalide (objet JSON attendu).");
-  return normalizeBrief(raw, path.basename(campaignDir));
-}
-
 /** Liste les vidéos du dossier raw/ de la campagne (et rien d'autre). */
 export async function listRawVideos(campaignDir) {
   const rawDir = path.join(campaignDir, "raw");

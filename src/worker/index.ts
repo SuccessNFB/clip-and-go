@@ -424,12 +424,24 @@ app.delete("/api/projects/:id", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Projet introuvable.", 404);
-  await c.env.DB.batch([
+  const delStmts: D1Prepared[] = [
     c.env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM posts WHERE project_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(id),
-  ]);
+  ];
+  // Projet de campagne supprimé seul : la campagne redevient un brouillon sans génération morte.
+  if (row.source_type === "campaign" && row.campaign_id) {
+    delStmts.push(
+      c.env.DB.prepare("UPDATE campaigns SET generation_id = NULL, status = 'draft', error = NULL, updated_at = ? WHERE id = ? AND generation_id = ?").bind(
+        nowMs(),
+        String(row.campaign_id),
+        id,
+      ),
+    );
+  }
+  await c.env.DB.batch(delStmts);
   await cleanupUploads(c.env, id, Number(row.chunk_count ?? 0));
+  await c.env.UPLOADS.delete(`manifest/${id}`).catch(() => undefined);
   await deleteReleaseAssets(c.env, id);
   return json({ ok: true });
 });

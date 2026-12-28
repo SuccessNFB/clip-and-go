@@ -64,8 +64,8 @@ Exemple de fichier pré-rempli :
   "tags": ["#clipping", "#methode"],
   "logo": "raw/logo.png",
   "forbidden": ["promesse de gain facile"],
-  "accounts": [{ "network": "tiktok", "handle": "@clipgo.demo" }],
-  "driveUrl": "https://drive.google.com/drive/folders/demo",
+  "accounts": [{ "network": "tiktok", "handle": "@mon-compte" }],
+  "driveUrl": "https://drive.google.com/drive/folders/VOTRE_DOSSIER_DRIVE",
   "proofJ3": { "dueDate": "2026-12-31", "done": false, "note": "Captures TikTok à J+3" },
   "platform": "tiktok",
   "style": "neon",
@@ -174,3 +174,20 @@ Runner (Bearer `RUNNER_SECRET`) :
 - `GET /api/runner/campaigns/:campaignId/files` · `GET /api/runner/campaigns/:campaignId/files/:fileId/chunk?index=N`
 - `POST /api/runner/projects/:id/tts` (voix-off IA, jamais appelée si `"voiceover": false`)
 - `/transcribe`, `/analyze` (champs `brief`, `append`, `idxOffset`), `/complete` (champ `meta`), `/fail`
+
+## Reprendre une ancienne instance (fichiers dans git)
+
+Les versions antérieures stockaient `campaigns/<slug>/` dans le dépôt public. Pour passer au stockage privé :
+
+1. récupérer les fichiers depuis l'ancien commit : `git checkout <ancien commit> -- campaigns` (ne pas les
+   recommiter : le dossier est ignoré par `.gitignore`) ;
+2. lancer `node scripts/migrate-campaigns-to-kv.mjs` (wrangler connecté ; `--dry-run` pour simuler, `--local` pour
+   le développement). Le script envoie chaque fichier dans KV sous `cup/<campagne>/<fichier>/0`, copie les
+   manifestes sous `manifest/<projet>` et met `campaign_files` à jour (`storage='kv'`, `chunk_count=1`) ;
+3. vérifier que la requête de `migrations/0003_campaigns_private.sql` passe (`UPDATE … storage='kv'`) ;
+4. retirer `campaigns/` de l'historique public (réécriture des commits et des tags avec `git filter-branch` ou
+   `git filter-repo`, puis `git push --force` de `main` et des tags), demander à GitHub Support de purger les vues
+   en cache des anciens commits, et changer les liens Drive / comptes qui auraient été exposés.
+
+Tant que GitHub n'a pas purgé son cache, un ancien commit reste lisible par son SHA exact même s'il n'est plus
+référencé par aucune branche ni tag.

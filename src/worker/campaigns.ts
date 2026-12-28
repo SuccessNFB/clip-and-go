@@ -621,9 +621,18 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     if (!file || file.status !== "ready") return error("Fichier introuvable.", 404);
     const chunks = Math.max(1, Number(file.chunk_count ?? 0));
     const name = String(file.name);
-    let index = 0;
+    // Vérifie le premier morceau avant d'envoyer les en-têtes : erreur propre (404) au lieu d'un flux coupé.
+    const first = (await env.UPLOADS.get(`cup/${id}/${fileId}/0`, "arrayBuffer")) as ArrayBuffer | null;
+    if (!first) return error("Fichier introuvable dans le stockage privé.", 404);
+    let pending: ArrayBuffer | null = first;
+    let index = 1;
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
+        if (pending) {
+          controller.enqueue(new Uint8Array(pending));
+          pending = null;
+          return;
+        }
         if (index >= chunks) {
           controller.close();
           return;
