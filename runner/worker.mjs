@@ -4,8 +4,10 @@
 // (secours FFmpeg/ASS), publie les fichiers en GitHub Release et prévient le Worker.
 
 import { spawn } from "node:child_process";
+import { createWriteStream, existsSync } from "node:fs";
 import { mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -107,15 +109,59 @@ async function findSourceFile(dir) {
   return path.join(dir, candidates[0].name);
 }
 
+async function tryFindSourceFile(dir) {
+  try {
+    return await findSourceFile(dir);
+  } catch {
+    return null;
+  }
+}
+
+// Dernier recours pour les liens directs (.mp4, .mov, .webm…) : téléchargement HTTP simple
+// quand yt-dlp ne produit rien (fichiers servis en application/octet-stream, etc.).
+async function directDownload(url, dir) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const m = u.pathname.match(/\.(mp4|mov|m4v|mkv|webm)$/i);
+  if (!m) return null;
+  const out = path.join(dir, `source.${m[1].toLowerCase()}`);
+  try {
+    const res = await fetch(u.toString(), {
+      redirect: "follow",
+      signal: AbortSignal.timeout(10 * 60 * 1000),
+      headers: { "user-agent": "Mozilla/5.0 (compatible; ClipAndGo/1.0)" },
+    });
+    if (!res.ok || !res.body) {
+      log(`téléchargement direct : HTTP ${res.status}`);
+      return null;
+    }
+    const ct = res.headers.get("content-type") || "";
+    if (/text\/html/i.test(ct)) return null;
+    const cl = Number(res.headers.get("content-length") || 0);
+    if (cl && cl > 900 * 1024 * 1024) return null;
+    await pipeline(Readable.fromWeb(res.body), createWriteStream(out));
+    const st = await stat(out).catch(() => null);
+    if (st && st.size > 1024) {
+      log(`téléchargement direct ok (${(st.size / 1048576).toFixed(1)} Mo)`);
+      return out;
+    }
+  } catch (e) {
+    log(`téléchargement direct impossible : ${e.message}`);
+    await rm(out, { force: true }).catch(() => {});
+  }
+  return null;
+}
+
 async function downloadUrl(url, dir, projectId) {
-  const maxSec = MAX_SOURCE_MIN * 60;
   const baseArgs = [
     "--no-playlist",
     "--no-warnings",
     "--no-progress",
     "--restrict-filenames",
-    "--match-filter",
-    `duration <= ${maxSec}`,
     "-f",
     "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b",
     "--merge-output-format",
@@ -132,14 +178,15 @@ async function downloadUrl(url, dir, projectId) {
   for (let i = 0; i < attempts.length; i++) {
     const res = await run("yt-dlp", [...baseArgs, ...attempts[i], url], { allowFail: true, timeoutMs: 12 * 60 * 1000 });
     if (res.code === 0) {
-      const file = await findSourceFile(dir);
-      const st = await stat(file);
-      log(`yt-dlp ok (${(st.size / 1048576).toFixed(1)} Mo) essai ${i + 1}`);
-      return file;
-    }
-    lastErr = res.stderr || res.stdout || "";
-    if (/does not pass filter|duration/i.test(lastErr) && /filter/i.test(lastErr)) {
-      throw new UserError(`Vidéo trop longue : la limite est de ${MAX_SOURCE_MIN} minutes. Choisissez un extrait plus court.`);
+      const file = await tryFindSourceFile(dir);
+      if (file) {
+        const st = await stat(file);
+        log(`yt-dlp ok (${(st.size / 1048576).toFixed(1)} Mo) essai ${i + 1}`);
+        return file;
+      }
+      lastErr = "yt-dlp n'a produit aucun fichier téléchargeable";
+    } else {
+      lastErr = res.stderr || res.stdout || "";
     }
     // Nettoie les fichiers partiels avant un nouvel essai.
     for (const f of await readdir(dir)) {
@@ -148,6 +195,9 @@ async function downloadUrl(url, dir, projectId) {
     if (!/youtube|sign in|bot|cookies|nsig|player/i.test(lastErr)) break;
     log(`yt-dlp essai ${i + 1} échoué, nouvelle stratégie…`);
   }
+  // Liens directs vers un fichier vidéo : téléchargement HTTP simple.
+  const direct = await directDownload(url, dir);
+  if (direct) return direct;
   const hint = /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
     ? "La plateforme source bloque le téléchargement depuis le cloud pour cette vidéo. Téléchargez le fichier MP4 et utilisez l'import de fichier."
     : /unsupported url|is not a valid url/i.test(lastErr)
