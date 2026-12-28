@@ -44,7 +44,7 @@ PLIST_DIR="$HOME/Library/LaunchAgents"
 mkdir -p "$PLIST_DIR"
 LABEL="com.successnfb.clipgo-local-runner"
 PLIST="$PLIST_DIR/$LABEL.plist"
-UID="$(id -u)"
+USER_UID="$(id -u)"
 
 xml_escape() {
   printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
@@ -83,9 +83,9 @@ if ! plutil -lint "$PLIST" >/dev/null; then
   exit 1
 fi
 
-launchctl bootout "gui/$UID/$LABEL" 2>/dev/null || launchctl bootout "gui/$UID" "$PLIST" 2>/dev/null || true
-launchctl bootstrap "gui/$UID" "$PLIST"
-launchctl kickstart -k "gui/$UID/$LABEL" 2>/dev/null || true
+launchctl bootout "gui/$USER_UID/$LABEL" 2>/dev/null || launchctl bootout "gui/$USER_UID" "$PLIST" 2>/dev/null || true
+launchctl bootstrap "gui/$USER_UID" "$PLIST"
+launchctl kickstart -k "gui/$USER_UID/$LABEL" 2>/dev/null || true
 
 PORT="${LOCAL_RUNNER_PORT:-4389}"
 if [ -f "$ROOT/.runner-local.env" ]; then
