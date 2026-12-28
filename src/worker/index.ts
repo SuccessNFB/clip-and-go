@@ -894,20 +894,46 @@ app.post("/api/runner/projects/:id/tts", async (c) => {
   const text = str(body.text).replace(/\s+/g, " ").trim().slice(0, 240);
   if (text.length < 2) return error("Texte de voix-off vide.", 400);
   const lang = str(body.lang, "fr").slice(0, 2).toLowerCase();
-  const model = lang === "es" ? "@cf/deepgram/aura-2-es" : lang === "en" ? "@cf/deepgram/aura-1" : null;
+  const model = lang === "es" ? "@cf/deepgram/aura-2-es" : lang === "en" ? "@cf/deepgram/aura-2-en" : null;
   if (!model) return error(`Voix-off IA indisponible pour la langue « ${lang} » (anglais et espagnol uniquement).`, 422);
   let out: unknown;
   try {
-    out = await c.env.AI.run(model, lang === "es" ? { text } : { text, speaker: "angus" });
+    // returnRawResponse : le binding renvoie une Response (corps MP3) au lieu d'un objet vide.
+    const inputs = lang === "es" ? { text } : { text, speaker: "luna" };
+    const aiRun = c.env.AI.run.bind(c.env.AI) as (
+      m: string,
+      i: Record<string, unknown>,
+      o?: { returnRawResponse?: boolean },
+    ) => Promise<unknown>;
+    out = await aiRun(model, inputs, { returnRawResponse: true });
   } catch (e) {
     return error(`Voix-off IA indisponible : ${(e as Error).message}`, 502);
   }
   let bytes: Uint8Array | null = null;
   try {
-    if (out instanceof ArrayBuffer) bytes = new Uint8Array(out);
-    else if (out instanceof Uint8Array) bytes = out;
-    else if (out && typeof (out as { arrayBuffer?: unknown }).arrayBuffer === "function") {
+    const stream = out && typeof (out as { getReader?: unknown }).getReader === "function" ? (out as ReadableStream<Uint8Array>) : null;
+    if (out && typeof (out as { arrayBuffer?: unknown }).arrayBuffer === "function" && !stream) {
       bytes = new Uint8Array(await (out as Response).arrayBuffer());
+    } else if (out instanceof ArrayBuffer) bytes = new Uint8Array(out);
+    else if (out instanceof Uint8Array) bytes = out;
+    else if (stream) {
+      const reader = stream.getReader();
+      const parts: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value?.length) {
+          parts.push(value);
+          total += value.length;
+        }
+      }
+      bytes = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) {
+        bytes.set(p, off);
+        off += p.length;
+      }
     } else if (out && typeof (out as { audio?: unknown }).audio === "string") {
       bytes = base64ToBytes((out as { audio: string }).audio);
     }

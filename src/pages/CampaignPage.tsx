@@ -198,7 +198,12 @@ export default function CampaignPage() {
 
   async function removeCampaign() {
     if (!detail) return;
-    if (!window.confirm(`Supprimer la campagne « ${detail.campaign.name} » et le dossier campaigns/${detail.campaign.slug}/ du dépôt ?`)) return;
+    if (
+      !window.confirm(
+        `Supprimer la campagne « ${detail.campaign.name} », le dossier campaigns/${detail.campaign.slug}/ du dépôt et ses clips déjà générés ?`,
+      )
+    )
+      return;
     setBusy("delete-campaign");
     try {
       await api.campaigns.remove(id);

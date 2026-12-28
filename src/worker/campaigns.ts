@@ -16,7 +16,7 @@ import type {
   StyleId,
 } from "../shared/types";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
-import { bytesToBase64, githubCommit, type CommitChange } from "./github";
+import { bytesToBase64, ghHeaders, githubCommit, githubRepo, type CommitChange } from "./github";
 
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
 const STYLES: StyleId[] = ["neon", "clean", "emerald", "street"];
@@ -281,6 +281,24 @@ function normalizeBriefInput(
   };
 }
 
+/** Supprime la release GitHub (et son tag) qui héberge les clips d'un projet de campagne supprimé. */
+async function deleteProjectRelease(env: Env, projectId: string): Promise<void> {
+  if (!env.GITHUB_DISPATCH_TOKEN) return;
+  const repo = githubRepo(env);
+  const tag = `media-${projectId}`;
+  const headers = ghHeaders(env);
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, { headers });
+    if (res.ok) {
+      const rel = (await res.json()) as { id?: number };
+      if (rel.id) await fetch(`https://api.github.com/repos/${repo}/releases/${rel.id}`, { method: "DELETE", headers });
+    }
+    await fetch(`https://api.github.com/repos/${repo}/git/refs/tags/${encodeURIComponent(tag)}`, { method: "DELETE", headers });
+  } catch {
+    // Nettoyage au mieux : la suppression en base reste prioritaire.
+  }
+}
+
 async function cleanupFileChunks(env: Env, campaignId: string, fileId: string, chunkCount: number): Promise<void> {
   const jobs: Promise<void>[] = [];
   for (let i = 0; i < Math.min(chunkCount, MAX_CHUNKS); i++) {
@@ -462,11 +480,21 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     for (const f of files) {
       if (f.storage === "kv") await cleanupFileChunks(env, id, String(f.id), Number(f.chunk_count ?? 0));
     }
-    await env.DB.batch([
+    // Les générations de la campagne partent avec elle : projets, clips, publications et releases GitHub.
+    const { results: genRows } = await env.DB.prepare("SELECT id FROM projects WHERE campaign_id = ?").bind(id).all<Row>();
+    const projectIds = (genRows || []).map((r) => String(r.id));
+    const stmts = [
       env.DB.prepare("DELETE FROM campaign_files WHERE campaign_id = ?").bind(id),
       env.DB.prepare("DELETE FROM campaigns WHERE id = ?").bind(id),
-    ]);
-    return json({ ok: true });
+    ];
+    for (const pid of projectIds) {
+      stmts.push(env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(pid));
+      stmts.push(env.DB.prepare("DELETE FROM posts WHERE project_id = ?").bind(pid));
+      stmts.push(env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(pid));
+    }
+    await env.DB.batch(stmts);
+    for (const pid of projectIds) await deleteProjectRelease(env, pid);
+    return json({ ok: true, deletedProjects: projectIds.length });
   });
 
   // --- Déposer un fichier (image, vidéo, audio) dans raw/, refs/ ou proofs/ ---
