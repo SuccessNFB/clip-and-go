@@ -88,30 +88,6 @@ export async function transcribeAudio(
   return { text, words, segments };
 }
 
-/** Regroupe les mots en phrases lisibles pour l'analyse et les sous-titres. */
-export function buildUtterances(words: Word[]): Utterance[] {
-  const out: Utterance[] = [];
-  let cur: Word[] = [];
-  const flush = () => {
-    if (!cur.length) return;
-    const text = cur.map((w) => w.w.trim()).join(" ").replace(/\s+([,.!?;:])/g, "$1").trim();
-    if (text) out.push({ s: round(cur[0].s, 2), e: round(cur[cur.length - 1].e, 2), text });
-    cur = [];
-  };
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
-    const prev = cur[cur.length - 1];
-    if (prev && w.s - prev.e > 0.75) flush();
-    cur.push(w);
-    const endsSentence = /[.!?…]$/.test(w.w.trim());
-    const next = words[i + 1];
-    const nextGap = next ? next.s - w.e : 0;
-    if (endsSentence || cur.length >= 16 || nextGap > 0.75) flush();
-  }
-  flush();
-  return out;
-}
-
 // ---------------------------------------------------------------------------
 // Analyse éditoriale
 // ---------------------------------------------------------------------------

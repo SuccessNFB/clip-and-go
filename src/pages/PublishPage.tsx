@@ -1,40 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError, type SettingsResponse } from "../lib/api";
-import { Icon, Spinner, formatDate, formatDuration, timeAgo, useToast } from "../lib/ui";
-import type { PostizIntegration, ScheduledPost } from "../shared/types";
-
-export function providerLabel(identifier?: string | null): string {
-  if (!identifier) return "Réseau";
-  const map: Record<string, string> = {
-    tiktok: "TikTok",
-    "tiktok-business": "TikTok Business",
-    instagram: "Instagram",
-    "instagram-standalone": "Instagram",
-    facebook: "Facebook",
-    youtube: "YouTube",
-    x: "X (Twitter)",
-    linkedin: "LinkedIn",
-    "linkedin-page": "LinkedIn Page",
-    threads: "Threads",
-    pinterest: "Pinterest",
-    bluesky: "Bluesky",
-    telegram: "Telegram",
-    reddit: "Reddit",
-    mastodon: "Mastodon",
-    discord: "Discord",
-    slack: "Slack",
-  };
-  return map[identifier] || identifier;
-}
-
-function channelInitials(c: PostizIntegration): string {
-  return providerLabel(c.identifier).replace(/[^A-Za-zÀ-ÿ]/g, "").slice(0, 2).toUpperCase() || "SO";
-}
+import { Icon, Spinner, formatDate, timeAgo, useToast } from "../lib/ui";
+import { providerInitials, providerLabel } from "../shared/providers";
+import type { ScheduledPost } from "../shared/types";
 
 const POST_STATUS: Record<string, { label: string; cls: string }> = {
   scheduled: { label: "Programmé", cls: "pill-run" },
-  published: { label: "Publié", cls: "pill-ok" },
+  published: { label: "Envoyé à Postiz", cls: "pill-ok" },
   error: { label: "Erreur", cls: "pill-err" },
 };
 
@@ -211,7 +184,7 @@ export default function PublishPage() {
                 <div className="channel-chips">
                   {channels.map((c) => (
                     <div key={c.id} className={`channel-chip ${c.disabled ? "disabled" : ""}`}>
-                      <span className="channel-avatar">{channelInitials(c)}</span>
+                      <span className="channel-avatar">{providerInitials(c.identifier)}</span>
                       <span>
                         <b>{c.name || providerLabel(c.identifier)}</b>
                         <small>{providerLabel(c.identifier)}</small>
@@ -269,7 +242,7 @@ export default function PublishPage() {
                   placeholder={settings?.hasPostizKey ? "Laisser vide pour garder la clé enregistrée" : "Votre clé API publique Postiz"}
                   autoComplete="off"
                 />
-                <small className="field-hint">La clé reste chiffrée côté serveur dans Cloudflare D1 et n'est jamais renvoyée au navigateur.</small>
+                <small className="field-hint">La clé est stockée côté serveur dans Cloudflare D1 et n'est jamais renvoyée au navigateur.</small>
               </label>
 
               {formError && (

@@ -3,6 +3,10 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
+  server: {
+    // En développement : `npx wrangler dev` (port 8787) + `npm run dev` (Vite).
+    proxy: { "/api": "http://127.0.0.1:8787" },
+  },
   build: {
     outDir: "dist",
     emptyOutDir: true,

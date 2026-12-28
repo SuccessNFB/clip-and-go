@@ -216,6 +216,50 @@ async function triggerRunner(env: Bindings): Promise<{ ok: boolean; detail?: str
   }
 }
 
+const GITHUB_HEADERS = {
+  accept: "application/vnd.github+json",
+  "x-github-api-version": "2022-11-28",
+  "user-agent": "clip-and-go-worker",
+  "content-type": "application/json",
+};
+
+/** Supprime la release GitHub (et son tag) qui héberge les clips d'un projet supprimé. */
+async function deleteReleaseAssets(env: Bindings, projectId: string): Promise<void> {
+  const token = env.GITHUB_DISPATCH_TOKEN;
+  if (!token) return;
+  const repo = env.GITHUB_REPO || "SuccessNFB/clip-and-go";
+  const tag = `media-${projectId}`;
+  const headers = { ...GITHUB_HEADERS, authorization: `Bearer ${token}` };
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`, { headers });
+    if (res.ok) {
+      const rel = (await res.json()) as { id?: number };
+      if (rel.id) {
+        await fetch(`https://api.github.com/repos/${repo}/releases/${rel.id}`, { method: "DELETE", headers });
+      }
+    }
+    await fetch(`https://api.github.com/repos/${repo}/git/refs/tags/${encodeURIComponent(tag)}`, {
+      method: "DELETE",
+      headers,
+    });
+  } catch {
+    // Nettoyage au mieux : la suppression du projet en base reste prioritaire.
+  }
+}
+
+/** Un import resté "uploading" pendant plus de 2 h est abandonné (onglet fermé, réseau coupé…). */
+async function failStaleUploads(env: Bindings): Promise<void> {
+  const now = nowMs();
+  const cutoff = now - 2 * 60 * 60 * 1000;
+  await env.DB.prepare(
+    `UPDATE projects SET status='error', stage='Erreur', lease_until=NULL, updated_at=?,
+       error='Envoi interrompu : le fichier n''a pas été reçu en entier. Relancez l''import.'
+     WHERE status='uploading' AND updated_at < ?`,
+  )
+    .bind(now, cutoff)
+    .run();
+}
+
 // ---------------------------------------------------------------------------
 // Auth helpers
 // ---------------------------------------------------------------------------
@@ -282,6 +326,7 @@ app.get("/api/auth/me", async (c) => json({ authed: await authed(c), appName: c.
 // ---------------------------------------------------------------------------
 
 app.get("/api/projects", async (c) => {
+  await failStaleUploads(c.env);
   const { results } = await c.env.DB.prepare(
     `SELECT p.*, (SELECT COUNT(*) FROM clips c WHERE c.project_id = p.id AND c.video_url IS NOT NULL) AS clips_count
      FROM projects p ORDER BY p.created_at DESC LIMIT 60`,
@@ -298,6 +343,7 @@ app.post("/api/projects", async (c) => {
   const chunkBytes = chunkSizeBytes(env);
   const id = newId("prj");
   const now = nowMs();
+  await failStaleUploads(env);
 
   // Limite de projets actifs pour ne pas saturer le moteur.
   const active = await env.DB.prepare(
@@ -346,11 +392,13 @@ app.post("/api/projects", async (c) => {
     }
   } else {
     fileName = str(body.fileName).trim().slice(0, 160) || "video.mp4";
-    fileSize = int(body.fileSize, 0, 0, maxUploadMb * 1024 * 1024);
-    if (fileSize < 1024) return error("Fichier vide ou invalide.");
-    if (fileSize > maxUploadMb * 1024 * 1024) return error(`Fichier trop lourd (max ${maxUploadMb} Mo).`);
+    const rawFileSize = Number(body.fileSize);
+    if (!Number.isFinite(rawFileSize) || rawFileSize < 1024) return error("Fichier vide ou invalide.");
+    if (rawFileSize > maxUploadMb * 1024 * 1024) return error(`Fichier trop lourd (max ${maxUploadMb} Mo).`);
+    fileSize = Math.round(rawFileSize);
     chunks = Math.ceil(fileSize / chunkBytes);
-    if (chunks > 64) return error("Fichier trop lourd pour l'envoi direct (max 512 Mo).");
+    const maxChunksMb = Math.min(maxUploadMb, 64 * Math.round(chunkBytes / 1048576));
+    if (chunks > 64) return error(`Fichier trop lourd pour l'envoi direct (max ${maxChunksMb} Mo).`);
     status = "uploading";
     stage = "Envoi de la vidéo";
     if (!title) title = fileName.replace(/\.[a-z0-9]{2,5}$/i, "").slice(0, 100);
@@ -413,6 +461,7 @@ app.delete("/api/projects/:id", async (c) => {
     c.env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(id),
   ]);
   await cleanupUploads(c.env, id, Number(row.chunk_count ?? 0));
+  await deleteReleaseAssets(c.env, id);
   return json({ ok: true });
 });
 
@@ -811,14 +860,6 @@ app.get("/api/runner/projects/:id/source", async (c) => {
     status: 200,
     headers: { "content-type": "application/octet-stream", "content-length": String(data.byteLength) },
   });
-});
-
-app.post("/api/runner/projects/:id/source-done", async (c) => {
-  const id = c.req.param("id");
-  const row = await runnerProject(c.env, id);
-  if (!row) return error("Projet introuvable.", 404);
-  await cleanupUploads(c.env, id, Number(row.chunk_count ?? 0));
-  return json({ ok: true });
 });
 
 app.post("/api/runner/projects/:id/progress", async (c) => {

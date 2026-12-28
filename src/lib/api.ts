@@ -39,6 +39,10 @@ async function request<T>(path: string, opts: RequestInit & { json?: unknown } =
     data = text;
   }
   if (!res.ok) {
+    // Session expirée ou cookie absent : retour à l'écran de connexion.
+    if (res.status === 401 && !path.startsWith("/api/auth/login") && window.location.pathname !== "/login") {
+      window.location.assign("/login");
+    }
     const msg =
       (data && typeof data === "object" && "error" in data && typeof (data as { error: unknown }).error === "string"
         ? (data as { error: string }).error

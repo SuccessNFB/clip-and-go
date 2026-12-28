@@ -3,15 +3,13 @@
 // transcrit via Workers AI, analyse via LLM, rend les clips avec HyperFrames
 // (secours FFmpeg/ASS), publie les fichiers en GitHub Release et prévient le Worker.
 
-import { spawn } from "node:child_process";
-import { createWriteStream, existsSync } from "node:fs";
+import { createWriteStream } from "node:fs";
 import { mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import path from "node:path";
 import {
-  RUNNER_DIR,
   buildUtterances,
   probe,
   renderClip,

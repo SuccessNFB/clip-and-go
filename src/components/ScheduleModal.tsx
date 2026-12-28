@@ -1,31 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import type { ClipWithProject, PostizIntegration } from "../shared/types";
+import { providerInitials, providerLabel } from "../shared/providers";
 import { api, ApiError } from "../lib/api";
 import { Icon, Modal, Spinner, useToast } from "../lib/ui";
-
-function providerLabel(identifier: string): string {
-  const map: Record<string, string> = {
-    tiktok: "TikTok",
-    "tiktok-business": "TikTok Business",
-    instagram: "Instagram",
-    "instagram-standalone": "Instagram",
-    facebook: "Facebook",
-    youtube: "YouTube",
-    x: "X (Twitter)",
-    linkedin: "LinkedIn",
-    "linkedin-page": "LinkedIn Page",
-    threads: "Threads",
-    pinterest: "Pinterest",
-    bluesky: "Bluesky",
-    telegram: "Telegram",
-    reddit: "Reddit",
-    mastodon: "Mastodon",
-    discord: "Discord",
-    slack: "Slack",
-  };
-  return map[identifier] || identifier;
-}
 
 function defaultWhen(): string {
   const d = new Date(Date.now() + 60 * 60 * 1000);
@@ -202,7 +180,7 @@ export default function ScheduleModal({
                     onClick={() => !c.disabled && setIntegrationId(c.id)}
                     disabled={c.disabled}
                   >
-                    <span className="channel-avatar">{providerLabel(c.identifier).slice(0, 2)}</span>
+                    <span className="channel-avatar">{providerInitials(c.identifier)}</span>
                     <span className="channel-text">
                       <b>{c.name || providerLabel(c.identifier)}</b>
                       <small>{providerLabel(c.identifier)}{c.disabled ? " · désactivée" : ""}</small>

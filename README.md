@@ -91,7 +91,7 @@ l'architecture ne change pas. R2 peut remplacer GitHub Releases de la même faç
    - moteur **HyperFrames** : composition HTML/GSAP + polices Anton/Inter/@fontsource, rendu Chromium, MP4 H.264/AAC ;
    - moteur **FFmpeg** : incrustation ASS (sous-titres karaoké, titre) ;
    - cover JPG extraite pour la vignette.
-7. **Publication** : dépôt GitHub Release `media-<projectId>` (assets `clip-N-<id>.mp4`, `cover-N-<id>.jpg`),
+7. **Publication** : dépôt GitHub Release `media-<projectId>` (assets `clip-N-<projectId>.mp4`, `cover-N-<projectId>.jpg`),
    puis `POST /api/runner/projects/:id/complete`. Les morceaux KV sont nettoyés.
 8. **Publication sociale** (optionnelle) : `POST /api/postiz/schedule` → upload du MP4 vers Postiz
    (`/upload`) puis `POST /posts` (`type: now | schedule`) avec les réglages par réseau.
@@ -113,8 +113,9 @@ l'architecture ne change pas. R2 peut remplacer GitHub Releases de la même faç
 - 3 projets actifs en file au maximum ;
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
 - rendu : compter 1 à 2 minutes par clip en moteur Signature (HyperFrames) sur un runner GitHub hébergé ;
-- les vidéos sources et transcriptions restent dans D1/KV (nettoyées après traitement) ; les clips finaux sont
-  dans les releases GitHub du dépôt (donc publics tant que le dépôt l'est).
+- les vidéos sources et transcriptions restent dans D1/KV : les morceaux importés sont supprimés à la fin du
+  projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
+  releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet.
 
 ---
 
@@ -125,9 +126,11 @@ Prérequis : Node 20+, un compte Cloudflare authentifié avec Wrangler (`npx wra
 ```bash
 npm install                    # dépendances du Worker + de l'interface
 (cd runner && npm install)     # dépendances du moteur de rendu (HyperFrames, fonts, GSAP)
-npm run dev                    # Vite (interface) — proxy /api vers le Worker en dev si configuré
+cp .dev.vars.example .dev.vars # secrets locaux pour `wrangler dev` (à compléter)
+npm run db:migrate:local       # crée les tables dans la D1 locale
 npm run build                  # typecheck + build de l'interface dans dist/
-npx wrangler dev               # Worker + assets en local
+npx wrangler dev               # Worker + assets + D1/KV/AI locaux sur http://127.0.0.1:8787
+npm run dev                    # (autre terminal) interface Vite sur http://localhost:5173, proxy /api → 8787
 npx wrangler deploy            # déploiement sur Cloudflare
 ```
 
@@ -222,6 +225,8 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 | Postiz 404 | Mauvaise adresse : Cloud `https://api.postiz.com`, self-hosted `https://votre-domaine` (CLIP & GO ajoute `/api/public/v1`). |
 | TikTok en privé | App TikTok non auditée : demandez l'audit « Content Posting API » dans le portail développeur. |
 | Clips non lisibles dans le navigateur | Vérifiez que le dépôt est bien public : les assets de release ne sont accessibles sans jeton que sur un dépôt public. |
+| « Téléchargement impossible depuis ce lien » / « bloque le téléchargement depuis le cloud » | YouTube ou un autre réseau refuse les requêtes venant d'une IP de datacenter. Téléchargez la vidéo en MP4 et utilisez « Importer un fichier ». Les liens directs `.mp4` sont pris en charge (yt-dlp puis téléchargement HTTP direct). |
+| « Envoi interrompu » après la fermeture de l'onglet | Un import resté bloqué plus de 2 h passe automatiquement en erreur et ne compte plus dans la file ; supprimez-le puis relancez l'import. |
 
 ---
 

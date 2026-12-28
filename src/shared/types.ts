@@ -22,6 +22,17 @@ export interface ProjectOptions {
   emoji?: boolean;
 }
 
+/** Statuts d'un projet encore en cours de traitement (file, upload, rendu…). */
+export const ACTIVE_CLIP_STATUSES: ClipStatus[] = [
+  "uploading",
+  "queued",
+  "claimed",
+  "downloading",
+  "transcribing",
+  "analyzing",
+  "rendering",
+];
+
 export const DEFAULT_OPTIONS: ProjectOptions = {
   captions: true,
   hook: true,

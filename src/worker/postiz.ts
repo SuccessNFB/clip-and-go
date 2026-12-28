@@ -13,14 +13,31 @@ export interface PostizConfig {
 export function resolvePostizBase(input: string): string {
   let raw = String(input || "").trim();
   if (!raw) raw = "https://api.postiz.com";
-  if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`;
+  if (/\s/.test(raw)) throw new Error("Adresse Postiz invalide : pas d'espace dans l'URL.");
+  const scheme = raw.match(/^([a-z][a-z0-9+.-]*):\/\//i);
+  if (scheme && !/^https?$/i.test(scheme[1])) {
+    throw new Error("Adresse Postiz invalide : utilisez une adresse https:// (ou http:// en local).");
+  }
+  if (!scheme) raw = `https://${raw}`;
   raw = raw.replace(/\/+$/, "");
-  if (/\/public\/v1$/i.test(raw)) return raw;
+  if (/\/public\/v1$/i.test(raw)) {
+    let already: URL;
+    try {
+      already = new URL(raw);
+    } catch {
+      throw new Error("Adresse Postiz invalide.");
+    }
+    if (!already.hostname) throw new Error("Adresse Postiz invalide.");
+    return raw;
+  }
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
-    throw new Error("URL Postiz invalide");
+    throw new Error("Adresse Postiz invalide.");
+  }
+  if (!url.hostname || !url.hostname.includes(".") && url.hostname !== "localhost") {
+    throw new Error("Adresse Postiz invalide : indiquez le domaine de votre instance (ex. https://postiz.mondomaine.com).");
   }
   if (url.hostname === "api.postiz.com") return `${url.origin}/public/v1`;
   return `${raw}/api/public/v1`;

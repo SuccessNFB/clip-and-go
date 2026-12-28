@@ -85,6 +85,7 @@ export default function CreatePage() {
     }
     setSubmitting(true);
     setUploadPct(0);
+    let createdId = "";
     try {
       const res = await api.projects.create({
         title: title.trim() || undefined,
@@ -102,6 +103,7 @@ export default function CreatePage() {
         options,
       });
       const id = res.project.id;
+      createdId = id;
       if (sourceTab === "upload" && file && res.upload) {
         await uploadFileChunks(id, file, res.upload.chunkSize, res.upload.chunks, setUploadPct);
         await api.projects.completeUpload(id);
@@ -111,8 +113,11 @@ export default function CreatePage() {
       }
       navigate(`/studio/projects/${id}`);
     } catch (e) {
+      // Import interrompu : on supprime le projet orphelin pour ne pas bloquer la file.
+      if (createdId) await api.projects.remove(createdId).catch(() => undefined);
       setError(e instanceof ApiError ? e.message : "Impossible de lancer le projet. Réessayez.");
       setSubmitting(false);
+      setUploadPct(0);
     }
   }
 
@@ -185,8 +190,9 @@ export default function CreatePage() {
                   />
                 </div>
                 <small className="field-hint">
-                  Compatible : YouTube, TikTok, Instagram, X, Vimeo, Twitch et liens directs .mp4. Si un réseau bloque
-                  le téléchargement, importez le fichier ci-contre.
+                  Liens gérés par yt-dlp (YouTube, TikTok, Instagram, X, Vimeo, Twitch…) et liens directs .mp4.
+                  Certaines plateformes bloquent les téléchargements depuis le cloud : dans ce cas, importez le fichier
+                  vidéo ci-contre.
                 </small>
               </div>
             ) : (

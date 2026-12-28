@@ -469,7 +469,7 @@ ${barCss}
 <script>
 window.__timelines = window.__timelines || {};
 (function () {
-  var DATA = ${JSON.stringify(data)};
+  var DATA = ${JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026")};
   var TITLE_ON = ${showTitle ? "true" : "false"};
   var CAPS_ON = ${showCaptions ? "true" : "false"};
   var PROG = document.getElementById("progFill");
@@ -601,7 +601,7 @@ export function buildAss({ duration, hook, groups, options, styleId }) {
   const accent = assColor(tok.activeBg);
   const white = "&H00FFFFFF";
   const title = wrapTitle(hook || "", 3);
-  const lines = title.lines.map((l) => l.join(" ")).join("\\N");
+  const lines = title.lines.map((l) => l.join(" ").replace(/[{}\\]/g, "")).join("\\N");
   const titleSize = Math.max(58, Math.min(92, title.fontSize - 24));
   const events = [];
   if (options.hook !== false && hook) {

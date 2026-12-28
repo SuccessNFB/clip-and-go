@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "deploy": "npm run build && wrangler deploy",
     "db:migrate": "wrangler d1 execute clip-and-go-db --remote --file=./migrations/0001_init.sql",
+    "db:migrate:local": "wrangler d1 execute clip-and-go-db --local --file=./migrations/0001_init.sql",
     "runner:worker": "node runner/worker.mjs"
   },
   "dependencies": {

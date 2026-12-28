@@ -2,9 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Icon, PlatformTag, STATUS_LABELS, StatusPill, StyleSwatch, formatDuration, timeAgo, useToast } from "../lib/ui";
-import type { Project } from "../shared/types";
-
-const ACTIVE = ["uploading", "queued", "claimed", "downloading", "transcribing", "analyzing", "rendering"];
+import { ACTIVE_CLIP_STATUSES, type Project } from "../shared/types";
 
 export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -28,7 +26,7 @@ export default function ProjectsPage() {
   }, [load]);
 
   useEffect(() => {
-    if (!projects || !projects.some((p) => ACTIVE.includes(p.status))) return;
+    if (!projects || !projects.some((p) => ACTIVE_CLIP_STATUSES.includes(p.status))) return;
     const t = window.setInterval(load, 4000);
     return () => window.clearInterval(t);
   }, [projects, load]);
@@ -87,7 +85,7 @@ export default function ProjectsPage() {
       ) : (
         <div className="proj-grid">
           {projects.map((p) => {
-            const isActive = ACTIVE.includes(p.status);
+            const isActive = ACTIVE_CLIP_STATUSES.includes(p.status);
             return (
               <article
                 key={p.id}

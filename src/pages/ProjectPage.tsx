@@ -5,9 +5,7 @@ import { Icon, PlatformTag, StatusPill, StyleSwatch, formatBytes, formatDuration
 import ClipCard from "../components/ClipCard";
 import ClipModal from "../components/ClipModal";
 import ScheduleModal from "../components/ScheduleModal";
-import type { Clip, ClipWithProject } from "../shared/types";
-
-const ACTIVE = ["uploading", "queued", "claimed", "downloading", "transcribing", "analyzing", "rendering"];
+import { ACTIVE_CLIP_STATUSES, type Clip, type ClipWithProject } from "../shared/types";
 
 const STEPS: { key: string; label: string; statuses: string[]; icon: string }[] = [
   { key: "prep", label: "Préparation", statuses: ["uploading", "queued", "claimed"], icon: "upload" },
@@ -56,7 +54,7 @@ export default function ProjectPage() {
 
   const status = detail?.project.status;
   useEffect(() => {
-    if (!status || !ACTIVE.includes(status)) return;
+    if (!status || !ACTIVE_CLIP_STATUSES.includes(status)) return;
     const t = window.setInterval(load, 3000);
     return () => window.clearInterval(t);
   }, [status, load]);
@@ -153,7 +151,7 @@ export default function ProjectPage() {
   }
 
   const p = detail.project;
-  const isActive = ACTIVE.includes(p.status);
+  const isActive = ACTIVE_CLIP_STATUSES.includes(p.status);
   const currentStep = Math.max(0, STEPS.findIndex((s) => s.statuses.includes(p.status)));
   const transcript = p.transcript || [];
   const transcriptShown = showAllTranscript ? transcript : transcript.slice(0, 120);

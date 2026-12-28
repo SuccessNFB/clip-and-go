@@ -70,7 +70,3 @@ export async function checkPassword(input: string, expected: string | undefined)
   if (!expected) return false;
   return safeEqual(input || "", expected);
 }
-
-export function hmacHex(secret: string, data: string): Promise<string> {
-  return hmac(secret, data);
-}
