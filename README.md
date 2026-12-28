@@ -10,7 +10,8 @@ CLIP & GO analyse une vidéo (lien ou fichier importé), transcrit chaque mot av
 à fort potentiel avec un LLM, rend des clips 1080×1920 sous-titrés mot-à-mot et permet de les publier sur
 TikTok, Instagram Reels, YouTube Shorts, X, LinkedIn… via Postiz.
 
-Tout tourne dans le cloud. Rien à installer sur votre ordinateur.
+Le studio tourne dans le cloud (Cloudflare, plan gratuit). Le rendu des clips se fait sur **votre Mac** via un
+moteur local en un clic, **sans GitHub Actions** — voir [docs/MOTEUR-LOCAL.md](docs/MOTEUR-LOCAL.md).
 
 ---
 
@@ -50,7 +51,7 @@ option « Sans voix-off », Remotion 4K, WhisperX / earshot / Openverse) : [docs
 
 ---
 
-## 2. Architecture (100 % cloud, 100 % open-source)
+## 2. Architecture (studio cloud, rendu local sur votre Mac, 100 % open-source)
 
 ```
 ┌────────────────────────────── Cloudflare Worker « clip-and-go » ─────────────────────────────┐
@@ -61,29 +62,42 @@ option « Sans voix-off », Remotion 4K, WhisperX / earshot / Openverse) : [docs
 │                                 ├── Workers AI : Whisper large-v3-turbo (transcription)        │
 │                                 └── Workers AI : gpt-oss-120b (analyse, secours llama-3.3-70b) │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
-              │ déclenche (workflow_dispatch)                     ▲ API runner (Bearer secret)
-              ▼                                                    │
-┌──────────────────────── GitHub Actions « render-worker.yml » ─────────────────────────────────┐
-│  runner/worker.mjs : claim → téléchargement (yt-dlp ou KV) → transcription → analyse → rendu   │
+              │ API runner (Bearer LOCAL_RUNNER_SECRET)          ▲ ping / claim / heartbeat
+              ▼                                                   │
+┌──────────────── Moteur local sur votre Mac (prioritaire, sans GitHub Actions) ───────────────┐
+│  runner/local.mjs : agent en veille (127.0.0.1:4389) + runner/worker.mjs en mode local        │
+│  claim → téléchargement (yt-dlp ou KV) → transcription → analyse → rendu                      │
 │  runner/lib/render.mjs : FFmpeg (base 9:16) + Remotion (habillage 4K), HyperFrames ou ASS     │
-│  publication des MP4 + covers en GitHub Releases publiques (tag media-<projectId>)             │
+│  publication des MP4 + covers via `gh` en GitHub Releases publiques (tag media-<projectId>)   │
+└───────────────────────────────────────────────────────────────────────────────────────────────┘
+              │ (secours optionnel : moteur local désactivé, clone neuf)
+              ▼
+┌──────────────────────── GitHub Actions « render-worker.yml » (optionnel) ─────────────────────┐
+│  même runner/worker.mjs en mode cloud, même rendu, même publication Releases                   │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
               │
               ▼
         Postiz (Cloud ou self-hosted) ──► TikTok · Instagram · YouTube · X · LinkedIn · …
 ```
 
-### Le rendu : gratuit et automatique (rien à payer)
+### Le rendu : gratuit, sur votre Mac, sans GitHub Actions
 
-CLIP & GO tourne uniquement sur des offres **gratuites** : le Worker, D1, KV et Workers AI sont sur le plan Free
-de Cloudflare ; le rendu (FFmpeg + Remotion + HyperFrames + WhisperX + earshot) tourne dans **GitHub Actions**, gratuit sur
-un dépôt public ; les MP4 sont stockés dans les **GitHub Releases** du dépôt.
+CLIP & GO tourne uniquement sur des offres **gratuites** : le Worker, D1, KV et Workers AI restent sur le plan Free
+de Cloudflare ; le rendu (FFmpeg + Remotion + HyperFrames) tourne sur **votre Mac** grâce à l'agent local
+`runner/local.mjs`, sans minutes GitHub Actions et sans plan payant Cloudflare. Les MP4 restent stockés dans les
+**GitHub Releases** publiques du dépôt (publication par `gh`, connexion du Mac).
 
-**Vous n'avez rien à payer, rien à installer et rien à lancer à la main.** Chaque génération réveille le moteur
-automatiquement (`workflow_dispatch`) et le studio suit l'avancement en direct : compter 3 à 4 minutes pour la
-première génération (installation des outils Python, mise en cache ensuite) puis environ 3 minutes par
-génération. Un **watchdog fiable** (Cron Trigger Cloudflare, toutes les 5 minutes) reprend automatiquement tout
-projet bloqué — voir ci-dessous.
+Installation une seule fois : `bash scripts/setup-local-runner.sh` puis `bash scripts/install-local-agent.sh`
+(LaunchAgent, démarrage à l'ouverture de session) ou double-clic sur `demarrer-moteur-local.command`. Ensuite le
+studio affiche « Moteur local — Prêt sur ce Mac » et chaque génération démarre en quelques secondes. Guide complet :
+[docs/MOTEUR-LOCAL.md](docs/MOTEUR-LOCAL.md).
+
+Dès que l'agent local se présente (`GET /api/runner/ping?mode=local`, Bearer `LOCAL_RUNNER_SECRET`), le Worker
+enregistre `runner_mode=local` et `local_runner_enabled=1` : `triggerRunner()` et le watchdog ne lancent plus aucun
+workflow GitHub. Si le Mac est éteint ou l'agent arrêté, le studio le dit clairement (« Moteur local arrêté : lancez
+« CLIP & GO Moteur local » sur votre Mac ») au lieu de réveiller GitHub Actions. Retour à GitHub Actions :
+`bash scripts/revert-github-actions.sh`. Sur un clone neuf sans agent local, le comportement GitHub Actions précédent
+reste le défaut.
 
 ### Reprise automatique des projets bloqués (watchdog)
 
@@ -105,6 +119,10 @@ Le déclenchement planifié GitHub Actions (`schedule`) a été retiré : il peu
    relance `workflow_dispatch` ; sinon il réveille simplement le workflow. Un runner sain qui travaille sur un autre
    projet (verrou vivant) n'est jamais interrompu.
 
+Quand le moteur local est activé (`local_runner_enabled=1`), le watchdog **ne contacte jamais l'API GitHub** : les
+projets en file sont réclamés par l'agent local tout seul ; le watchdog se contente de signaler « runner actif »,
+« moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac » ou « moteur local en ligne mais inactif ».
+
 La reprise a lieu au passage suivant du watchdog (toutes les 5 min ; un léger retard Cloudflare est possible) ;
 quand un runner doit être relancé, s'y ajoute le démarrage GitHub Actions (2 à 4 min). Le dernier passage est
 conservé dans la table `settings` (`watchdog_last_run`, `watchdog_last_dispatch`, `watchdog_last_status`) et exposé
@@ -116,14 +134,15 @@ temps CPU limités). Les Conteneurs Cloudflare demandent le plan payant Workers 
 nécessaire**. Le dossier `vendor/hyperframes-cloudflare-template` reste disponible pour plus tard, si vous
 voulez un jour tout regrouper chez Cloudflare. Un hébergement de type Freebuff Sites (Worker + D1/R2) ne
 conviendrait pas non plus : il n'exécute ni FFmpeg/Chromium ni Workers AI ; le Worker Cloudflare (gratuit) reste
-le cerveau du studio et GitHub Actions son moteur de rendu.
+le cerveau du studio et le moteur local (Mac) son moteur de rendu, GitHub Actions restant un secours optionnel.
 
 ### Cycle de vie d'un projet
 
 1. **Création** : `POST /api/projects` (lien) ou import par morceaux de 8 Mo (`PUT /api/projects/:id/upload/:index`
-   → KV → `POST …/upload/complete`). Le Worker réveille le workflow GitHub Actions (`workflow_dispatch`,
-   jeton `GITHUB_DISPATCH_TOKEN`) ; si l'appel échoue, le watchdog Cloudflare (toutes les 5 min) le relance. Le
-   bouton « Réessayer » du studio relance un projet en erreur.
+   → KV → `POST …/upload/complete`). Le projet est mis en file ; le moteur local le réclame en quelques secondes. Si
+   le moteur local est désactivé, le Worker réveille le workflow GitHub Actions (`workflow_dispatch`, jeton
+   `GITHUB_DISPATCH_TOKEN`) et le watchdog Cloudflare (toutes les 5 min) le relance si besoin. Le bouton
+   « Réessayer » du studio relance un projet en erreur.
 2. **Claim** : le runner appelle `POST /api/runner/claim` (verrou 30 min, 3 tentatives max).
 3. **Source** : téléchargement par `yt-dlp` (3 stratégies) ou reconstruction depuis les morceaux KV.
 4. **Transcription** : audio extrait en segments de ~10 min, envoyés à `POST /api/runner/projects/:id/transcribe`
@@ -163,7 +182,8 @@ le cerveau du studio et GitHub Actions son moteur de rendu.
 
 - 3 projets actifs en file au maximum ;
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
-- rendu : compter environ 2 à 4 minutes par clip de 20 s et 4 à 6 minutes pour 30 s avec Remotion Motion 4K (2160×3840 supersamplé, + ~1 min de préparation du bundle par session) sur un runner GitHub hébergé ; 1 à 2 minutes avec HyperFrames (le bundle Remotion est réutilisé pour tous les clips d'une session) ;
+- **moteur local (Mac)** : le Mac doit être allumé et l'agent lancé (LaunchAgent ou `.command`) ; `whisperx` absent → transcription par Workers AI Whisper (gratuit) ; `yt-dlp` absent → imports par lien indisponibles tant qu'il n'est pas installé (`brew install yt-dlp`), les imports de fichiers et campagnes fonctionnent ;
+- rendu : sur ce Mac, quelques minutes par clip avec Remotion Motion 4K (2160×3840 supersamplé, bundle mis en cache par session) ; sur un runner GitHub hébergé (secours), compter 2 à 4 minutes par clip de 20 s et 4 à 6 minutes pour 30 s, 1 à 2 minutes avec HyperFrames ;
 - les vidéos sources et transcriptions restent dans D1/KV : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
   releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet ;
@@ -205,7 +225,7 @@ node test-local.mjs /chemin/vers/source.mp4 /chemin/vers/words.json neon remotio
 | KV | `UPLOADS` (morceaux d'import avec TTL 7 jours ; stockage privé des campagnes : `cup/<campagne>/<fichier>/<morceau>` sans expiration et manifestes `manifest/<projet>`) |
 | Workers AI | binding `AI` — Whisper `@cf/openai/whisper-large-v3-turbo`, LLM `@cf/openai/gpt-oss-120b` (secours `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) |
 | Stockage clips | GitHub Releases de `SuccessNFB/clip-and-go` (tag `media-<projectId>`) |
-| Cron Trigger (watchdog) | `wrangler.jsonc` → `triggers.crons` : `*/5 * * * *` (reprise des projets bloqués, réveil du workflow) |
+| Cron Trigger (watchdog) | `wrangler.jsonc` → `triggers.crons` : `*/5 * * * *` (reprise des projets bloqués ; en mode local, aucun appel GitHub) |
 
 Secrets du Worker (`npx wrangler secret put NOM`) :
 
@@ -213,8 +233,9 @@ Secrets du Worker (`npx wrangler secret put NOM`) :
 | --- | --- |
 | `STUDIO_PASSWORD` | Code d'accès unique au studio |
 | `SESSION_SECRET` | Clé HMAC des cookies de session (30 jours) |
-| `RUNNER_SECRET` | Jeton Bearer partagé avec le moteur de rendu (`/api/runner/*`) |
-| `GITHUB_DISPATCH_TOKEN` | Jeton GitHub pour `workflow_dispatch` sur `render-worker.yml` |
+| `RUNNER_SECRET` | Jeton Bearer du runner cloud / GitHub Actions (`/api/runner/*`) |
+| `LOCAL_RUNNER_SECRET` | Jeton Bearer dédié au moteur local (Mac), également accepté sur `/api/runner/*` (additif) |
+| `GITHUB_DISPATCH_TOKEN` | Jeton GitHub pour `workflow_dispatch` sur `render-worker.yml` (secours si moteur local désactivé) |
 
 Variables du dépôt GitHub (Actions) :
 
@@ -234,7 +255,10 @@ npm run typecheck              # tsc --noEmit
 npm run test:compliance        # conformité campagne stricte (aucun LLM / TTS / recadrage IA)
 npm run test:watchdog          # reprise automatique des projets bloqués (watchdog Cloudflare)
 npm run deploy                 # build + wrangler deploy (enregistre aussi le Cron Trigger)
-gh workflow run render-worker.yml -R SuccessNFB/clip-and-go   # réveiller le moteur manuellement
+bash scripts/setup-local-runner.sh   # configure le moteur local (secret LOCAL_RUNNER_SECRET + activation)
+bash scripts/install-local-agent.sh # démarre le moteur local à l'ouverture de session (LaunchAgent)
+bash scripts/revert-github-actions.sh # revient au moteur GitHub Actions
+gh workflow run render-worker.yml -R SuccessNFB/clip-and-go   # secours : réveiller le workflow manuellement
 ```
 
 ---
@@ -256,9 +280,9 @@ Routes studio (cookie de session requis) :
 - `GET/POST /api/campaigns` · `GET/PUT/DELETE /api/campaigns/:id` · `POST /api/campaigns/:id/generate`
 - `POST /api/campaigns/:id/files` · `PUT /api/campaigns/:id/files/:fileId/chunks/:index` · `POST …/complete` · `DELETE …/files/:fileId` · `GET /api/campaigns/:id/files/:fileId/content`
 
-Routes runner (Bearer `RUNNER_SECRET`) :
+Routes runner (Bearer `RUNNER_SECRET` ou `LOCAL_RUNNER_SECRET`) :
 
-- `GET /api/runner/ping` · `POST /api/runner/claim` · `POST /api/runner/watchdog` (passage manuel du watchdog)
+- `GET /api/runner/ping?mode=local` (le mode local active `local_runner_enabled=1`) · `POST /api/runner/claim` · `POST /api/runner/watchdog` (passage manuel du watchdog)
 - `GET /api/runner/projects/:id/source?chunk=N`
 - `POST /api/runner/projects/:id/progress` · `/transcribe` · `/tts` · `/analyze` · `/complete` · `/fail`
   (`/tts` → `403` sur campagne stricte ou « Sans voix-off » ; `/analyze` force le mode extractif sans LLM en campagne stricte)
@@ -269,7 +293,8 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 ## 6. Sécurité & données
 
 - Un seul code d'accès studio ; cookie `HttpOnly`, `SameSite=Lax`, `Secure`, signé HMAC-SHA256, valable 30 jours.
-- Les routes `/api/runner/*` exigent `Authorization: Bearer <RUNNER_SECRET>`.
+- Les routes `/api/runner/*` exigent `Authorization: Bearer <RUNNER_SECRET>` ou `<LOCAL_RUNNER_SECRET>` (comparaison à temps constant).
+- Le serveur de contrôle du moteur local écoute uniquement sur `127.0.0.1:4389`, vérifie l'origine des POST et limite le CORS au studio (prod + dev local) ; `.runner-local.env` est ignoré par git (`chmod 600`).
 - La clé API Postiz et les chaînes sont stockées dans la table D1 `settings`, jamais renvoyées au navigateur.
 - Les imports sont supprimés du KV après traitement (et à la suppression du projet).
 - Les campagnes (brief, comptes, liens Drive, rushes, références, preuves, manifestes) sont stockées uniquement dans

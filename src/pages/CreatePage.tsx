@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError, uploadFileChunks } from "../lib/api";
+import { wakeLocalRunner } from "../lib/localRunner";
 import { Icon, Spinner, StyleSwatch, formatBytes, useToast } from "../lib/ui";
 import { DURATIONS, ENGINES_META, PLATFORMS, STYLES, engineLabel, type EngineId, type PlatformId, type StatusInfo, type StyleId } from "../shared/types";
 
@@ -107,10 +108,12 @@ export default function CreatePage() {
       if (sourceTab === "upload" && file && res.upload) {
         await uploadFileChunks(id, file, res.upload.chunkSize, res.upload.chunks, setUploadPct);
         await api.projects.completeUpload(id);
-        toast("Vidéo envoyée ! Le moteur cloud démarre le traitement.", "success");
+        toast("Vidéo envoyée ! Le moteur de rendu prend le relais.", "success");
       } else {
-        toast("Projet créé ! Le moteur cloud démarre le traitement.", "success");
+        toast("Projet créé ! Le moteur de rendu prend le relais.", "success");
       }
+      // Réveille le moteur local (Mac) s'il tourne ; sinon le Worker/watchdog s'en charge.
+      void wakeLocalRunner();
       navigate(`/studio/projects/${id}`);
     } catch (e) {
       // Import interrompu : on supprime le projet orphelin pour ne pas bloquer la file.
@@ -141,7 +144,7 @@ export default function CreatePage() {
           <span className="kicker">Studio · Nouveau projet</span>
           <h1 className="page-title">Créer des clips</h1>
           <p className="page-sub">
-            Un lien ou un fichier, quelques réglages, et le moteur cloud transforme votre longue vidéo en clips courts
+            Un lien ou un fichier, quelques réglages, et le moteur de rendu transforme votre longue vidéo en clips courts
             prêts à publier.
           </p>
         </div>

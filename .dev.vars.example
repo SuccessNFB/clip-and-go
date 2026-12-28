@@ -2,4 +2,6 @@
 STUDIO_PASSWORD=choisissez-un-code-acces
 SESSION_SECRET=chaine-aleatoire-de-64-caracteres-hex
 RUNNER_SECRET=chaine-aleatoire-de-64-caracteres-hex
+# Optionnel : jeton dédié au moteur local (Mac), créé par scripts/setup-local-runner.sh
+# LOCAL_RUNNER_SECRET=chaine-aleatoire-de-64-caracteres-hex
 GITHUB_DISPATCH_TOKEN=jeton-github-avec-scope-workflow

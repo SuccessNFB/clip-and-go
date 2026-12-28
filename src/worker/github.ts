@@ -4,6 +4,8 @@
 // privé Cloudflare (D1 + KV).
 
 import type { Bindings } from "./env";
+import { RUNNER_OFFLINE_MS } from "./constants";
+import { getSettings } from "./settings";
 
 export function githubRepo(env: Bindings): string {
   return env.GITHUB_REPO || "SuccessNFB/clip-and-go";
@@ -19,10 +21,22 @@ export function ghHeaders(env: Bindings, extra: Record<string, string> = {}): Re
   };
 }
 
-/** Réveille le workflow GitHub Actions de rendu (workflow_dispatch sur main). */
+/**
+ * Réveille le moteur de rendu.
+ * - Moteur local (Mac) configuré : on ne lance jamais GitHub Actions ; on confirme s'il est en ligne,
+ *   sinon on explique qu'il faut lancer « CLIP & GO Moteur local » sur le Mac.
+ * - Sinon : workflow_dispatch sur le workflow GitHub Actions de rendu.
+ */
 export async function triggerRunner(env: Bindings): Promise<{ ok: boolean; detail?: string }> {
+  const settings = await getSettings(env);
+  if (settings.local_runner_enabled === "1") {
+    const lastSeen = Number(settings.runner_last_seen || 0);
+    const localOnline = settings.runner_mode === "local" && lastSeen > 0 && Date.now() - lastSeen < RUNNER_OFFLINE_MS;
+    if (localOnline) return { ok: true, detail: "Moteur local actif : rendu sur votre Mac." };
+    return { ok: false, detail: "Moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac." };
+  }
   if (!env.GITHUB_DISPATCH_TOKEN) {
-    return { ok: false, detail: "Jeton GitHub non configuré (GITHUB_DISPATCH_TOKEN) : le moteur ne peut pas être réveillé." };
+    return { ok: false, detail: "Jeton GitHub non configuré : le moteur local (Mac) prend le relais s'il est lancé." };
   }
   const repo = githubRepo(env);
   try {

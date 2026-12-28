@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
+import { wakeLocalRunner } from "../lib/localRunner";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
 import BriefFields, { briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import { ACTIVE_CLIP_STATUSES, engineLabel, type CampaignDetail, type CampaignFile } from "../shared/types";
@@ -178,11 +179,16 @@ export default function CampaignPage() {
     setGenerating(true);
     try {
       const res = await api.campaigns.generate(id);
+      const detail = res.dispatch?.detail || "";
+      const local = /local|Mac/i.test(detail);
+      if (res.dispatch?.ok) void wakeLocalRunner();
       toast(
         res.dispatch?.ok
-          ? "Génération lancée ! Le moteur cloud démarre le rendu."
-          : res.dispatch?.detail
-            ? `Génération en file : ${res.dispatch.detail}`
+          ? local
+            ? "Génération lancée ! Le rendu démarre sur votre Mac."
+            : "Génération lancée ! Le moteur démarre le rendu."
+          : detail
+            ? `Génération en file : ${detail}`
             : "Génération en file : le moteur démarre au prochain passage du watchdog (toutes les 5 min).",
         res.dispatch?.ok ? "success" : "info",
       );

@@ -347,6 +347,74 @@ try {
     assert.equal(lastStatus(state).failed, 1);
   });
 
+  await check("ping local : LOCAL_RUNNER_SECRET accepté, active le mode local ; jeton invalide refusé", async () => {
+    const state = makeState();
+    installFetch(state);
+    const env = { ...makeEnv(state), LOCAL_RUNNER_SECRET: "local-secret" };
+    const bad = await worker.fetch(
+      new Request("https://example.test/api/runner/ping?mode=local", { headers: { authorization: "Bearer mauvais" } }),
+      env,
+      { waitUntil() {} },
+    );
+    assert.equal(bad.status, 401);
+    assert.equal(state.settings.local_runner_enabled, undefined);
+    const ok = await worker.fetch(
+      new Request("https://example.test/api/runner/ping?mode=local", { headers: { authorization: "Bearer local-secret" } }),
+      env,
+      { waitUntil() {} },
+    );
+    assert.equal(ok.status, 200);
+    assert.equal(state.settings.local_runner_enabled, "1");
+    assert.equal(state.settings.runner_mode, "local");
+    assert.ok(Number(state.settings.runner_last_seen) > 0);
+  });
+
+  await check("moteur local activé mais arrêté → aucun appel GitHub, projet en file, message explicite", async () => {
+    const state = makeState();
+    state.settings.local_runner_enabled = "1";
+    state.settings.runner_mode = "local";
+    state.settings.runner_last_seen = String(Date.now() - 5 * 60 * 1000);
+    state.projects.push(project("p1"));
+    installFetch(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.runsCalls, 0);
+    assert.equal(state.dispatches, 0);
+    assert.equal(state.cancels, 0);
+    assert.equal(state.projects[0].status, "queued");
+    assert.match(lastStatus(state).detail, /moteur local arrêté/);
+  });
+
+  await check("moteur local actif avec projet en file → pas de dispatch GitHub", async () => {
+    const state = makeState();
+    state.settings.local_runner_enabled = "1";
+    state.settings.runner_mode = "local";
+    state.settings.runner_last_seen = String(Date.now() - 10_000);
+    state.projects.push(project("p1"));
+    installFetch(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.runsCalls, 0);
+    assert.equal(state.dispatches, 0);
+    assert.equal(lastStatus(state).detail, "runner actif");
+  });
+
+  await check("moteur local en ligne mais inactif (projet en attente > 90 s) → pas de GitHub, message dédié", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.settings.local_runner_enabled = "1";
+    state.settings.runner_mode = "local";
+    state.settings.runner_last_seen = String(now - 10_000);
+    state.projects.push(project("p1", { status: "queued", updated_at: now - 120_000 }));
+    installFetch(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.runsCalls, 0);
+    assert.equal(state.dispatches, 0);
+    assert.equal(state.cancels, 0);
+    assert.match(lastStatus(state).detail, /moteur local en ligne mais inactif/);
+  });
+
   await check("route POST /api/runner/watchdog : 401 sans jeton, 200 avec RUNNER_SECRET", async () => {
     const state = makeState();
     state.projects.push(project("p1"));

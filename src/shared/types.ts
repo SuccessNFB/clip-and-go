@@ -304,7 +304,7 @@ export interface ScheduledPost {
 export interface StatusInfo {
   appName: string;
   appUrl: string;
-  runner: { online: boolean; lastSeen: number | null };
+  runner: { online: boolean; lastSeen: number | null; mode?: "local" | "cloud"; localEnabled?: boolean };
   postiz: { configured: boolean; base: string; channels: PostizIntegration[] };
   github: { dispatchConfigured: boolean; repo: string };
   /** Watchdog Cloudflare (Cron Trigger toutes les 5 min) : dernier passage et dernière reprise. */

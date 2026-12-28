@@ -27,7 +27,9 @@ import {
 import type { Bindings, Row } from "./env";
 import { registerCampaignRoutes } from "./campaigns";
 import { base64ToBytes, bytesToBase64, triggerRunner } from "./github";
-import { RUNNER_OFFLINE_MS, requeueStaleProjects, runWatchdog } from "./watchdog";
+import { ACTIVE_STATUSES, RUNNER_OFFLINE_MS } from "./constants";
+import { deleteSetting, getSettings, setSetting } from "./settings";
+import { requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
 import {
   checkPassword,
@@ -64,7 +66,7 @@ const app = new Hono<{ Bindings: Bindings }>();
 // Mappers & settings
 // ---------------------------------------------------------------------------
 
-const ACTIVE_STATUSES = ["uploading", "queued", "claimed", "downloading", "transcribing", "analyzing", "rendering"];
+
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
 const STYLES: StyleId[] = ["neon", "clean", "emerald", "street"];
 const ENGINES: EngineId[] = ["remotion", "hyperframes", "ffmpeg"];
@@ -127,25 +129,6 @@ function mapClip(r: Row): Clip {
     sizeBytes: r.size_bytes != null ? Number(r.size_bytes) : null,
     createdAt: Number(r.created_at ?? 0),
   };
-}
-
-async function getSettings(env: Bindings): Promise<Record<string, string>> {
-  const { results } = await env.DB.prepare("SELECT key, value FROM settings").all<{ key: string; value: string }>();
-  const out: Record<string, string> = {};
-  for (const row of results || []) out[row.key] = row.value;
-  return out;
-}
-
-async function setSetting(env: Bindings, key: string, value: string): Promise<void> {
-  await env.DB.prepare(
-    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-  )
-    .bind(key, value, nowMs())
-    .run();
-}
-
-async function deleteSetting(env: Bindings, key: string): Promise<void> {
-  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
 }
 
 function chunkSizeBytes(env: Bindings): number {
@@ -731,7 +714,12 @@ app.get("/api/status", async (c) => {
   const info: StatusInfo = {
     appName: env.APP_NAME,
     appUrl: env.APP_URL,
-    runner: { online: lastSeen ? Date.now() - lastSeen < RUNNER_OFFLINE_MS : false, lastSeen },
+    runner: {
+      online: lastSeen ? Date.now() - lastSeen < RUNNER_OFFLINE_MS : false,
+      lastSeen,
+      mode: s.runner_mode === "local" ? "local" : "cloud",
+      localEnabled: s.local_runner_enabled === "1",
+    },
     postiz: {
       configured: Boolean(s.postiz_key),
       base: postizBaseFromSettings(s),
@@ -766,7 +754,9 @@ app.post("/api/dispatch", async (c) => {
 app.use("/api/runner/*", async (c, next) => {
   const auth = c.req.header("authorization") || "";
   const token = auth.replace(/^Bearer\s+/i, "").trim();
-  if (!c.env.RUNNER_SECRET || !(await safeEqual(token, c.env.RUNNER_SECRET))) {
+  const okCloud = Boolean(c.env.RUNNER_SECRET) && (await safeEqual(token, c.env.RUNNER_SECRET as string));
+  const okLocal = Boolean(c.env.LOCAL_RUNNER_SECRET) && (await safeEqual(token, c.env.LOCAL_RUNNER_SECRET as string));
+  if (!token || (!okCloud && !okLocal)) {
     return error("Runner non autorisé.", 401);
   }
   await next();
@@ -791,9 +781,14 @@ async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<
 
 app.get("/api/runner/ping", async (c) => {
   const now = nowMs();
+  const mode = c.req.query("mode") === "local" ? "local" : "cloud";
   await setSetting(c.env, "runner_last_seen", String(now));
+  await setSetting(c.env, "runner_mode", mode);
+  // Dès qu'un moteur local (Mac) se présente, le studio ne dépend plus de GitHub Actions :
+  // les projets en file sont pris par ce moteur, et le watchdog ne réveille plus le workflow.
+  if (mode === "local") await setSetting(c.env, "local_runner_enabled", "1");
   const counts = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'queued'").first<{ n: number }>();
-  return json({ ok: true, now, queued: Number(counts?.n ?? 0) });
+  return json({ ok: true, now, mode, queued: Number(counts?.n ?? 0) });
 });
 
 // Passage manuel du watchdog (même logique que le Cron Trigger Cloudflare toutes les 5 min).

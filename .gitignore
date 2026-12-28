@@ -8,6 +8,8 @@ dist/
 .DS_Store
 runner/node_modules/
 runner/.cache/
+.runner-local.env
+.runner-local/
 runner/tmp/
 vendor/
 /scratch/

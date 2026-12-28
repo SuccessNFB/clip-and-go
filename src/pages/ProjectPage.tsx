@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, type ProjectDetail } from "../lib/api";
+import { wakeLocalRunner } from "../lib/localRunner";
 import { Icon, PlatformTag, StatusPill, StyleSwatch, formatBytes, formatDuration, timeAgo, useToast } from "../lib/ui";
 import ClipCard from "../components/ClipCard";
 import ClipModal from "../components/ClipModal";
@@ -75,8 +76,19 @@ export default function ProjectPage() {
   async function wakeEngine() {
     setBusy("wake");
     try {
+      // Moteur local (Mac) d'abord : réveil immédiat via 127.0.0.1. Sinon, dispatch Worker.
+      if (await wakeLocalRunner()) {
+        toast("Moteur local réveillé : le rendu démarre sur ce Mac.", "success");
+        load();
+        return;
+      }
       const res = await api.dispatch();
-      toast(res.ok ? "Moteur cloud réveillé. Il démarre dans quelques secondes." : res.detail || "Le moteur démarrera au prochain passage du watchdog (toutes les 5 min).", res.ok ? "success" : "info");
+      toast(
+        res.ok
+          ? res.detail || "Moteur réveillé. Il démarre dans quelques secondes."
+          : res.detail || "Le moteur démarrera au prochain passage du watchdog (toutes les 5 min).",
+        res.ok ? "success" : "info",
+      );
       load();
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : "Impossible de réveiller le moteur.";

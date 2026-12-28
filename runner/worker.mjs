@@ -10,6 +10,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   buildUtterances,
   probe,
@@ -27,21 +28,53 @@ import {
 } from "./lib/campaign.mjs";
 import { buildSfxBank, sfxCuesForClip } from "./lib/sfx.mjs";
 
+// Mode "local" : agent lancé sur le Mac de l'utilisateur (voir runner/local.mjs).
+// Il reste en veille, ne s'arrête jamais pour inactivité et peut être réveillé par /render.
+const RUNNER_MODE = process.env.RUNNER_MODE === "local" ? "local" : "cloud";
+const LOCAL_MODE = RUNNER_MODE === "local";
 const APP_URL = (process.env.APP_URL || "https://clip-and-go.fagebisson-nollan.workers.dev").replace(/\/+$/, "");
 const RUNNER_SECRET = process.env.RUNNER_SECRET || "";
 const GITHUB_REPO = process.env.GITHUB_REPO || "SuccessNFB/clip-and-go";
 const MAX_SOURCE_MIN = Number(process.env.MAX_SOURCE_MIN || 45);
-const MAX_RUN_SECONDS = Number(process.env.MAX_RUN_SECONDS || 540);
-const IDLE_EXIT_SECONDS = Number(process.env.IDLE_EXIT_SECONDS || 60);
+// 0 = illimité (mode local). En cloud, une session GitHub Actions s'arrête après 540 s / 60 s d'inactivité.
+const MAX_RUN_SECONDS = Number(process.env.MAX_RUN_SECONDS || (LOCAL_MODE ? 0 : 540));
+const IDLE_EXIT_SECONDS = Number(process.env.IDLE_EXIT_SECONDS || (LOCAL_MODE ? 0 : 60));
 const AUDIO_CHUNK_SEC = 420;
 const QUALITY = process.env.HYPERFRAMES_QUALITY || "looks";
-const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || "local")}`;
+const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || (LOCAL_MODE ? "mac" : "local"))}`;
 
 function log(...args) {
   console.log(`[${new Date().toISOString()}] [${WORKER_ID}]`, ...args);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let workerState = { running: false, activeProject: null, processed: 0, startedAt: 0 };
+const wakeResolvers = [];
+
+/** Réveille immédiatement la boucle de claim (utilisé par le serveur de contrôle local). */
+export function wakeWorker() {
+  for (const resolve of wakeResolvers.splice(0)) resolve();
+}
+
+export function getWorkerState() {
+  return { ...workerState, mode: RUNNER_MODE };
+}
+
+/** Attente interruptible par wakeWorker(). */
+function pause(ms) {
+  return new Promise((resolve) => {
+    let timer;
+    const done = () => {
+      clearTimeout(timer);
+      const i = wakeResolvers.indexOf(done);
+      if (i >= 0) wakeResolvers.splice(i, 1);
+      resolve();
+    };
+    timer = setTimeout(done, ms);
+    wakeResolvers.push(done);
+  });
+}
 
 class UserError extends Error {}
 
@@ -307,9 +340,17 @@ async function transcribeAll(project, chunks) {
 // ---------------------------------------------------------------------------
 
 async function gh(args, opts = {}) {
+  // En local, gh utilise sa connexion (trousseau macOS) : on ne met pas GH_TOKEN vide.
+  const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "";
+  const env = { ...process.env };
+  if (token) env.GH_TOKEN = token;
+  else {
+    delete env.GH_TOKEN;
+    delete env.GITHUB_TOKEN;
+  }
   return run("gh", args, {
     allowFail: true,
-    env: { ...process.env, GH_TOKEN: process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "" },
+    env,
     timeoutMs: 6 * 60 * 1000,
     ...opts,
   });
@@ -847,58 +888,74 @@ async function processCampaignJob(project) {
   }
 }
 
-async function main() {
+export async function startWorker() {
+  if (workerState.running) return;
   if (!RUNNER_SECRET) {
-    console.error("RUNNER_SECRET manquant : impossible de joindre le Worker.");
-    process.exit(1);
+    throw new Error("RUNNER_SECRET manquant : impossible de joindre le Worker.");
   }
-  log(`moteur prêt — app=${APP_URL} repo=${GITHUB_REPO}`);
-  await api("/api/runner/ping", { allowFail: true });
+  workerState = { running: true, activeProject: null, processed: 0, startedAt: Date.now() };
+  const pingPath = `/api/runner/ping?mode=${RUNNER_MODE}`;
+  log(`moteur prêt (${RUNNER_MODE}) — app=${APP_URL} repo=${GITHUB_REPO}`);
+  await api(pingPath, { allowFail: true });
   // Heartbeat : le Worker sait que le runner est vivant pendant un long rendu.
   // Le watchdog ne reprend un projet actif que si le runner a vraiment disparu.
   const heartbeat = setInterval(() => {
-    api("/api/runner/ping", { allowFail: true }).catch(() => {});
+    api(pingPath, { allowFail: true }).catch(() => {});
   }, 45000);
   heartbeat.unref?.();
   const startedAt = Date.now();
-  let processed = 0;
   let lastJobAt = Date.now();
-  while (true) {
-    let claim = null;
-    try {
-      claim = await api("/api/runner/claim", { method: "POST", body: {} });
-    } catch (e) {
-      log("claim erreur", e.message);
-      if (Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
-        log("fin de session (API injoignable)");
+  try {
+    while (true) {
+      let claim = null;
+      try {
+        claim = await api("/api/runner/claim", { method: "POST", body: {} });
+      } catch (e) {
+        log("claim erreur", e.message);
+        if (MAX_RUN_SECONDS > 0 && Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
+          log("fin de session (API injoignable)");
+          break;
+        }
+        await pause(10000);
+        continue;
+      }
+      if (claim?.project) {
+        workerState.activeProject = claim.project.id;
+        try {
+          await processJob(claim.project);
+        } finally {
+          workerState.activeProject = null;
+          workerState.processed++;
+          lastJobAt = Date.now();
+        }
+        continue;
+      }
+      // En mode local, on reste en veille sans jamais quitter (sauf demande d'arrêt).
+      const idleTooLong = IDLE_EXIT_SECONDS > 0 && Date.now() - lastJobAt > IDLE_EXIT_SECONDS * 1000;
+      const sessionTooLong = MAX_RUN_SECONDS > 0 && Date.now() - startedAt > MAX_RUN_SECONDS * 1000;
+      if (idleTooLong || sessionTooLong) {
+        if (!LOCAL_MODE) {
+          log(
+            workerState.processed > 0
+              ? `file vide depuis ${IDLE_EXIT_SECONDS} s — fin de session (${workerState.processed} projet(s) traité(s))`
+              : "aucun projet en file — fin de session",
+          );
+        }
         break;
       }
-      await sleep(10000);
-      continue;
+      await pause(7000);
     }
-    if (claim?.project) {
-      processed++;
-      await processJob(claim.project);
-      // Le décompte d'inactivité démarre à la FIN du projet (et non au claim).
-      lastJobAt = Date.now();
-      continue;
-    }
-    // File vide depuis IDLE_EXIT_SECONDS (ou session assez longue) : on rend la main.
-    // Le job GitHub Actions se termine (cache enregistré) ; un nouveau projet réveille un runner neuf.
-    if (Date.now() - lastJobAt > IDLE_EXIT_SECONDS * 1000 || Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
-      log(
-        processed > 0
-          ? `file vide depuis ${IDLE_EXIT_SECONDS} s — fin de session (${processed} projet(s) traité(s))`
-          : "aucun projet en file — fin de session",
-      );
-      break;
-    }
-    await sleep(7000);
+  } finally {
+    clearInterval(heartbeat);
+    workerState.running = false;
+    workerState.activeProject = null;
   }
-  clearInterval(heartbeat);
 }
 
-main().catch((e) => {
-  console.error("fatal runner", e);
-  process.exit(1);
-});
+const IS_MAIN = process.argv[1] ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;
+if (IS_MAIN) {
+  startWorker().catch((e) => {
+    console.error("fatal runner", e);
+    process.exit(1);
+  });
+}

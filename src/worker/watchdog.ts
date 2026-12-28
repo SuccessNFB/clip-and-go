@@ -1,28 +1,28 @@
-// Watchdog des projets bloqués — filet de sécurité fiable du moteur cloud.
+// Watchdog des projets bloqués — filet de sécurité fiable du moteur de rendu.
 //
 // Déclenché par le Cron Trigger Cloudflare (wrangler.jsonc : toutes les 5 minutes), il :
 // 1. reprend les projets actifs dont le runner a disparu (verrou expiré, ou heartbeat
 //    absent depuis plus de 3 min) : remis en file, ou en erreur après 3 interruptions ;
-// 2. réveille le workflow GitHub Actions (workflow_dispatch) quand des projets attendent
-//    alors qu'aucun runner n'est en ligne (ou qu'aucun projet n'a de verrou vivant).
-//    Si un run GitHub reste actif alors que le projet a été repris (runner vivant mais bloqué),
-//    le run est annulé puis relancé.
+// 2. réveille le moteur quand des projets attendent :
+//    - moteur local (Mac) activé : aucun appel GitHub Actions, le runner local réclame la file
+//      tout seul ; on signale simplement s'il est en ligne ou arrêté ;
+//    - sinon (moteur GitHub Actions) : workflow_dispatch si aucun run n'est actif, sinon
+//      annulation du run bloqué puis relance.
 //
 // Le runner envoie un heartbeat (/api/runner/ping) toutes les 45 s : un long rendu Remotion
 // n'est donc jamais pris pour un blocage. La reprise a lieu au passage suivant du watchdog
-// (toutes les 5 min, léger retard possible) ; s'y ajoute le démarrage GitHub Actions (2 à 4 min).
+// (toutes les 5 min, léger retard possible) ; s'y ajoute le démarrage du moteur (2 à 4 min).
 
 import type { Bindings, D1Prepared } from "./env";
+import { RUNNER_OFFLINE_MS, RUNNER_STATUSES } from "./constants";
 import { cancelActiveWorkflowRuns, triggerRunner, workflowRunnerActive } from "./github";
+import { getSettings, setSetting } from "./settings";
 
-/** Statuts d'un projet pris en charge par un runner (hors "uploading" et "queued"). */
-export const RUNNER_STATUSES = ["claimed", "downloading", "transcribing", "analyzing", "rendering"];
+export { RUNNER_OFFLINE_MS, RUNNER_STATUSES };
 export const MAX_AUTO_ATTEMPTS = 3;
-/** Au-delà de ce délai sans heartbeat, le runner est considéré comme disparu. */
-export const RUNNER_OFFLINE_MS = 3 * 60 * 1000;
 /** Un projet actif doit aussi être sans mise à jour depuis ce délai pour être repris. */
 const ACTIVE_STALE_MS = 2 * 60 * 1000;
-const FAILED_MSG = "Le moteur cloud a été interrompu plusieurs fois. Relancez le projet.";
+const FAILED_MSG = "Le moteur de rendu a été interrompu plusieurs fois. Relancez le projet.";
 
 export interface WatchdogResult {
   at: number;
@@ -33,14 +33,6 @@ export interface WatchdogResult {
   workflowActive: boolean | null;
   dispatched: boolean;
   detail: string;
-}
-
-async function putSetting(env: Bindings, key: string, value: string, now: number): Promise<void> {
-  await env.DB.prepare(
-    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-  )
-    .bind(key, value, now)
-    .run();
 }
 
 /**
@@ -106,17 +98,14 @@ export async function requeueStaleProjects(
   return { requeued, failed };
 }
 
-/** Passage du watchdog : reprise des projets bloqués puis réveil du workflow si nécessaire. */
+/** Passage du watchdog : reprise des projets bloqués puis réveil du moteur si nécessaire. */
 export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): Promise<WatchdogResult> {
   const now = opts.now ?? Date.now();
-  const { results: settingRows } = await env.DB.prepare("SELECT key, value FROM settings").all<{
-    key: string;
-    value: string;
-  }>();
-  const settings = new Map<string, string>();
-  for (const row of settingRows || []) settings.set(String(row.key), String(row.value));
-  const lastSeen = settings.get("runner_last_seen") ? Number(settings.get("runner_last_seen")) : null;
+  const settings = await getSettings(env);
+  const lastSeen = settings.runner_last_seen ? Number(settings.runner_last_seen) : null;
   const runnerOnline = lastSeen != null && Number.isFinite(lastSeen) && now - lastSeen < RUNNER_OFFLINE_MS;
+  const localOnly = settings.local_runner_enabled === "1";
+  const runnerMode = settings.runner_mode === "local" ? "local" : "cloud";
 
   const { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
 
@@ -142,6 +131,15 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
   let detail = "";
   if (queued === 0) {
     detail = "file vide";
+  } else if (localOnly) {
+    // Moteur local (Mac) : jamais de GitHub Actions. L'agent local réclame la file tout seul.
+    if (!runnerOnline) {
+      detail = "moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac";
+    } else if (runnerStalled && activeLive === 0 && runnerMode === "local") {
+      detail = "moteur local en ligne mais inactif : relancez « CLIP & GO Moteur local »";
+    } else {
+      detail = "runner actif";
+    }
   } else if (runnerOnline && (activeLive > 0 || !runnerStalled)) {
     detail = "runner actif";
   } else {
@@ -161,18 +159,17 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
     } else {
       const res = await triggerRunner(env);
       dispatched = res.ok;
-      detail = res.ok ? "workflow réveillé" : res.detail || "échec du déclenchement";
+      detail = res.ok ? `${res.detail || "workflow réveillé"}` : res.detail || "échec du déclenchement";
     }
   }
 
   const result: WatchdogResult = { at: now, requeued, failed, queued, runnerOnline, workflowActive, dispatched, detail };
-  await putSetting(env, "watchdog_last_run", String(now), now);
-  await putSetting(
+  await setSetting(env, "watchdog_last_run", String(now));
+  await setSetting(
     env,
     "watchdog_last_status",
     JSON.stringify({ requeued, failed, queued, runnerOnline, dispatched, detail }),
-    now,
   );
-  if (dispatched) await putSetting(env, "watchdog_last_dispatch", String(now), now);
+  if (dispatched) await setSetting(env, "watchdog_last_dispatch", String(now));
   return result;
 }

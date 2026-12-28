@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Link, NavLink, Outlet } from "react-router-dom";
 import { api } from "../lib/api";
+import { probeLocalRunner, wakeLocalRunner, type LocalRunnerHealth } from "../lib/localRunner";
 import { Icon, Logo } from "../lib/ui";
 import type { StatusInfo } from "../shared/types";
 
@@ -15,19 +16,44 @@ const NAV = [
 
 export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
   const [status, setStatus] = useState<StatusInfo | null>(null);
+  const [local, setLocal] = useState<LocalRunnerHealth | null>(null);
+  const [waking, setWaking] = useState(false);
+  const [wakeNote, setWakeNote] = useState("");
 
   useEffect(() => {
     let alive = true;
     const load = () => api.status().then((s) => alive && setStatus(s)).catch(() => undefined);
+    const probe = () => probeLocalRunner().then((h) => alive && setLocal(h));
     load();
+    probe();
     const t = window.setInterval(load, 25000);
+    const tLocal = window.setInterval(probe, 8000);
     return () => {
       alive = false;
       window.clearInterval(t);
+      window.clearInterval(tLocal);
     };
   }, []);
 
+  async function wakeNow() {
+    if (waking) return;
+    setWaking(true);
+    try {
+      const ok = await wakeLocalRunner();
+      setWakeNote(ok ? "Rendu réveillé sur ce Mac." : "Moteur local injoignable : relancez-le sur le Mac.");
+      await probeLocalRunner().then(setLocal);
+    } finally {
+      setWaking(false);
+      window.setTimeout(() => setWakeNote(""), 5000);
+    }
+  }
+
   const online = status?.runner.online ?? false;
+  const localEnabled = status?.runner.localEnabled ?? false;
+  // Le Worker peut confirmer le mode local par heartbeat même si la sonde directe est bloquée.
+  const remoteLocal = localEnabled && online && status?.runner.mode === "local";
+  const localOnline = !!local || remoteLocal;
+  const localMode = localEnabled || !!local;
 
   return (
     <div className="studio">
@@ -49,14 +75,40 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
           ))}
         </nav>
         <div className="side-foot">
-          <div className="engine-card">
-            <div className="engine-row">
-              <span className={`dot ${online ? "on" : ""}`} />
-              <b>Moteur cloud</b>
+          {localMode ? (
+            <div className="engine-card">
+              <div className="engine-row">
+                <span className={`dot ${localOnline ? "on" : ""}`} />
+                <b>Moteur local</b>
+              </div>
+              <span className="engine-state">
+                {localOnline ? (local?.busy ? "Rendu en cours…" : "Prêt sur ce Mac") : "Arrêté"}
+              </span>
+              <small>
+                {localOnline
+                  ? local?.activeProject
+                    ? `Projet ${local.activeProject}`
+                    : "Rendu sur votre Mac, sans GitHub Actions"
+                  : "Lancez « CLIP & GO Moteur local » sur ce Mac"}
+              </small>
+              {local && (
+                <button type="button" className="engine-btn" onClick={wakeNow} disabled={waking}>
+                  {waking ? "Réveil…" : "Rendre maintenant"}
+                </button>
+              )}
+              {!local && localOnline && <small>Détail en direct indisponible depuis ce navigateur.</small>}
+              {wakeNote && <small className="engine-note">{wakeNote}</small>}
             </div>
-            <span className="engine-state">{online ? "En ligne" : "Démarrage à la demande"}</span>
-            <small>{online ? "prêt à rendre vos clips" : "réveillé dès qu'un projet est prêt"}</small>
-          </div>
+          ) : (
+            <div className="engine-card">
+              <div className="engine-row">
+                <span className={`dot ${online ? "on" : ""}`} />
+                <b>Moteur cloud</b>
+              </div>
+              <span className="engine-state">{online ? "En ligne" : "Démarrage à la demande"}</span>
+              <small>{online ? "prêt à rendre vos clips" : "réveillé dès qu'un projet est prêt"}</small>
+            </div>
+          )}
           <button className="side-logout" onClick={onLogout}>
             <Icon name="logout" size={17} /> Déconnexion
           </button>

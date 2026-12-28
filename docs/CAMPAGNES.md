@@ -155,7 +155,7 @@ prise en charge, le clip garde l'audio original et le manifeste l'indique (`"tts
 
 Page de la campagne → **Générer les clips** (il faut au moins une vidéo dans `raw/`, et le brief enregistré).
 
-1. Le Worker crée un projet de type `campaign` et réveille le moteur GitHub Actions.
+1. Le Worker crée un projet de type `campaign` et le met en file. Le **moteur local** sur votre Mac le réclame en quelques secondes (sans GitHub Actions) ; si le moteur local est désactivé, le workflow GitHub Actions est réveillé en secours — voir [MOTEUR-LOCAL.md](MOTEUR-LOCAL.md).
 2. Le runner demande le brief et la liste des fichiers `raw/` à l'API du Worker, télécharge les morceaux KV dans
    un dossier temporaire (`raw/`), puis liste uniquement ce dossier.
 3. Pour chaque vidéo de `raw/` (4 max, 10 clips au total) :
@@ -195,8 +195,10 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
 | **Openverse** | SFX libres (CC0 / domaine public) en secours d'earshot, via l'API publique `api.openverse.org`. | MIT | [WordPress/openverse](https://github.com/WordPress/openverse) |
 
 WhisperX et earshot sont installés par le workflow `render-worker.yml` (étapes tolérantes aux pannes : le rendu
-continue avec les replis si l'installation échoue). Variables utiles : `WHISPERX=0` pour désactiver WhisperX,
-`WHISPERX_MODEL=small` (défaut) pour choisir le modèle.
+continue avec les replis si l'installation échoue). Sur le **moteur local (Mac)**, WhisperX et earshot ne sont pas
+installés : la transcription passe par Workers AI Whisper (gratuit) et les SFX par Openverse (CC0) — le rendu se fait
+sans GitHub Actions. Variables utiles : `WHISPERX=0` pour désactiver WhisperX, `WHISPERX_MODEL=small` (défaut) pour
+choisir le modèle.
 
 ## API (résumé)
 

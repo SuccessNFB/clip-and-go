@@ -2096,6 +2096,32 @@ select {
   line-height: 1.4;
 }
 
+.engine-btn {
+  margin-top: 7px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.engine-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.engine-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.engine-note {
+  color: var(--text) !important;
+}
+
 .side-logout {
   display: flex;
   align-items: center;
