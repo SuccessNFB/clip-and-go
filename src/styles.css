@@ -5253,6 +5253,18 @@ select {
   flex-direction: column;
   gap: 8px;
 }
+.pipeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.pipeline-head b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
 .cf-warn {
   display: flex;
   align-items: center;

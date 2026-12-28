@@ -14,13 +14,17 @@ Tout tourne dans le cloud. Rien à installer sur votre ordinateur.
 
 ---
 
-## 1. Les trois outils open-source intégrés
+## 1. Les outils open-source intégrés
 
 | Outil | Rôle dans CLIP & GO | Licence | Dépôt |
 | --- | --- | --- | --- |
 | **AutoClip** | Méthode d'analyse « hook-first » : accroche dans les 3 premières secondes, bonus mots-chiffres et questions, pénalité pour les ouvertures plates. Le score et la sélection des moments s'en inspirent. | MIT | [zhouxiaoka/autoclip](https://github.com/zhouxiaoka/autoclip) |
 | **HyperFrames** | Moteur de rendu du moteur « Signature » : chaque clip est une composition HTML/CSS/GSAP (titre d'accroche, sous-titres karaoké, barre de progression, filigrane) rendue image par image en 1080×1920 puis encodée en MP4 H.264/AAC. | Apache-2.0 | [heygen-com/hyperframes](https://github.com/heygen-com/hyperframes) |
 | **Postiz** | Facteur multi-réseaux : publication immédiate ou programmée sur TikTok, Instagram (Reels), YouTube (Shorts), Facebook, X, LinkedIn, Threads, Pinterest, Telegram, Bluesky… via son API publique v1. | AGPL-3.0 | [gitroomhq/postiz-app](https://github.com/gitroomhq/postiz-app) |
+| **WhisperX** | Campagnes : sous-titres alignés mot-à-mot sur l'audio source (repli Whisper Workers AI). | BSD-2-Clause | [m-bain/whisperX](https://github.com/m-bain/whisperX) |
+| **video-use** | Campagnes : méthode de coupe des passages vides (silences, mots parasites, fondu 30 ms aux raccords). | MIT | [browser-use/video-use](https://github.com/browser-use/video-use) |
+| **earshot** | Campagnes : SFX générés localement sur CPU (whoosh, pop). | MIT | [Leonxlnx/earshot](https://github.com/Leonxlnx/earshot) |
+| **Openverse** | Campagnes : SFX libres (CC0 / domaine public) en secours d'earshot via l'API publique. | MIT | [WordPress/openverse](https://github.com/WordPress/openverse) |
 
 Les clones de travail sont dans `vendor/` (ignorés par git). Pour les réinstaller :
 
@@ -33,6 +37,9 @@ et une copie du template Cloudflare HyperFrames est conservée dans `vendor/hype
 
 👉 **Quoi brancher pour publier sur chaque réseau : [docs/POSTIZ.md](docs/POSTIZ.md)** (et dans l'application,
 onglet **Connexions**).
+
+👉 **Campagnes (dossier `campaigns/<slug>/`, brief.json, option « Sans voix-off », WhisperX / video-use /
+earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
 
 ---
 
@@ -103,6 +110,7 @@ l'architecture ne change pas. R2 peut remplacer GitHub Releases de la même faç
 | Onglet | Rôle |
 | --- | --- |
 | **Créer** | Lien vidéo ou import (MP4, MOV, MKV, WEBM — 400 Mo max), plateforme cible, 3 à 10 clips, durée (15–30 s à 45–75 s), 4 styles, langue, moteur, options d'habillage. |
+| **Campagnes** | Dossiers `campaigns/<slug>/` (raw/, refs/, renders/, proofs/, brief.json) : brief éditable (CPM, géo, tags, logo, interdictions, comptes, lien Drive, preuve J+3), option « Sans voix-off » (`"voiceover": false`), dépôt d'images et de vidéos par glisser-déposer, génération qui ne lit que `brief.json` + `raw/`. Guide : [docs/CAMPAGNES.md](docs/CAMPAGNES.md). |
 | **Projets** | Suivi en temps réel (file, téléchargement, transcription, analyse, rendu), reprise, suppression. |
 | **Bibliothèque** | Tous les clips rendus, filtres par plateforme, tri par date ou score, lecteur, édition du titre / hook / légende / hashtags, téléchargement MP4, copie de légende, suppression. |
 | **Publier** | Connexion Postiz (Cloud ou self-hosted), test de la clé, liste des chaînes, file de publication (programmé / publié / erreur). |
@@ -146,7 +154,7 @@ node test-local.mjs /chemin/vers/source.mp4 /chemin/vers/words.json neon hyperfr
 | Élément | Valeur |
 | --- | --- |
 | Worker | `clip-and-go` — `https://clip-and-go.fagebisson-nollan.workers.dev` |
-| Base D1 | `clip-and-go-db` (migration : `migrations/0001_init.sql`) |
+| Base D1 | `clip-and-go-db` (migrations : `migrations/0001_init.sql`, `migrations/0002_campaigns.sql`) |
 | KV | `UPLOADS` (morceaux d'import, TTL 7 jours) |
 | Workers AI | binding `AI` — Whisper `@cf/openai/whisper-large-v3-turbo`, LLM `@cf/openai/gpt-oss-120b` (secours `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) |
 | Stockage clips | GitHub Releases de `SuccessNFB/clip-and-go` (tag `media-<projectId>`) |
@@ -173,7 +181,7 @@ pour publier les assets dans les Releases.
 ### Commandes utiles
 
 ```bash
-npm run db:migrate             # applique migrations/0001_init.sql sur la D1 distante
+npm run db:migrate             # applique les migrations 0001 + 0002 sur la D1 distante
 npm run typecheck              # tsc --noEmit
 npm run deploy                 # build + wrangler deploy
 gh workflow run render-worker.yml -R SuccessNFB/clip-and-go   # réveiller le moteur manuellement
@@ -195,12 +203,15 @@ Routes studio (cookie de session requis) :
 - `GET /api/clips` · `PATCH/DELETE /api/clips/:id`
 - `GET /api/status` · `POST /api/dispatch`
 - `GET/PUT /api/settings` · `POST /api/postiz/test` · `POST /api/postiz/schedule` · `GET /api/posts`
+- `GET/POST /api/campaigns` · `GET/PUT/DELETE /api/campaigns/:id` · `POST /api/campaigns/:id/generate`
+- `POST /api/campaigns/:id/files` · `PUT /api/campaigns/:id/files/:fileId/chunks/:index` · `POST …/complete` · `DELETE …/files/:fileId`
 
 Routes runner (Bearer `RUNNER_SECRET`) :
 
 - `GET /api/runner/ping` · `POST /api/runner/claim`
-- `GET /api/runner/projects/:id/source?chunk=N` · `POST /api/runner/projects/:id/source-done`
-- `POST /api/runner/projects/:id/progress` · `/transcribe` · `/analyze` · `/complete` · `/fail`
+- `GET /api/runner/projects/:id/source?chunk=N`
+- `POST /api/runner/projects/:id/progress` · `/transcribe` · `/tts` · `/analyze` · `/complete` · `/fail`
+- `GET /api/runner/campaigns/:campaignId/files` · `GET /api/runner/campaigns/:campaignId/files/:fileId/chunk?index=N`
 
 ---
 
@@ -233,5 +244,6 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 ## 8. Licence
 
 Code du studio : **MIT** (voir `LICENSE`). Les projets tiers intégrés ou appelés conservent leurs licences :
-AutoClip (MIT), HyperFrames (Apache-2.0), Postiz (AGPL-3.0). Si vous hébergez et modifiez Postiz, l'AGPL-3.0
-s'applique à votre instance Postiz.
+AutoClip (MIT), HyperFrames (Apache-2.0), Postiz (AGPL-3.0), WhisperX (BSD-2-Clause), video-use (MIT), earshot
+(MIT), Openverse (MIT ; les effets téléchargés sont CC0 / domaine public ou CC-BY avec crédit dans le manifeste).
+Si vous hébergez et modifiez Postiz, l'AGPL-3.0 s'applique à votre instance Postiz.

@@ -493,7 +493,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       return error(`Type de fichier non accepté dans ${folder}/ : ${allowed}.`);
     }
     const rawSize = Number(body.size);
-    if (!Number.isFinite(rawSize) || rawSize < 1024) return error("Fichier vide ou invalide.");
+    if (!Number.isFinite(rawSize) || rawSize < 64) return error("Fichier vide ou invalide.");
     const maxUploadMb = int(env.MAX_UPLOAD_MB, 400, 10, 2000);
     const size = Math.round(rawSize);
     let storage: "repo" | "kv" = "repo";
