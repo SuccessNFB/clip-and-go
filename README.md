@@ -73,19 +73,24 @@ de Cloudflare ; le rendu (FFmpeg + HyperFrames + WhisperX + earshot) tourne dans
 un dépôt public ; les MP4 sont stockés dans les **GitHub Releases** du dépôt.
 
 **Vous n'avez rien à payer, rien à installer et rien à lancer à la main.** Chaque génération réveille le moteur
-automatiquement (`workflow_dispatch`), un cron toutes les 10 minutes sert de filet de sécurité, et le studio
-suit l'avancement en direct (compter 1 à 3 minutes pour la première génération).
+automatiquement (`workflow_dispatch`) et le studio suit l'avancement en direct : compter 3 à 4 minutes pour la
+première génération (installation des outils Python, mise en cache ensuite) puis environ 3 minutes par
+génération. Le workflow prévoit aussi un déclenchement planifié toutes les 10 minutes ; s'il ne part pas, le
+bouton « Réessayer » de l'onglet Projets relance le rendu.
 
 Pourquoi pas dans le Worker lui-même ? Un Worker Cloudflare ne peut pas lancer Chromium ni FFmpeg (mémoire et
 temps CPU limités). Les Conteneurs Cloudflare demandent le plan payant Workers Paid (5 $/mois) : **ce n'est pas
 nécessaire**. Le dossier `vendor/hyperframes-cloudflare-template` reste disponible pour plus tard, si vous
-voulez un jour tout regrouper chez Cloudflare.
+voulez un jour tout regrouper chez Cloudflare. Un hébergement de type Freebuff Sites (Worker + D1/R2) ne
+conviendrait pas non plus : il n'exécute ni FFmpeg/Chromium ni Workers AI ; le Worker Cloudflare (gratuit) reste
+le cerveau du studio et GitHub Actions son moteur de rendu.
 
 ### Cycle de vie d'un projet
 
 1. **Création** : `POST /api/projects` (lien) ou import par morceaux de 8 Mo (`PUT /api/projects/:id/upload/:index`
    → KV → `POST …/upload/complete`). Le Worker réveille le workflow GitHub Actions (`workflow_dispatch`,
-   jeton `GITHUB_DISPATCH_TOKEN`). Un cron toutes les 10 minutes sert de filet de sécurité.
+   jeton `GITHUB_DISPATCH_TOKEN`). Un déclenchement planifié (`schedule`, toutes les 10 minutes) est prévu comme
+   filet de sécurité ; le bouton « Réessayer » du studio relance un projet en erreur.
 2. **Claim** : le runner appelle `POST /api/runner/claim` (verrou 30 min, 3 tentatives max).
 3. **Source** : téléchargement par `yt-dlp` (3 stratégies) ou reconstruction depuis les morceaux KV.
 4. **Transcription** : audio extrait en segments de ~10 min, envoyés à `POST /api/runner/projects/:id/transcribe`

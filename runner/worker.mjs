@@ -823,13 +823,17 @@ async function main() {
   await api("/api/runner/ping", { allowFail: true });
   const startedAt = Date.now();
   let processed = 0;
-  let lastJobAt = 0;
+  let lastJobAt = Date.now();
   while (true) {
     let claim = null;
     try {
       claim = await api("/api/runner/claim", { method: "POST", body: {} });
     } catch (e) {
       log("claim erreur", e.message);
+      if (Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
+        log("fin de session (API injoignable)");
+        break;
+      }
       await sleep(10000);
       continue;
     }
@@ -840,14 +844,14 @@ async function main() {
       lastJobAt = Date.now();
       continue;
     }
-    if (Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
-      log(`fin de session (${processed} projet(s) traité(s))`);
-      break;
-    }
-    // Après au moins un projet traité, on rend la main dès que la file reste vide :
-    // le job GitHub Actions se termine (cache enregistré) et un nouveau projet réveille un runner neuf.
-    if (processed > 0 && Date.now() - lastJobAt > IDLE_EXIT_SECONDS * 1000) {
-      log(`file vide depuis ${IDLE_EXIT_SECONDS} s — fin de session (${processed} projet(s) traité(s))`);
+    // File vide depuis IDLE_EXIT_SECONDS (ou session assez longue) : on rend la main.
+    // Le job GitHub Actions se termine (cache enregistré) ; un nouveau projet réveille un runner neuf.
+    if (Date.now() - lastJobAt > IDLE_EXIT_SECONDS * 1000 || Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
+      log(
+        processed > 0
+          ? `file vide depuis ${IDLE_EXIT_SECONDS} s — fin de session (${processed} projet(s) traité(s))`
+          : "aucun projet en file — fin de session",
+      );
       break;
     }
     await sleep(7000);

@@ -527,7 +527,7 @@ export default function ConnectPage() {
             chaque génération démarre automatiquement, sans action de votre part. Les clips sont stockés dans les
             releases GitHub du dépôt. Aucun abonnement Cloudflare n'est nécessaire.
           </p>
-          <Link to="/studio/create" className="btn btn-primary btn-sm">
+          <Link to="/studio" className="btn btn-primary btn-sm">
             <Icon name="plus" size={15} /> Commencer un projet
           </Link>
         </section>
