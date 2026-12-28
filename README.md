@@ -97,12 +97,19 @@ Le déclenchement planifié GitHub Actions (`schedule`) a été retiré : il peu
    est remis en file (`Reprise après interruption`). Le runner envoie un heartbeat (`/api/runner/ping`) toutes les
    45 s, même pendant un long rendu Remotion. Après 3 interruptions, le projet passe en erreur (et sa campagne
    aussi) pour éviter une boucle infinie ; le bouton « Réessayer » remet le compteur à zéro.
-2. **File sans runner** : s'il reste des projets en file, qu'aucun runner n'est en ligne et qu'aucun run du
-   workflow n'est en cours ou en attente (vérifié via l'API GitHub), le watchdog appelle `workflow_dispatch`.
+2. **File sans runner** : s'il reste des projets en file et qu'aucun run du workflow n'est en cours ou en attente
+   (vérifié via l'API GitHub), le watchdog appelle `workflow_dispatch`.
+3. **Runner vivant mais bloqué** : un processus gelé continue d'envoyer son heartbeat. Un projet remis en file, ou
+   en file depuis plus de 90 s sans être réclamé, alors qu'aucun projet ne détient de verrou vivant, est traité
+   comme bloqué : si un run GitHub est encore actif, le watchdog l'annule (`POST …/actions/runs/:id/cancel`) puis
+   relance `workflow_dispatch` ; sinon il réveille simplement le workflow. Un runner sain qui travaille sur un autre
+   projet (verrou vivant) n'est jamais interrompu.
 
-Le dernier passage est conservé dans la table `settings` (`watchdog_last_run`, `watchdog_last_dispatch`,
-`watchdog_last_status`) et exposé par `GET /api/status` (`watchdog`). `POST /api/runner/watchdog` (Bearer
-`RUNNER_SECRET`) permet de lancer un passage à la main. Vérification automatique : `npm run test:watchdog`.
+La reprise a lieu au passage suivant du watchdog (toutes les 5 min ; un léger retard Cloudflare est possible) ;
+quand un runner doit être relancé, s'y ajoute le démarrage GitHub Actions (2 à 4 min). Le dernier passage est
+conservé dans la table `settings` (`watchdog_last_run`, `watchdog_last_dispatch`, `watchdog_last_status`) et exposé
+par `GET /api/status` (`watchdog`). `POST /api/runner/watchdog` (Bearer `RUNNER_SECRET`) permet de lancer un
+passage à la main. Vérification automatique : `npm run test:watchdog`.
 
 Pourquoi pas dans le Worker lui-même ? Un Worker Cloudflare ne peut pas lancer Chromium ni FFmpeg (mémoire et
 temps CPU limités). Les Conteneurs Cloudflare demandent le plan payant Workers Paid (5 $/mois) : **ce n'est pas
@@ -280,7 +287,7 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 | Symptôme | Cause probable / solution |
 | --- | --- |
 | « Moteur cloud : démarrage à la demande » puis rien | Le watchdog Cloudflare relance le workflow toutes les 5 min ; vérifiez `watchdog.lastStatus` dans `GET /api/status`, le secret `GITHUB_DISPATCH_TOKEN` et l'onglet Actions du dépôt. |
-| Projet resté en file ou bloqué en plein rendu | Le watchdog le reprend automatiquement (≤ 5 min) : runner disparu → remis en file ; file sans runner → workflow réveillé. Après 3 interruptions, relancez avec « Réessayer ». |
+| Projet resté en file ou bloqué en plein rendu | Le watchdog le reprend au passage suivant (toutes les 5 min) : runner disparu ou bloqué → projet remis en file et run relancé ; file sans runner → workflow réveillé. Après 3 interruptions, relancez avec « Réessayer ». |
 | `GitHub 404` au lancement d'un projet | Le dépôt `GITHUB_REPO` n'existe pas ou le jeton n'a pas le scope `workflow`. |
 | « Session expirée » | Reconnectez-vous avec le code d'accès studio. |
 | Postiz 401/403 | Clé API invalide ou plan Postiz Cloud sans accès API (offre Standard ou supérieure requise). |

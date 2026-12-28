@@ -48,10 +48,11 @@ async function request<T>(path: string, opts: RequestInit & { json?: unknown } =
     if (res.status === 401 && !path.startsWith("/api/auth/login") && window.location.pathname !== "/login") {
       window.location.assign("/login");
     }
+    const obj = data && typeof data === "object" ? (data as { error?: unknown; detail?: unknown }) : null;
     const msg =
-      (data && typeof data === "object" && "error" in data && typeof (data as { error: unknown }).error === "string"
-        ? (data as { error: string }).error
-        : null) || `Erreur ${res.status}`;
+      (obj && typeof obj.error === "string" && obj.error) ||
+      (obj && typeof obj.detail === "string" && obj.detail) ||
+      `Erreur ${res.status}`;
     throw new ApiError(msg, res.status, data);
   }
   return data as T;

@@ -183,7 +183,7 @@ export default function CampaignPage() {
           ? "Génération lancée ! Le moteur cloud démarre le rendu."
           : res.dispatch?.detail
             ? `Génération en file : ${res.dispatch.detail}`
-            : "Génération en file : le moteur démarre au prochain passage du watchdog (≤ 5 min).",
+            : "Génération en file : le moteur démarre au prochain passage du watchdog (toutes les 5 min).",
         res.dispatch?.ok ? "success" : "info",
       );
       await load();

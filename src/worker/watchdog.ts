@@ -4,14 +4,16 @@
 // 1. reprend les projets actifs dont le runner a disparu (verrou expiré, ou heartbeat
 //    absent depuis plus de 3 min) : remis en file, ou en erreur après 3 interruptions ;
 // 2. réveille le workflow GitHub Actions (workflow_dispatch) quand des projets attendent
-//    alors qu'aucun runner n'est en ligne et qu'aucun run n'est déjà actif.
+//    alors qu'aucun runner n'est en ligne (ou qu'aucun projet n'a de verrou vivant).
+//    Si un run GitHub reste actif alors que le projet a été repris (runner vivant mais bloqué),
+//    le run est annulé puis relancé.
 //
 // Le runner envoie un heartbeat (/api/runner/ping) toutes les 45 s : un long rendu Remotion
-// n'est donc jamais pris pour un blocage. Un projet en file est toujours repris au passage
-// suivant du watchdog (≤ 5 min).
+// n'est donc jamais pris pour un blocage. La reprise a lieu au passage suivant du watchdog
+// (toutes les 5 min, léger retard possible) ; s'y ajoute le démarrage GitHub Actions (2 à 4 min).
 
 import type { Bindings, D1Prepared } from "./env";
-import { triggerRunner, workflowRunnerActive } from "./github";
+import { cancelActiveWorkflowRuns, triggerRunner, workflowRunnerActive } from "./github";
 
 /** Statuts d'un projet pris en charge par un runner (hors "uploading" et "queued"). */
 export const RUNNER_STATUSES = ["claimed", "downloading", "transcribing", "analyzing", "rendering"];
@@ -120,17 +122,41 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
 
   const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first<{ n: number }>();
   const queued = Number(countRow?.n ?? 0);
+  // Projets encore tenus par un verrou vivant : un runner travaille réellement dessus.
+  const placeholders = RUNNER_STATUSES.map(() => "?").join(", ");
+  const liveRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM projects WHERE status IN (${placeholders}) AND lease_until IS NOT NULL AND lease_until > ?`,
+  )
+    .bind(...RUNNER_STATUSES, now)
+    .first<{ n: number }>();
+  const activeLive = Number(liveRow?.n ?? 0);
+  // Attente du plus ancien projet en file : un runner sain réclame en quelques secondes.
+  const oldestRow = await env.DB.prepare("SELECT MIN(updated_at) AS oldest FROM projects WHERE status='queued'").first<{
+    oldest: number | null;
+  }>();
+  const queuedWaitingMs = queued > 0 ? now - Number(oldestRow?.oldest ?? now) : 0;
+  const runnerStalled = requeued > 0 || queuedWaitingMs >= 90_000;
 
   let workflowActive: boolean | null = null;
   let dispatched = false;
   let detail = "";
   if (queued === 0) {
     detail = "file vide";
-  } else if (runnerOnline) {
+  } else if (runnerOnline && (activeLive > 0 || !runnerStalled)) {
     detail = "runner actif";
   } else {
     workflowActive = await workflowRunnerActive(env);
-    if (workflowActive === true) {
+    if (workflowActive === true && runnerStalled && activeLive === 0) {
+      // Runner vivant (heartbeat) mais projet repris : le job est bloqué → on annule le run et on relance.
+      const cancel = await cancelActiveWorkflowRuns(env);
+      if (!cancel.ok) {
+        detail = `run bloqué non annulé : ${cancel.detail || "erreur GitHub"}`;
+      } else {
+        const res = await triggerRunner(env);
+        dispatched = res.ok;
+        detail = res.ok ? "run bloqué annulé, workflow relancé" : res.detail || "échec du déclenchement";
+      }
+    } else if (workflowActive === true) {
       detail = "workflow déjà en cours";
     } else {
       const res = await triggerRunner(env);

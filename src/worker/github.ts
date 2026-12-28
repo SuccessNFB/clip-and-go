@@ -60,6 +60,39 @@ export async function workflowRunnerActive(env: Bindings): Promise<boolean | nul
   }
 }
 
+/**
+ * Annule les runs actifs du workflow de rendu (runner bloqué qui garde son heartbeat).
+ * Renvoie le nombre de runs annulés.
+ */
+export async function cancelActiveWorkflowRuns(
+  env: Bindings,
+): Promise<{ ok: boolean; cancelled: number; detail?: string }> {
+  if (!env.GITHUB_DISPATCH_TOKEN) {
+    return { ok: false, cancelled: 0, detail: "Jeton GitHub non configuré (GITHUB_DISPATCH_TOKEN)." };
+  }
+  const repo = githubRepo(env);
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/render-worker.yml/runs?per_page=10`, {
+      headers: ghHeaders(env),
+    });
+    if (!res.ok) return { ok: false, cancelled: 0, detail: `GitHub ${res.status}` };
+    const data = (await res.json()) as { workflow_runs?: { id?: number; status?: string }[] };
+    const active = new Set(["in_progress", "queued", "waiting", "pending", "requested"]);
+    let cancelled = 0;
+    for (const run of data.workflow_runs || []) {
+      if (!run.id || !active.has(String(run.status || ""))) continue;
+      const cr = await fetch(`https://api.github.com/repos/${repo}/actions/runs/${run.id}/cancel`, {
+        method: "POST",
+        headers: ghHeaders(env),
+      });
+      if (cr.ok || cr.status === 202) cancelled++;
+    }
+    return { ok: true, cancelled };
+  } catch (e) {
+    return { ok: false, cancelled: 0, detail: (e as Error).message };
+  }
+}
+
 export function bytesToBase64(bytes: Uint8Array): string {
   let out = "";
   const chunk = 0x8000;

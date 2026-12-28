@@ -237,7 +237,7 @@ app.get("/api/public/status", async (c) => {
   ).first<{ projects: number; clips: number }>();
   return json({
     appName: c.env.APP_NAME,
-    runnerOnline: lastSeen ? Date.now() - lastSeen < 5 * 60 * 1000 : false,
+    runnerOnline: lastSeen ? Date.now() - lastSeen < RUNNER_OFFLINE_MS : false,
     stats: { projects: Number(counts?.projects ?? 0), clips: Number(counts?.clips ?? 0) },
   });
 });
@@ -731,7 +731,7 @@ app.get("/api/status", async (c) => {
   const info: StatusInfo = {
     appName: env.APP_NAME,
     appUrl: env.APP_URL,
-    runner: { online: lastSeen ? Date.now() - lastSeen < 5 * 60 * 1000 : false, lastSeen },
+    runner: { online: lastSeen ? Date.now() - lastSeen < RUNNER_OFFLINE_MS : false, lastSeen },
     postiz: {
       configured: Boolean(s.postiz_key),
       base: postizBaseFromSettings(s),

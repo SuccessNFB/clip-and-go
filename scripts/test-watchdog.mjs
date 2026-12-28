@@ -27,7 +27,7 @@ async function check(name, fn) {
 }
 
 function makeState() {
-  return { projects: [], campaigns: [], settings: {}, dispatches: 0, runsHttpStatus: 200, workflowRuns: [], runsCalls: 0 };
+  return { projects: [], campaigns: [], settings: {}, dispatches: 0, cancels: 0, runsHttpStatus: 200, workflowRuns: [], runsCalls: 0 };
 }
 
 function project(id, over = {}) {
@@ -61,6 +61,15 @@ function makeEnv(state) {
       async first() {
         if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE status='queued'")) {
           return { n: state.projects.filter((p) => p.status === "queued").length };
+        }
+        if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE status IN")) {
+          const statuses = binds.slice(0, STATUSES.length);
+          const now = binds[STATUSES.length];
+          return { n: state.projects.filter((p) => statuses.includes(p.status) && p.lease_until != null && p.lease_until > now).length };
+        }
+        if (sql.includes("SELECT MIN(updated_at) AS oldest FROM projects WHERE status='queued'")) {
+          const queued = state.projects.filter((p) => p.status === "queued");
+          return { oldest: queued.length ? Math.min(...queued.map((p) => p.updated_at)) : null };
         }
         return null;
       },
@@ -133,10 +142,14 @@ function installFetch(state) {
     if (u.includes("/actions/workflows/render-worker.yml/runs")) {
       state.runsCalls++;
       if (state.runsHttpStatus !== 200) return new Response("erreur github", { status: state.runsHttpStatus });
-      return new Response(JSON.stringify({ workflow_runs: state.workflowRuns.map((status) => ({ status })) }), {
+      return new Response(JSON.stringify({ workflow_runs: state.workflowRuns.map((status, i) => ({ id: 1000 + i, status })) }), {
         status: 200,
         headers: { "content-type": "application/json" },
       });
+    }
+    if (/\/actions\/runs\/\d+\/cancel$/.test(u) && init.method === "POST") {
+      state.cancels++;
+      return new Response(null, { status: 202 });
     }
     if (u.includes("/actions/workflows/render-worker.yml/dispatches") && init.method === "POST") {
       state.dispatches++;
@@ -259,6 +272,52 @@ try {
     assert.equal(state.projects[0].status, "queued");
     assert.equal(state.dispatches, 1);
     assert.equal(lastStatus(state).requeued, 1);
+  });
+
+  await check("runner vivant mais bloqué (verrou expiré, run GitHub actif) → run annulé puis relancé", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.settings.runner_last_seen = String(now - 10_000); // heartbeat frais : le processus vit
+    state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now - 1000, updated_at: now - 40 * 60 * 1000 }));
+    state.workflowRuns = ["in_progress"];
+    installFetch(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.projects[0].status, "queued");
+    assert.equal(state.cancels, 1);
+    assert.equal(state.dispatches, 1);
+    assert.equal(lastStatus(state).detail, "run bloqué annulé, workflow relancé");
+  });
+
+  await check("projet en file depuis plus de 90 s avec runner en ligne mais inactif → run annulé puis relancé", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.settings.runner_last_seen = String(now - 10_000);
+    state.projects.push(project("p1", { status: "queued", updated_at: now - 120_000 }));
+    state.workflowRuns = ["in_progress"];
+    installFetch(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.cancels, 1);
+    assert.equal(state.dispatches, 1);
+    assert.equal(lastStatus(state).detail, "run bloqué annulé, workflow relancé");
+  });
+
+  await check("runner actif sur un autre projet sain → run en cours non annulé, aucun double départ", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.settings.runner_last_seen = String(now - 10_000);
+    state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 60_000 }));
+    state.projects.push(project("p2", { status: "rendering", attempts: 1, lease_until: now - 1000, updated_at: now - 40 * 60 * 1000 }));
+    state.workflowRuns = ["in_progress"];
+    installFetch(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.projects[0].status, "rendering");
+    assert.equal(state.projects[1].status, "queued");
+    assert.equal(state.cancels, 0);
+    assert.equal(state.dispatches, 0);
+    assert.equal(lastStatus(state).detail, "runner actif");
   });
 
   await check("projet actif tout juste mis à jour → protégé par le délai de grâce", async () => {
