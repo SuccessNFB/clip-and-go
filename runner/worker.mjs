@@ -4,7 +4,7 @@
 // (secours FFmpeg/ASS), publie les fichiers en GitHub Release et prévient le Worker.
 
 import { spawn } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -277,9 +277,23 @@ async function publishAssets(project, rendered, logFn) {
   }
   const uploads = [];
   for (const r of rendered) {
+    // gh release upload conserve le nom de base du fichier local : on renomme
+    // explicitement pour que l'URL publique corresponde au nom d'asset attendu.
     const videoName = `clip-${r.idx + 1}-${project.id}.mp4`;
     const coverName = `cover-${r.idx + 1}-${project.id}.jpg`;
-    uploads.push({ r, videoName, coverName, videoPath: r.finalPath, coverPath: r.coverPath });
+    const videoPath = path.join(path.dirname(r.finalPath), videoName);
+    const coverPath = path.join(path.dirname(r.coverPath), coverName);
+    try {
+      await rename(r.finalPath, videoPath);
+    } catch {
+      await copyFile(r.finalPath, videoPath);
+    }
+    try {
+      await rename(r.coverPath, coverPath);
+    } catch {
+      await copyFile(r.coverPath, coverPath);
+    }
+    uploads.push({ r, videoName, coverName, videoPath, coverPath });
   }
   const args = ["release", "upload", tag, "--repo", repo, "--clobber"];
   for (const u of uploads) args.push(u.videoPath, u.coverPath);
