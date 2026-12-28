@@ -553,6 +553,24 @@ async function synthVoiceover(project, text, lang, dir) {
   return out;
 }
 
+/** Recharge campaigns/<slug>/ depuis origin/main : le run a pu démarrer avant le dernier dépôt de fichiers ou de brief. */
+async function refreshCampaignWorkspace(repoRoot, slug) {
+  const rel = `campaigns/${slug}`;
+  try {
+    const fetched = await run("git", ["fetch", "--quiet", "--depth=1", "origin", "main"], {
+      cwd: repoRoot,
+      allowFail: true,
+      timeoutMs: 90000,
+    });
+    if (fetched.code !== 0) throw new Error(`git fetch code ${fetched.code}`);
+    const co = await run("git", ["checkout", "FETCH_HEAD", "--", rel], { cwd: repoRoot, allowFail: true, timeoutMs: 60000 });
+    if (co.code !== 0) throw new Error(`git checkout code ${co.code}`);
+    log(`dossier ${rel}/ actualisé depuis origin/main`);
+  } catch (e) {
+    log(`actualisation de ${rel}/ impossible (${String(e.message || e).slice(0, 120)}) : version du checkout utilisée`);
+  }
+}
+
 async function processCampaignJob(project) {
   const id = project.id;
   const campaign = project.campaign;
@@ -565,6 +583,8 @@ async function processCampaignJob(project) {
     await progress(id, "downloading", 4, "Lecture du brief.json et du dossier raw/", 1800);
 
     // 1. Seules sources lues : brief.json + le dossier raw/ de cette campagne.
+    //    Le dossier est d'abord rechargé depuis origin/main (dernier brief et derniers rushes déposés).
+    await refreshCampaignWorkspace(repoRoot, campaign.slug);
     const brief = await loadCampaignBrief(campDir);
     await materializeCampaignFiles(campaign);
     const rawVideos = await listRawVideos(campDir);

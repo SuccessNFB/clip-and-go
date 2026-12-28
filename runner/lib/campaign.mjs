@@ -9,7 +9,7 @@
 //   mot-à-mot sur l'audio source ; repli Whisper Workers AI si indisponible.
 
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { run } from "./render.mjs";
 
@@ -22,6 +22,12 @@ const ENGINES = ["hyperframes", "ffmpeg"];
 
 function round3(n) {
   return Math.round(n * 1000) / 1000;
+}
+
+/** Vrai si le mot est un parasite du langage parlé (euh, hum, um…). */
+function isFillerToken(word) {
+  const t = String(word ?? "").replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "");
+  return Boolean(t) && FILLER_RE.test(t);
 }
 
 function clampInt(v, def, min, max) {
@@ -134,12 +140,11 @@ export function buildCutPlan(words, duration, opts = {}) {
   const full = { applied: false, segments: [{ start: 0, end: duration }], removedSec: 0, fillerRemoved: 0, gapsCut: 0 };
   if (clean.length < 4) return full;
 
-  let fillerRemoved = 0;
+  const fillers = [];
   const kept = [];
   for (const w of clean) {
-    const t = String(w.w).replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "");
-    if (t && FILLER_RE.test(t)) {
-      fillerRemoved++;
+    if (isFillerToken(w.w)) {
+      fillers.push(w);
       continue;
     }
     kept.push(w);
@@ -170,19 +175,46 @@ export function buildCutPlan(words, duration, opts = {}) {
     if (merged[0].start < 0.35) merged[0].start = 0;
     if (duration - merged[merged.length - 1].end < 0.45) merged[merged.length - 1].end = duration;
   }
-  const keptDur = merged.reduce((n, s) => n + Math.max(0, s.end - s.start), 0);
-  const removedSec = Math.max(0, duration - keptDur);
-  if (!merged.length || removedSec < 0.8) return full;
-  // Trop agressif (plus de 60 segments ou moins de 35 % conservé) : on ne coupe pas.
-  if (merged.length > 60 || keptDur < Math.max(6, duration * 0.35)) {
-    return { ...full, fillerRemoved, skipped: "coupe trop agressive" };
+
+  // Mots parasites restés À L'INTÉRIEUR d'un segment (entourés de mots à moins de 0,55 s) :
+  // on excise leur plage audio (marge 30 ms de part et d'autre) pour qu'ils disparaissent vraiment.
+  const holePad = 0.03;
+  const hasWord = (a, b) => kept.some((k) => k.s >= a - 0.08 && k.e <= b + 0.12);
+  const segs = [];
+  for (const seg of merged) {
+    const inside = fillers.filter((f) => f.e > seg.start + 0.15 && f.s < seg.end - 0.15).sort((a, b) => a.s - b.s);
+    if (!inside.length) {
+      segs.push({ ...seg });
+      continue;
+    }
+    const pieces = [];
+    let cursor = seg.start;
+    for (const f of inside) {
+      const holeS = Math.max(cursor, f.s - holePad);
+      const holeE = Math.min(seg.end, f.e + holePad);
+      if (holeS - cursor >= 0.2 || hasWord(cursor, holeS)) pieces.push({ start: cursor, end: holeS });
+      cursor = Math.max(cursor, holeE);
+    }
+    if (seg.end - cursor >= 0.2 || hasWord(cursor, seg.end)) pieces.push({ start: cursor, end: seg.end });
+    // Segment trop court pour être coupé proprement : on le garde tel quel (le filler y reste).
+    if (pieces.length) segs.push(...pieces);
+    else segs.push({ ...seg });
   }
+  const keptDur = segs.reduce((n, s) => n + Math.max(0, s.end - s.start), 0);
+  const removedSec = Math.max(0, duration - keptDur);
+  if (!segs.length || removedSec < 0.8) return full;
+  // Trop agressif (plus de 60 segments ou moins de 35 % conservé) : on ne coupe pas.
+  if (segs.length > 60 || keptDur < Math.max(6, duration * 0.35)) {
+    return { ...full, fillerRemoved: 0, skipped: "coupe trop agressive" };
+  }
+  // Ne compte comme retirés que les parasites réellement absents des segments conservés.
+  const fillerLeft = fillers.filter((f) => segs.some((s) => f.s >= s.start - 0.02 && f.e <= s.end + 0.02));
   return {
     applied: true,
-    segments: merged.map((s) => ({ start: round3(s.start), end: round3(s.end) })),
+    segments: segs.map((s) => ({ start: round3(s.start), end: round3(s.end) })),
     removedSec: Math.round(removedSec * 100) / 100,
-    fillerRemoved,
-    gapsCut: Math.max(0, merged.length - 1),
+    fillerRemoved: fillers.length - fillerLeft.length,
+    gapsCut: Math.max(0, segs.length - 1),
   };
 }
 
@@ -202,7 +234,10 @@ export function remapTime(t, plan) {
 export function remapWords(words, plan) {
   if (!plan || !plan.applied) return words || [];
   const out = [];
+  const dropFillers = Number(plan.fillerRemoved || 0) > 0;
   for (const w of words || []) {
+    // Mots parasites retirés de l'audio : pas de sous-titre non plus.
+    if (dropFillers && isFillerToken(w.w)) continue;
     let base = 0;
     let hit = null;
     for (const seg of plan.segments) {

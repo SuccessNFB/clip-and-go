@@ -446,12 +446,19 @@ app.post("/api/projects/:id/retry", async (c) => {
     }
   }
   const now = nowMs();
-  await c.env.DB.batch([
+  const retryStmts = [
     c.env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND video_url IS NULL").bind(id),
     c.env.DB.prepare(
       "UPDATE projects SET status='queued', error=NULL, progress=0, stage='En file d’attente', lease_until=NULL, updated_at=? WHERE id=?",
     ).bind(now, id),
-  ]);
+  ];
+  // Projet de campagne relancé : la campagne repasse « génération en cours ».
+  if (row.source_type === "campaign" && row.campaign_id) {
+    retryStmts.push(
+      c.env.DB.prepare("UPDATE campaigns SET status='generating', error=NULL, updated_at=? WHERE id=?").bind(now, String(row.campaign_id)),
+    );
+  }
+  await c.env.DB.batch(retryStmts);
   const dispatch = await triggerRunner(c.env);
   return json({ ok: true, dispatch });
 });
@@ -1139,9 +1146,13 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
           coverUrl: cl.cover_url ? String(cl.cover_url) : null,
         })),
       };
-      await githubCommit(env, `Campagne « ${String(camp.name)} » : rendu de ${count} clip(s)`, [
+      const manifestCommit = await githubCommit(env, `Campagne « ${String(camp.name)} » : rendu de ${count} clip(s)`, [
         { path: `campaigns/${slug}/renders/manifest.json`, content: `${JSON.stringify(manifest, null, 2)}\n` },
-      ]).catch(() => undefined);
+      ]).catch((e) => ({ ok: false, detail: String((e as Error)?.message || e) }));
+      if (!manifestCommit.ok) {
+        // Les clips sont publiés et la campagne reste « prête » : on journalise seulement l'échec du manifeste.
+        console.error(`manifeste campaigns/${slug}/renders/manifest.json non écrit : ${manifestCommit.detail || "GitHub indisponible"}`);
+      }
     }
   }
   return json({ ok: true, clips: count });

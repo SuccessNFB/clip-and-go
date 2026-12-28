@@ -81,7 +81,7 @@ Exemple de fichier pré-rempli :
 | `cpm` | CPM cible en € pour 1 000 vues : donné au LLM pour privilégier les accroches qui retiennent et convertissent. |
 | `geo` | Pays cibles (codes) : donné au LLM. |
 | `tags` | Hashtags imposés : ajoutés en priorité dans les hashtags et la légende de chaque clip. |
-| `logo` | Chemin/nom du logo (à déposer dans `raw/`). |
+| `logo` | Chemin/nom du logo (à déposer dans `raw/`). Conservé dans le brief et affiché sur la page campagne ; informatif pour l'instant (il n'est pas encore incrusté dans les clips). |
 | `forbidden` | Sujets et promesses interdits : le LLM doit les éviter, et un clip qui les mentionne est écarté. |
 | `accounts` | Comptes de diffusion (`{network, handle}`) : transmis au LLM pour le ton. |
 | `driveUrl` | Lien du dossier Drive de travail (information, conservé dans le brief). |
