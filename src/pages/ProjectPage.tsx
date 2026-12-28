@@ -76,11 +76,11 @@ export default function ProjectPage() {
     setBusy("wake");
     try {
       const res = await api.dispatch();
-      toast(res.ok ? "Moteur cloud réveillé. Il démarre dans quelques secondes." : res.detail || "Le moteur démarrera au prochain cycle (≤ 10 min).", res.ok ? "success" : "info");
+      toast(res.ok ? "Moteur cloud réveillé. Il démarre dans quelques secondes." : res.detail || "Le moteur démarrera au prochain passage du watchdog (≤ 5 min).", res.ok ? "success" : "info");
       load();
     } catch (e) {
       const msg = e instanceof ApiError ? e.message : "Impossible de réveiller le moteur.";
-      toast(msg.includes("jeton") || msg.includes("GitHub") ? "Le moteur démarre automatiquement au prochain cycle (≤ 10 min)." : msg, "info");
+      toast(msg, "info");
     } finally {
       setBusy("");
     }
@@ -246,9 +246,9 @@ export default function ProjectPage() {
             {p.status === "uploading"
               ? "Envoi de votre vidéo vers le cloud. Gardez cette page ouverte."
               : p.status === "queued"
-                ? "Le moteur cloud se réveille automatiquement (au plus 10 minutes). Le bouton « Réveiller le moteur » accélère le démarrage."
+                ? "Le moteur cloud se réveille automatiquement (au plus 5 minutes, watchdog toutes les 5 min). Le bouton « Réveiller le moteur » accélère le démarrage."
                 : p.status === "rendering"
-                  ? "Chaque clip est rendu en 1080×1920. Comptez 1 à 2 minutes par clip en moteur Signature. Vous pouvez quitter la page : le traitement continue."
+                  ? "Chaque clip est rendu en 1080×1920. Comptez environ 2 à 4 minutes par clip avec Remotion Motion 4K. Vous pouvez quitter la page : le traitement continue."
                   : "Le moteur cloud travaille. Vous pouvez quitter cette page : le traitement continue en arrière-plan."}
           </p>
         </section>

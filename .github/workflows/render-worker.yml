@@ -1,10 +1,9 @@
 name: Clip & Go — cloud render worker
 
+# Déclenché uniquement par workflow_dispatch (le Worker le réveille dès qu'un projet est prêt,
+# et son watchdog Cloudflare — Cron Trigger toutes les 5 min — relance les projets bloqués).
+# Pas de schedule ici : les crons GitHub Actions peuvent être retardés ou désactivés.
 on:
-  schedule:
-    # Filet de sécurité : le Worker réveille ce workflow via workflow_dispatch
-    # dès qu'un projet est prêt. Le cron garantit qu'un runner reste disponible.
-    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 permissions:

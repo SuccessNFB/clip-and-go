@@ -1,6 +1,7 @@
-// Accès GitHub du Worker : en-têtes/repo pour supprimer la release de clips d'un projet
-// et utilitaires base64. Les données de campagne ne sont plus écrites dans le dépôt :
-// elles vivent dans le stockage privé Cloudflare (D1 + KV).
+// Accès GitHub du Worker : réveil du workflow de rendu (workflow_dispatch), lecture de l'état
+// des runs, suppression de la release de clips d'un projet et utilitaires base64.
+// Les données de campagne ne sont pas écrites dans le dépôt : elles vivent dans le stockage
+// privé Cloudflare (D1 + KV).
 
 import type { Bindings } from "./env";
 
@@ -16,6 +17,47 @@ export function ghHeaders(env: Bindings, extra: Record<string, string> = {}): Re
     "user-agent": "clip-and-go-worker",
     ...extra,
   };
+}
+
+/** Réveille le workflow GitHub Actions de rendu (workflow_dispatch sur main). */
+export async function triggerRunner(env: Bindings): Promise<{ ok: boolean; detail?: string }> {
+  if (!env.GITHUB_DISPATCH_TOKEN) {
+    return { ok: false, detail: "Jeton GitHub non configuré (GITHUB_DISPATCH_TOKEN) : le moteur ne peut pas être réveillé." };
+  }
+  const repo = githubRepo(env);
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/render-worker.yml/dispatches`, {
+      method: "POST",
+      headers: ghHeaders(env, { "content-type": "application/json" }),
+      body: JSON.stringify({ ref: "main" }),
+    });
+    if (res.ok || res.status === 204) return { ok: true };
+    const txt = await res.text();
+    return { ok: false, detail: `GitHub ${res.status}: ${txt.slice(0, 180)}` };
+  } catch (e) {
+    return { ok: false, detail: (e as Error).message };
+  }
+}
+
+/**
+ * Indique si un run du workflow de rendu est déjà en cours ou en attente côté GitHub.
+ * true = run actif, false = aucun, null = état inconnu (jeton absent ou API en échec).
+ */
+export async function workflowRunnerActive(env: Bindings): Promise<boolean | null> {
+  if (!env.GITHUB_DISPATCH_TOKEN) return null;
+  try {
+    const repo = githubRepo(env);
+    const res = await fetch(
+      `https://api.github.com/repos/${repo}/actions/workflows/render-worker.yml/runs?per_page=5`,
+      { headers: ghHeaders(env) },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { workflow_runs?: { status?: string }[] };
+    const active = new Set(["in_progress", "queued", "waiting", "pending", "requested"]);
+    return (data.workflow_runs || []).some((r) => active.has(String(r.status || "")));
+  } catch {
+    return null;
+  }
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

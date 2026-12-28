@@ -91,11 +91,15 @@ function makeEnv(brief, aiImpl) {
 }
 
 async function call(env, route, body) {
-  const res = await worker.request(route, {
-    method: "POST",
-    headers: { authorization: "Bearer test-secret", "content-type": "application/json" },
-    body: JSON.stringify(body || {}),
-  }, env);
+  const res = await worker.fetch(
+    new Request(`https://example.test${route}`, {
+      method: "POST",
+      headers: { authorization: "Bearer test-secret", "content-type": "application/json" },
+      body: JSON.stringify(body || {}),
+    }),
+    env,
+    { waitUntil() {} },
+  );
   const text = await res.text();
   let json = null;
   try {

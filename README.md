@@ -82,8 +82,27 @@ un dépôt public ; les MP4 sont stockés dans les **GitHub Releases** du dépô
 **Vous n'avez rien à payer, rien à installer et rien à lancer à la main.** Chaque génération réveille le moteur
 automatiquement (`workflow_dispatch`) et le studio suit l'avancement en direct : compter 3 à 4 minutes pour la
 première génération (installation des outils Python, mise en cache ensuite) puis environ 3 minutes par
-génération. Le workflow prévoit aussi un déclenchement planifié toutes les 10 minutes ; s'il ne part pas, le
-bouton « Réessayer » de l'onglet Projets relance le rendu.
+génération. Un **watchdog fiable** (Cron Trigger Cloudflare, toutes les 5 minutes) reprend automatiquement tout
+projet bloqué — voir ci-dessous.
+
+### Reprise automatique des projets bloqués (watchdog)
+
+Le déclenchement planifié GitHub Actions (`schedule`) a été retiré : il peut être retardé ou désactivé par GitHub.
+À la place, le Worker lui-même porte le filet de sécurité via un **Cron Trigger Cloudflare**
+(`wrangler.jsonc` → `triggers.crons: ["*/5 * * * *"]`, actif sur le plan gratuit, enregistré par
+`wrangler deploy`). Toutes les 5 minutes, `scheduled()` exécute `runWatchdog()` (`src/worker/watchdog.ts`) :
+
+1. **Runner disparu** : un projet actif (`claimed`, `downloading`, `transcribing`, `analyzing`, `rendering`) dont
+   le verrou est expiré, ou dont le runner n'a plus donné de signe de vie (heartbeat absent depuis plus de 3 min),
+   est remis en file (`Reprise après interruption`). Le runner envoie un heartbeat (`/api/runner/ping`) toutes les
+   45 s, même pendant un long rendu Remotion. Après 3 interruptions, le projet passe en erreur (et sa campagne
+   aussi) pour éviter une boucle infinie ; le bouton « Réessayer » remet le compteur à zéro.
+2. **File sans runner** : s'il reste des projets en file, qu'aucun runner n'est en ligne et qu'aucun run du
+   workflow n'est en cours ou en attente (vérifié via l'API GitHub), le watchdog appelle `workflow_dispatch`.
+
+Le dernier passage est conservé dans la table `settings` (`watchdog_last_run`, `watchdog_last_dispatch`,
+`watchdog_last_status`) et exposé par `GET /api/status` (`watchdog`). `POST /api/runner/watchdog` (Bearer
+`RUNNER_SECRET`) permet de lancer un passage à la main. Vérification automatique : `npm run test:watchdog`.
 
 Pourquoi pas dans le Worker lui-même ? Un Worker Cloudflare ne peut pas lancer Chromium ni FFmpeg (mémoire et
 temps CPU limités). Les Conteneurs Cloudflare demandent le plan payant Workers Paid (5 $/mois) : **ce n'est pas
@@ -96,8 +115,8 @@ le cerveau du studio et GitHub Actions son moteur de rendu.
 
 1. **Création** : `POST /api/projects` (lien) ou import par morceaux de 8 Mo (`PUT /api/projects/:id/upload/:index`
    → KV → `POST …/upload/complete`). Le Worker réveille le workflow GitHub Actions (`workflow_dispatch`,
-   jeton `GITHUB_DISPATCH_TOKEN`). Un déclenchement planifié (`schedule`, toutes les 10 minutes) est prévu comme
-   filet de sécurité ; le bouton « Réessayer » du studio relance un projet en erreur.
+   jeton `GITHUB_DISPATCH_TOKEN`) ; si l'appel échoue, le watchdog Cloudflare (toutes les 5 min) le relance. Le
+   bouton « Réessayer » du studio relance un projet en erreur.
 2. **Claim** : le runner appelle `POST /api/runner/claim` (verrou 30 min, 3 tentatives max).
 3. **Source** : téléchargement par `yt-dlp` (3 stratégies) ou reconstruction depuis les morceaux KV.
 4. **Transcription** : audio extrait en segments de ~10 min, envoyés à `POST /api/runner/projects/:id/transcribe`
@@ -179,6 +198,7 @@ node test-local.mjs /chemin/vers/source.mp4 /chemin/vers/words.json neon remotio
 | KV | `UPLOADS` (morceaux d'import avec TTL 7 jours ; stockage privé des campagnes : `cup/<campagne>/<fichier>/<morceau>` sans expiration et manifestes `manifest/<projet>`) |
 | Workers AI | binding `AI` — Whisper `@cf/openai/whisper-large-v3-turbo`, LLM `@cf/openai/gpt-oss-120b` (secours `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) |
 | Stockage clips | GitHub Releases de `SuccessNFB/clip-and-go` (tag `media-<projectId>`) |
+| Cron Trigger (watchdog) | `wrangler.jsonc` → `triggers.crons` : `*/5 * * * *` (reprise des projets bloqués, réveil du workflow) |
 
 Secrets du Worker (`npx wrangler secret put NOM`) :
 
@@ -204,7 +224,9 @@ pour publier les assets dans les Releases.
 ```bash
 npm run db:migrate             # applique les migrations 0001 + 0002 sur la D1 distante
 npm run typecheck              # tsc --noEmit
-npm run deploy                 # build + wrangler deploy
+npm run test:compliance        # conformité campagne stricte (aucun LLM / TTS / recadrage IA)
+npm run test:watchdog          # reprise automatique des projets bloqués (watchdog Cloudflare)
+npm run deploy                 # build + wrangler deploy (enregistre aussi le Cron Trigger)
 gh workflow run render-worker.yml -R SuccessNFB/clip-and-go   # réveiller le moteur manuellement
 ```
 
@@ -229,7 +251,7 @@ Routes studio (cookie de session requis) :
 
 Routes runner (Bearer `RUNNER_SECRET`) :
 
-- `GET /api/runner/ping` · `POST /api/runner/claim`
+- `GET /api/runner/ping` · `POST /api/runner/claim` · `POST /api/runner/watchdog` (passage manuel du watchdog)
 - `GET /api/runner/projects/:id/source?chunk=N`
 - `POST /api/runner/projects/:id/progress` · `/transcribe` · `/tts` · `/analyze` · `/complete` · `/fail`
   (`/tts` → `403` sur campagne stricte ou « Sans voix-off » ; `/analyze` force le mode extractif sans LLM en campagne stricte)
@@ -257,7 +279,8 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 
 | Symptôme | Cause probable / solution |
 | --- | --- |
-| « Moteur cloud : démarrage à la demande » puis rien | Le workflow GitHub Actions n'a pas de runner disponible (limite de minutes ou workflow désactivé). Vérifiez l'onglet Actions du dépôt et relancez `render-worker.yml`. |
+| « Moteur cloud : démarrage à la demande » puis rien | Le watchdog Cloudflare relance le workflow toutes les 5 min ; vérifiez `watchdog.lastStatus` dans `GET /api/status`, le secret `GITHUB_DISPATCH_TOKEN` et l'onglet Actions du dépôt. |
+| Projet resté en file ou bloqué en plein rendu | Le watchdog le reprend automatiquement (≤ 5 min) : runner disparu → remis en file ; file sans runner → workflow réveillé. Après 3 interruptions, relancez avec « Réessayer ». |
 | `GitHub 404` au lancement d'un projet | Le dépôt `GITHUB_REPO` n'existe pas ou le jeton n'a pas le scope `workflow`. |
 | « Session expirée » | Reconnectez-vous avec le code d'accès studio. |
 | Postiz 401/403 | Clé API invalide ou plan Postiz Cloud sans accès API (offre Standard ou supérieure requise). |

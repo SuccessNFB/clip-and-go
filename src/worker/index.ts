@@ -26,7 +26,8 @@ import {
 } from "./ai";
 import type { Bindings, Row } from "./env";
 import { registerCampaignRoutes } from "./campaigns";
-import { base64ToBytes, bytesToBase64 } from "./github";
+import { base64ToBytes, bytesToBase64, triggerRunner } from "./github";
+import { RUNNER_OFFLINE_MS, requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
 import {
   checkPassword,
@@ -158,31 +159,6 @@ async function cleanupUploads(env: Bindings, projectId: string, chunkCount: numb
     jobs.push(env.UPLOADS.delete(`up/${projectId}/${i}`).catch(() => undefined));
   }
   await Promise.all(jobs);
-}
-
-async function triggerRunner(env: Bindings): Promise<{ ok: boolean; detail?: string }> {
-  if (!env.GITHUB_DISPATCH_TOKEN) {
-    return { ok: false, detail: "Jeton GitHub non configuré : le moteur démarre au prochain cycle (≤ 10 min)." };
-  }
-  const repo = env.GITHUB_REPO || "SuccessNFB/clip-and-go";
-  try {
-    const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/render-worker.yml/dispatches`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "clip-and-go-worker",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ ref: "main" }),
-    });
-    if (res.ok || res.status === 204) return { ok: true };
-    const txt = await res.text();
-    return { ok: false, detail: `GitHub ${res.status}: ${txt.slice(0, 180)}` };
-  } catch (e) {
-    return { ok: false, detail: (e as Error).message };
-  }
 }
 
 const GITHUB_HEADERS = {
@@ -461,7 +437,7 @@ app.post("/api/projects/:id/retry", async (c) => {
   const retryStmts = [
     c.env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND video_url IS NULL").bind(id),
     c.env.DB.prepare(
-      "UPDATE projects SET status='queued', error=NULL, progress=0, stage='En file d’attente', lease_until=NULL, updated_at=? WHERE id=?",
+      "UPDATE projects SET status='queued', error=NULL, progress=0, stage='En file d’attente', lease_until=NULL, attempts=0, updated_at=? WHERE id=?",
     ).bind(now, id),
   ];
   // Projet de campagne relancé : la campagne repasse « génération en cours ».
@@ -762,6 +738,11 @@ app.get("/api/status", async (c) => {
       channels: channelsFromSettings(s),
     },
     github: { dispatchConfigured: Boolean(env.GITHUB_DISPATCH_TOKEN), repo: env.GITHUB_REPO || "SuccessNFB/clip-and-go" },
+    watchdog: {
+      lastRun: s.watchdog_last_run ? Number(s.watchdog_last_run) : null,
+      lastDispatch: s.watchdog_last_dispatch ? Number(s.watchdog_last_dispatch) : null,
+      lastStatus: safeJsonParse<Record<string, unknown> | null>(s.watchdog_last_status, null),
+    },
     storage: "github-releases",
     limits: {
       maxUploadMb: int(env.MAX_UPLOAD_MB, 400, 10, 2000),
@@ -815,23 +796,18 @@ app.get("/api/runner/ping", async (c) => {
   return json({ ok: true, now, queued: Number(counts?.n ?? 0) });
 });
 
+// Passage manuel du watchdog (même logique que le Cron Trigger Cloudflare toutes les 5 min).
+app.post("/api/runner/watchdog", async (c) => json(await runWatchdog(c.env)));
+
 app.post("/api/runner/claim", async (c) => {
   const env = c.env;
   const now = nowMs();
   const lease = now + 30 * 60 * 1000;
-  // Projets bloqués (runner mort) : on remet en file ou on abandonne après 3 essais.
-  await env.DB.prepare(
-    `UPDATE projects SET status='error', stage='Erreur', error='Le moteur cloud a été interrompu plusieurs fois. Relancez le projet.', updated_at=?
-     WHERE status IN ('claimed','downloading','transcribing','analyzing','rendering') AND lease_until IS NOT NULL AND lease_until < ? AND attempts >= 3`,
-  )
-    .bind(now, now)
-    .run();
-  await env.DB.prepare(
-    `UPDATE projects SET status='queued', stage='Reprise après interruption', lease_until=NULL, updated_at=?
-     WHERE status IN ('claimed','downloading','transcribing','analyzing','rendering') AND lease_until IS NOT NULL AND lease_until < ?`,
-  )
-    .bind(now, now)
-    .run();
+  // Projets bloqués (runner mort) : remis en file, ou en erreur après 3 interruptions.
+  const s = await getSettings(env);
+  const lastSeen = s.runner_last_seen ? Number(s.runner_last_seen) : null;
+  const runnerOnline = lastSeen != null && Number.isFinite(lastSeen) && now - lastSeen < RUNNER_OFFLINE_MS;
+  await requeueStaleProjects(env, now, runnerOnline);
   const res = await env.DB.prepare(
     `UPDATE projects SET status='claimed', stage='Moteur cloud connecté', progress=3, lease_until=?, attempts=attempts+1, updated_at=?
      WHERE id = (SELECT id FROM projects WHERE status='queued' ORDER BY created_at ASC LIMIT 1) AND status='queued'
@@ -1230,4 +1206,15 @@ app.onError((err, c) => {
   return error(`Erreur interne : ${err.message || "inconnue"}`, 500);
 });
 
-export default app;
+export { app };
+
+export default {
+  fetch: (request: Request, env: Bindings, ctx: unknown) => app.fetch(request, env, ctx as never),
+  scheduled: (_event: unknown, env: Bindings, ctx: { waitUntil(promise: Promise<unknown>): void }) => {
+    ctx.waitUntil(
+      runWatchdog(env).catch((e) => {
+        console.error("watchdog error", e);
+      }),
+    );
+  },
+};

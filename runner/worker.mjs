@@ -854,6 +854,12 @@ async function main() {
   }
   log(`moteur prêt — app=${APP_URL} repo=${GITHUB_REPO}`);
   await api("/api/runner/ping", { allowFail: true });
+  // Heartbeat : le Worker sait que le runner est vivant pendant un long rendu.
+  // Le watchdog ne reprend un projet actif que si le runner a vraiment disparu.
+  const heartbeat = setInterval(() => {
+    api("/api/runner/ping", { allowFail: true }).catch(() => {});
+  }, 45000);
+  heartbeat.unref?.();
   const startedAt = Date.now();
   let processed = 0;
   let lastJobAt = Date.now();
@@ -889,6 +895,7 @@ async function main() {
     }
     await sleep(7000);
   }
+  clearInterval(heartbeat);
 }
 
 main().catch((e) => {

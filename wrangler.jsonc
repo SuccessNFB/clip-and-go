@@ -4,6 +4,11 @@
   "main": "src/worker/index.ts",
   "compatibility_date": "2026-12-28",
   "compatibility_flags": ["nodejs_compat"],
+  // Filet de sécurité fiable : le Worker se réveille toutes les 5 minutes (même sans trafic)
+  // pour reprendre les projets bloqués et relancer le workflow GitHub Actions si besoin.
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
   "observability": { "enabled": true },
   "assets": {
     "directory": "./dist",

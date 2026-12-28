@@ -307,6 +307,12 @@ export interface StatusInfo {
   runner: { online: boolean; lastSeen: number | null };
   postiz: { configured: boolean; base: string; channels: PostizIntegration[] };
   github: { dispatchConfigured: boolean; repo: string };
+  /** Watchdog Cloudflare (Cron Trigger toutes les 5 min) : dernier passage et dernière reprise. */
+  watchdog?: {
+    lastRun: number | null;
+    lastDispatch: number | null;
+    lastStatus: Record<string, unknown> | null;
+  };
   storage: "github-releases";
   limits: { maxUploadMb: number; chunkMb: number; maxSourceMin: number };
   stats: { projects: number; clips: number; posts: number };
