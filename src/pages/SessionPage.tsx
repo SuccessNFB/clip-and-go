@@ -352,7 +352,9 @@ export default function SessionPage() {
   }, [done, clips]);
 
   const selectedClip = useMemo(() => clips.find((c) => c.id === selectedId) || clips[0] || null, [clips, selectedId]);
-  const currentStyleId = (campaign?.campaign.brief.style || project?.style || "neon") as StyleId;
+  // Style affiché pour cette session = celui du projet rendu (pas le style actuel de la campagne,
+  // qui change après un « Changer de style »).
+  const currentStyleId = (project?.style || campaign?.campaign.brief.style || "neon") as StyleId;
   const platformLabel = PLATFORMS.find((p) => p.id === project?.platform)?.label || "TikTok";
   const styleName = STYLES.find((s) => s.id === currentStyleId)?.name || currentStyleId;
   const msgs = CLIPIO_MSGS[Math.min(3, Math.max(0, stage))] || CLIPIO_MSGS[0];
