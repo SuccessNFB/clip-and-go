@@ -3360,8 +3360,9 @@ app.post("/api/runner/sleep", async (c) => {
   const stop = stopSandbox(c.env, c.env.RENDER_SANDBOX_NAME || void 0).catch(() => false);
   const stopped = await Promise.race([
     stop,
-    new Promise((resolve) => setTimeout(() => resolve(false), 8e3))
+    new Promise((resolve) => setTimeout(() => resolve(false), 9e4))
   ]);
+  if (!stopped) console.warn("sleep : sandbox non arr\xEAt\xE9e dans le d\xE9lai");
   return json({ ok: true, stopped });
 });
 app.post("/api/runner/claim", async (c) => {

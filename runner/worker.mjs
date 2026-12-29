@@ -1113,12 +1113,12 @@ export async function startWorker() {
     workerState.running = false;
     workerState.activeProject = null;
     if (STOP_ON_EXIT) {
-      // Sortie propre de la sandbox : signale la fin de session au Worker (mise en veille),
-      // sans bloquer plus de 5 s si l'API ne répond pas.
+      // Sortie propre de la sandbox : signale la fin de session au Worker (mise en veille).
+      // L'arrêt (snapshot) prend ~5 à 10 s côté Vercel : on attend jusqu'à 75 s.
       try {
         await Promise.race([
           api("/api/runner/sleep", { method: "POST", body: {}, allowFail: true }),
-          sleep(5000),
+          sleep(75000),
         ]);
         log("signal de mise en veille du moteur envoyé");
       } catch (e) {

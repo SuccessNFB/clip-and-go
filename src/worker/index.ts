@@ -888,10 +888,13 @@ app.post("/api/runner/watchdog", async (c) => json(await runWatchdog(c.env)));
 app.post("/api/runner/sleep", async (c) => {
   await setSetting(c.env, "cloud_runner_last_seen", "0").catch(() => undefined);
   const stop = stopSandbox(c.env, c.env.RENDER_SANDBOX_NAME || undefined).catch(() => false);
+  // L'arrêt (snapshot) prend environ 5 à 10 s : on attend la fin pour ne pas geler la fonction
+  // avant que la sandbox soit réellement arrêtée. Le worker patiente 75 s de son côté.
   const stopped = await Promise.race([
     stop,
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 90000)),
   ]);
+  if (!stopped) console.warn("sleep : sandbox non arrêtée dans le délai");
   return json({ ok: true, stopped });
 });
 
