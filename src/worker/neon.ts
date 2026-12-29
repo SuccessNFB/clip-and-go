@@ -159,6 +159,12 @@ export function neonKV(connectionString: string): KVNamespace {
   };
 }
 
+/** Supprime les entrées expirées de `kv_store` (TTL des imports abandonnés). Sans effet en mode D1/KV. */
+export async function purgeExpiredNeonKV(env: Bindings, now = Date.now()): Promise<void> {
+  if (!env.NEON_DATABASE_URL) return;
+  await env.DB.prepare("DELETE FROM kv_store WHERE expires_at IS NOT NULL AND expires_at < ?").bind(now).run();
+}
+
 /** Enveloppe l'environnement du Worker : Neon remplace D1 et KV quand NEON_DATABASE_URL est présent. */
 export function withNeon(env: Bindings): Bindings {
   const url = env.NEON_DATABASE_URL;

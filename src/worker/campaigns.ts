@@ -1,6 +1,6 @@
-// Campagnes « brief-first » : stockage PRIVÉ (base D1 pour le brief, Cloudflare KV pour
-// les fichiers raw/, refs/, proofs/ et les manifestes). Rien n'est écrit dans le dépôt
-// GitHub public. La génération ne lit que le brief et les fichiers raw/ de la campagne.
+// Campagnes « brief-first » : stockage PRIVÉ (Neon PostgreSQL pour le brief et les fichiers
+// raw/, refs/, proofs/ et les manifestes). Rien n'est écrit dans le dépôt GitHub public.
+// La génération ne lit que le brief et les fichiers raw/ de la campagne.
 
 import type { Hono } from "hono";
 import type { Bindings, Row } from "./env";
@@ -87,7 +87,7 @@ async function uniqueSlug(env: Env, base: string): Promise<string> {
 }
 
 function chunkBytes(env: Env): number {
-  return int(env.CHUNK_MB, 8, 1, 20) * 1024 * 1024;
+  return int(env.CHUNK_MB, 4, 1, 20) * 1024 * 1024;
 }
 
 function mapCampaign(r: Row): Campaign {
@@ -505,7 +505,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     return json({ ok: true, deletedProjects: projectIds.length });
   });
 
-  // --- Déposer un fichier (image, vidéo, audio) dans raw/, refs/ ou proofs/ (stockage KV privé) ---
+  // --- Déposer un fichier (image, vidéo, audio) dans raw/, refs/ ou proofs/ (stockage privé Neon) ---
   app.post("/api/campaigns/:id/files", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;

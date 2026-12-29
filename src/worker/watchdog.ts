@@ -19,6 +19,7 @@ import type { Bindings, D1Prepared } from "./env";
 import { RUNNER_STATUSES } from "./constants";
 import { engineState } from "./engine";
 import { cancelActiveWorkflowRuns, triggerRunner, workflowRunnerActive } from "./github";
+import { purgeExpiredNeonKV } from "./neon";
 import { getSettings, setSetting } from "./settings";
 
 export const MAX_AUTO_ATTEMPTS = 3;
@@ -178,6 +179,7 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
   }
 
   const result: WatchdogResult = { at: now, requeued, failed, queued, runnerOnline, workflowActive, dispatched, detail };
+  await purgeExpiredNeonKV(env, now).catch((e) => console.error("purge kv_store error", e));
   await setSetting(env, "watchdog_last_run", String(now));
   await setSetting(
     env,

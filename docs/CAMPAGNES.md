@@ -237,9 +237,9 @@ Les versions antérieures stockaient `campaigns/<slug>/` dans le dépôt public.
 
 1. récupérer les fichiers depuis l'ancien commit : `git checkout <ancien commit> -- campaigns` (ne pas les
    recommiter : le dossier est ignoré par `.gitignore`) ;
-2. lancer `node scripts/migrate-campaigns-to-kv.mjs` (wrangler connecté ; `--dry-run` pour simuler, `--local` pour
-   le développement). Le script envoie chaque fichier dans KV sous `cup/<campagne>/<fichier>/0`, copie les
-   manifestes sous `manifest/<projet>` et met `campaign_files` à jour (`storage='kv'`, `chunk_count=1`) ;
+2. remettre les fichiers dans le studio (page du projet, dépôt `raw/`) : ils sont stockés dans Neon sous
+   `cup/<campagne>/<fichier>/<morceau>` et `manifest/<projet>`. L'ancien script `scripts/migrate-campaigns-to-kv.mjs`
+   (Cloudflare KV) ne sert plus qu'au mode de secours D1/KV sans `NEON_DATABASE_URL` ;
 3. vérifier que la requête de `migrations/0003_campaigns_private.sql` passe (`UPDATE … storage='kv'`) ;
 4. retirer `campaigns/` de l'historique public (réécriture des commits et des tags avec `git filter-branch` ou
    `git filter-repo`, puis `git push --force` de `main` et des tags), demander à GitHub Support de purger les vues
