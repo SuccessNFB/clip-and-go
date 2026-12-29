@@ -813,7 +813,19 @@ async function processCampaignJob(project) {
             logoDataUrl,
             log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
           });
-          rendered.push(res);
+          rendered.push({
+            ...res,
+            title: clip.title,
+            hook: clip.hook,
+            description: clip.description,
+            caption: clip.caption,
+            hashtags: clip.hashtags,
+            quote: clip.quote,
+            reason: clip.reason,
+            startSec: clip.startSec,
+            endSec: clip.endSec,
+            score: clip.score,
+          });
           const audioNote = brief.voiceover ? (voicePath ? "voix-off IA" : "audio original") : "audio original (Sans voix-off)";
           log(
             `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, ${audioNote}${musicPath ? " + musique" : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""})`,
@@ -863,10 +875,24 @@ async function processCampaignJob(project) {
                   sfx: brief.sfx ? sfxCuesForClip(sfxBank, durActual) : [],
                 }
               : null;
+          const photoClip = {
+            idx,
+            startSec: 0,
+            endSec: durActual,
+            hook: title,
+            title,
+            description: title,
+            caption: brief.notes || title,
+            hashtags: brief.tags,
+            quote: null,
+            reason: "Montage photos du projet",
+            score: 80,
+            words,
+          };
           const res = await renderClip({
             source: slideshow,
             meta: { ...slideMeta, width: 1080, height: 1920 },
-            clip: { idx, startSec: 0, endSec: durActual, hook: title, title, words },
+            clip: photoClip,
             workDir: dir,
             styleId: brief.style,
             options: { captions: true, hook: true, progress: true, watermark: true },
@@ -874,12 +900,12 @@ async function processCampaignJob(project) {
             quality: QUALITY,
             audioMix,
             logoDataUrl,
-            log: (m) => log(`clip photo ${idx + 1}: ${m}`),
+            log: (m) => log(`clip ${idx + 1} (photos): ${m}`),
           });
-          rendered.push(res);
+          rendered.push({ ...res, ...photoClip, words: undefined });
           photoClipsRendered++;
           log(
-            `clip photo ${idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, ${group.length} photo(s)${musicPath ? " + musique" : " + silence (son à ajouter dans TikTok)"})`,
+            `clip ${idx + 1} (photos) rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, ${group.length} photo(s)${musicPath ? " + musique" : " + silence (son à ajouter dans TikTok)"})`,
           );
           await rm(path.join(dir, `base-${idx}.mp4`), { force: true }).catch(() => {});
           await rm(path.join(dir, `base-mix-${idx}.mp4`), { force: true }).catch(() => {});
@@ -914,6 +940,16 @@ async function processCampaignJob(project) {
         height: r.height || 1920,
         durationSec: r.durationSec,
         sizeBytes: r.sizeBytes,
+        title: r.title,
+        hook: r.hook,
+        description: r.description,
+        caption: r.caption,
+        hashtags: r.hashtags,
+        quote: r.quote,
+        reason: r.reason,
+        startSec: r.startSec,
+        endSec: r.endSec,
+        score: r.score,
       };
     });
     const metaInfo = {

@@ -1085,6 +1085,16 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
       height?: number;
       durationSec?: number;
       sizeBytes?: number;
+      title?: string;
+      hook?: string;
+      description?: string;
+      caption?: string;
+      hashtags?: unknown;
+      quote?: string | null;
+      reason?: string | null;
+      startSec?: number;
+      endSec?: number;
+      score?: number;
     }[];
     durationSec?: number;
     meta?: Record<string, unknown>;
@@ -1093,22 +1103,54 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
   const now = nowMs();
   const stmts: D1Prepared[] = [];
   let count = 0;
+  // Les clips issus de l'analyse ont déjà leur ligne ; les montages photos (sans analyse)
+  // sont créés ici pour apparaître dans le projet et la bibliothèque.
+  const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?")
+    .bind(id)
+    .all<Row>();
+  const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
   for (const cl of rendered) {
     const idx = int(cl.idx, -1, -1, 50);
     const videoUrl = str(cl.videoUrl);
     const coverUrl = str(cl.coverUrl);
     if (idx < 0 || !/^https:\/\//i.test(videoUrl)) continue;
-    stmts.push(
-      env.DB.prepare(
-        `UPDATE clips SET video_url=?, cover_url=?, render_engine=?, width=?, height=?, duration_sec=?, size_bytes=?
-         WHERE project_id=? AND idx=?`,
-      ).bind(
-        videoUrl, /^https:\/\//i.test(coverUrl) ? coverUrl : null, str(cl.renderEngine, "remotion"),
-        cl.width != null ? Number(cl.width) : null, cl.height != null ? Number(cl.height) : null,
-        cl.durationSec != null ? Number(cl.durationSec) : null, cl.sizeBytes != null ? Number(cl.sizeBytes) : null,
-        id, idx,
-      ),
-    );
+    const engine = str(cl.renderEngine, "remotion");
+    const width = cl.width != null ? Number(cl.width) : null;
+    const height = cl.height != null ? Number(cl.height) : null;
+    const durationSec = cl.durationSec != null ? Number(cl.durationSec) : null;
+    const sizeBytes = cl.sizeBytes != null ? Number(cl.sizeBytes) : null;
+    const cover = /^https:\/\//i.test(coverUrl) ? coverUrl : null;
+    if (existingByIdx.has(idx)) {
+      stmts.push(
+        env.DB.prepare(
+          `UPDATE clips SET video_url=?, cover_url=?, render_engine=?, width=?, height=?, duration_sec=?, size_bytes=?
+           WHERE project_id=? AND idx=?`,
+        ).bind(videoUrl, cover, engine, width, height, durationSec, sizeBytes, id, idx),
+      );
+    } else {
+      const title = str(cl.title).slice(0, 200) || str(cl.hook).slice(0, 200) || "Clip";
+      const hashtags = Array.isArray(cl.hashtags) ? cl.hashtags.map((h) => String(h).slice(0, 60)).slice(0, 30) : [];
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO clips (id, project_id, idx, title, hook, description, caption, hashtags, quote, reason,
+             start_sec, end_sec, score, scores, video_url, cover_url, render_engine, width, height, duration_sec, size_bytes, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).bind(
+          newId("clip"), id, idx, title,
+          str(cl.hook).slice(0, 300) || title,
+          str(cl.description).slice(0, 1000) || null,
+          str(cl.caption).slice(0, 2000) || null,
+          JSON.stringify(hashtags),
+          str(cl.quote).slice(0, 500) || null,
+          str(cl.reason).slice(0, 500) || null,
+          cl.startSec != null && Number.isFinite(Number(cl.startSec)) ? Number(cl.startSec) : 0,
+          cl.endSec != null && Number.isFinite(Number(cl.endSec)) ? Number(cl.endSec) : (durationSec ?? 0),
+          cl.score != null && Number.isFinite(Number(cl.score)) ? Math.round(Number(cl.score)) : 0,
+          videoUrl, cover, engine, width, height, durationSec, sizeBytes, now + idx,
+        ),
+      );
+      existingByIdx.set(idx, "new");
+    }
     count++;
   }
   if (!count) return error("Aucun clip valide à enregistrer.", 400);
