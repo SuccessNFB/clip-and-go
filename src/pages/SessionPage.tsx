@@ -246,7 +246,7 @@ function StageRenderAnim({ project, clips }: { project: Project; clips: Clip[] }
           </div>
           <div className="sess-mock-stat">
             <small>Clips</small>
-            <b>{project.clipCount} max</b>
+            <b>Auto</b>
           </div>
           <div className="sess-mock-stat">
             <small>Avancement</small>
@@ -400,19 +400,53 @@ export default function SessionPage() {
   }
 
   async function restyle(next: StyleId) {
-    if (!project?.campaignId || restyling) return;
+    if (!project || restyling) return;
     setRestyling(next);
     try {
-      await api.campaigns.update(project.campaignId, { style: next });
-      const gen = await api.campaigns.generate(project.campaignId);
+      const res = await api.projects.restyle(project.id, { style: next });
       toast(`Nouveau montage lancé en style ${STYLES.find((s) => s.id === next)?.name || next}`, "success");
       campaignLoadedRef.current = null;
-      navigate(`/studio/session/${gen.generation.id}`);
+      navigate(`/studio/session/${res.project.id}`);
     } catch (e) {
       toast(errMessage(e), "error");
       setRestyling(null);
     }
   }
+
+  // Panneau de styles partagé : disponible à tout moment (clips prêts, aucun clip, erreur).
+  const stylesPanel = showStyles ? (
+    <div className="sess-styles">
+      <div className="sess-styles-head">
+        <b>Choisis le nouveau style</b>
+        <span>Clipio relance un montage 4K avec ce style. Autant de fois que tu veux.</span>
+      </div>
+      <div className="sess-styles-grid">
+        {STYLES.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            className={`sess-style ${s.id === currentStyleId ? "on" : ""}`}
+            disabled={Boolean(restyling)}
+            onClick={() => restyle(s.id)}
+            aria-label={`Relancer en style ${s.name}`}
+          >
+            <span className="sess-style-prev" style={{ background: s.bg, color: s.ink }}>
+              <i style={{ background: s.accent }} />
+              {s.preview}
+            </span>
+            <span className="sess-style-name">{s.name}</span>
+            {restyling === s.id ? (
+              <span className="sess-style-loading">
+                <Loader2 size={13} className="spin" /> Relance…
+              </span>
+            ) : s.id === currentStyleId ? (
+              <span className="sess-style-current">Style actuel</span>
+            ) : null}
+          </button>
+        ))}
+      </div>
+    </div>
+  ) : null;
 
   if (loading && !project) {
     return (
@@ -474,7 +508,7 @@ export default function SessionPage() {
             title={done ? "Ta session est prête 🎉" : project.status === "error" ? "Oups, le rendu s'est arrêté" : "Je travaille sur ta session"}
             description={
               done
-                ? "Tu peux changer de style (Clipio relance un montage 4K) ou refaire le copy des clips."
+                ? "Tu peux changer de style autant de fois que tu veux (Clipio relance un montage 4K) ou refaire le copy des clips."
                 : project.status === "error"
                   ? "Relance le rendu : je reprends là où on s'était arrêté."
                   : "Je transcris, je repère les meilleurs moments puis je monte les clips en 4K."
@@ -487,11 +521,16 @@ export default function SessionPage() {
             actions={
               done
                 ? [
-                    { label: "Changer de style", hint: "Relancer un montage avec un autre habillage", onClick: () => setShowStyles(true), icon: <Palette size={15} /> },
+                    { label: "Changer de style", hint: "Relancer un montage avec un autre style, autant de fois que voulu", onClick: () => setShowStyles(true), icon: <Palette size={15} /> },
                     { label: "Refaire le copy", hint: "Nouveaux titres, accroches et légendes", onClick: () => void recopy(), icon: <RefreshCw size={15} /> },
                     { label: "Ouvrir la bibliothèque", hint: "Tous les clips rangés par projet", href: "/studio/library" },
                   ]
-                : [{ label: "Retour à l'Accueil", hint: "Lancer une autre session", href: "/studio" }]
+                : [
+                    ...(project.status === "error"
+                      ? [{ label: "Changer de style", hint: "Relancer un montage avec un autre style, autant de fois que voulu", onClick: () => setShowStyles(true), icon: <Palette size={15} /> }]
+                      : []),
+                    { label: "Retour à l'Accueil", hint: "Lancer une autre session", href: "/studio" },
+                  ]
             }
           />
         </div>
@@ -500,23 +539,29 @@ export default function SessionPage() {
       {loadError && <p className="sess-warn">{loadError}</p>}
 
       {project.status === "error" ? (
-        <div className="sess-error card card-pad">
-          <span className="sess-error-icon">
-            <AlertTriangle size={24} />
-          </span>
-          <div>
-            <h2>Le rendu s'est arrêté</h2>
-            <p>{project.error || "Le moteur de rendu a rencontré un problème."}</p>
-            <div className="sess-error-actions">
-              <button type="button" className="btn btn-primary" onClick={retry} disabled={retrying}>
-                {retrying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Relancer avec Clipio
-              </button>
-              <Link to="/studio" className="btn btn-ghost">
-                Retour à l'Accueil
-              </Link>
+        <>
+          <div className="sess-error card card-pad">
+            <span className="sess-error-icon">
+              <AlertTriangle size={24} />
+            </span>
+            <div>
+              <h2>Le rendu s'est arrêté</h2>
+              <p>{project.error || "Le moteur de rendu a rencontré un problème."}</p>
+              <div className="sess-error-actions">
+                <button type="button" className="btn btn-primary" onClick={retry} disabled={retrying}>
+                  {retrying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Relancer avec Clipio
+                </button>
+                <button type="button" className="btn btn-outline" onClick={() => setShowStyles((v) => !v)} disabled={Boolean(restyling)}>
+                  <Palette size={16} /> Changer de style
+                </button>
+                <Link to="/studio" className="btn btn-ghost">
+                  Retour à l'Accueil
+                </Link>
+              </div>
             </div>
           </div>
-        </div>
+          {stylesPanel}
+        </>
       ) : done ? (
         <section className="sess-results" aria-label="Clips prêts">
           <div className="sess-done-head">
@@ -530,14 +575,22 @@ export default function SessionPage() {
           </div>
 
           {clips.length === 0 ? (
-            <div className="card card-pad sess-fatal">
-              <AlertTriangle size={24} />
-              <h2>Aucun clip produit</h2>
-              <p>Le rendu s'est terminé sans clip. Vérifie que la vidéo contient bien de la parole, puis relance.</p>
-              <button type="button" className="btn btn-primary" onClick={retry} disabled={retrying}>
-                {retrying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Relancer le rendu
-              </button>
-            </div>
+            <>
+              <div className="card card-pad sess-fatal">
+                <AlertTriangle size={24} />
+                <h2>Aucun clip produit</h2>
+                <p>Le rendu s'est terminé sans clip. Vérifie que la vidéo contient bien de la parole, puis relance ou essaie un autre style.</p>
+                <div className="sess-error-actions">
+                  <button type="button" className="btn btn-primary" onClick={retry} disabled={retrying}>
+                    {retrying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Relancer le rendu
+                  </button>
+                  <button type="button" className="btn btn-outline" onClick={() => setShowStyles((v) => !v)} disabled={Boolean(restyling)}>
+                    <Palette size={16} /> Changer de style
+                  </button>
+                </div>
+              </div>
+              {stylesPanel}
+            </>
           ) : (
             <div className="sess-grid">
               <div className="sess-player-col">
@@ -655,8 +708,7 @@ export default function SessionPage() {
                     type="button"
                     className="btn btn-outline"
                     onClick={() => setShowStyles((v) => !v)}
-                    disabled={!project.campaignId || Boolean(restyling)}
-                    title={!project.campaignId ? "Disponible pour les projets créés avec une campagne" : undefined}
+                    disabled={Boolean(restyling)}
                   >
                     <Palette size={16} /> Changer de style
                   </button>
@@ -665,46 +717,7 @@ export default function SessionPage() {
                   </button>
                 </div>
 
-                {!project.campaignId && (
-                  <p className="sess-hint">
-                    Le changement de style est disponible pour les projets Campagne. « Refaire le copy » fonctionne sur
-                    tous les projets.
-                  </p>
-                )}
-
-                {showStyles && project.campaignId && (
-                  <div className="sess-styles">
-                    <div className="sess-styles-head">
-                      <b>Choisis le nouveau style</b>
-                      <span>Clipio relance un montage 4K avec ce style.</span>
-                    </div>
-                    <div className="sess-styles-grid">
-                      {STYLES.map((s) => (
-                        <button
-                          key={s.id}
-                          type="button"
-                          className={`sess-style ${s.id === currentStyleId ? "on" : ""}`}
-                          disabled={Boolean(restyling)}
-                          onClick={() => restyle(s.id)}
-                          aria-label={`Relancer en style ${s.name}`}
-                        >
-                          <span className="sess-style-prev" style={{ background: s.bg, color: s.ink }}>
-                            <i style={{ background: s.accent }} />
-                            {s.preview}
-                          </span>
-                          <span className="sess-style-name">{s.name}</span>
-                          {restyling === s.id ? (
-                            <span className="sess-style-loading">
-                              <Loader2 size={13} className="spin" /> Relance…
-                            </span>
-                          ) : s.id === currentStyleId ? (
-                            <span className="sess-style-current">Style actuel</span>
-                          ) : null}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                {stylesPanel}
               </div>
             </div>
           )}

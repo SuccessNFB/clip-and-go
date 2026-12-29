@@ -1,10 +1,7 @@
-import React from "react";
+import React, { useRef, useState } from "react";
 import { Icon } from "../lib/ui";
 import {
   DURATIONS,
-  ENGINES_META,
-  PLATFORMS,
-  STYLES,
   isStrictBrief,
   type CampaignBrief,
   type CampaignBriefInput,
@@ -14,8 +11,10 @@ import {
 } from "../shared/types";
 
 // Formulaire du brief de projet, partagé entre la création et la page projet.
+// Le style, la plateforme, la durée, la langue et le moteur se choisissent au moment
+// de créer les clips (carte « Créer les clips » de la page projet).
 
-const LANGUAGES = [
+export const LANGUAGES = [
   { id: "auto", label: "Détection automatique" },
   { id: "fr", label: "Français" },
   { id: "en", label: "English" },
@@ -30,9 +29,9 @@ export interface BriefForm {
   name: string;
   /** Brief libre : consignes pour l'analyse quand l'IA est autorisée (ignoré en projet strict). */
   notes: string;
-  /** Projet strict : true → aucun texte LLM, aucune voix-off IA, aucun recadrage IA. */
+  /** Projet strict : true → aucun texte LLM, aucun recadrage IA. */
   strict: boolean;
-  /** Case « Sans voix-off » : true → aucun TTS. */
+  /** Champ de compatibilité (plus d'interrupteur affiché) : la voix-off IA a été retirée. */
   noVoiceover: boolean;
   tags: string;
   logo: string;
@@ -40,6 +39,7 @@ export interface BriefForm {
   style: StyleId;
   engine: EngineId;
   language: string;
+  /** Champ de compatibilité : 0 = auto (tous les passages viraux). */
   clipCount: number;
   durId: string;
   sfx: boolean;
@@ -58,7 +58,7 @@ export const DEFAULT_BRIEF_FORM: BriefForm = {
   style: "neon",
   engine: "remotion",
   language: "auto",
-  clipCount: 5,
+  clipCount: 0,
   durId: "std",
   sfx: true,
   cutSilences: true,
@@ -85,7 +85,7 @@ export function briefToForm(brief: CampaignBrief): BriefForm {
     style: brief.style,
     engine: brief.engine,
     language: brief.language,
-    clipCount: brief.clipCount,
+    clipCount: 0,
     durId: dur.id,
     sfx: brief.sfx !== false,
     cutSilences: brief.cutSilences !== false,
@@ -106,7 +106,7 @@ export function formToBriefInput(form: BriefForm): CampaignBriefInput {
     style: form.style,
     engine: form.engine,
     language: form.language,
-    clipCount: form.clipCount,
+    clipCount: 0,
     minDur: dur.min,
     maxDur: dur.max,
     sfx: form.sfx,
@@ -115,21 +115,34 @@ export function formToBriefInput(form: BriefForm): CampaignBriefInput {
   };
 }
 
-const COUNTS = [3, 5, 8, 10];
-
 export default function BriefFields({
   form,
   onChange,
   audioFiles = [],
   showName = true,
+  onLogoFile,
+  logoBusy = false,
+  onClearLogo,
 }: {
   form: BriefForm;
   onChange: (patch: Partial<BriefForm>) => void;
   audioFiles?: string[];
   showName?: boolean;
+  /** Dépose une image de logo (PNG, JPG, WEBP) : elle est optimisée puis envoyée dans raw/. */
+  onLogoFile?: (file: File) => void | Promise<void>;
+  logoBusy?: boolean;
+  onClearLogo?: () => void;
 }) {
-  const styleInfo = STYLES.find((s) => s.id === form.style) || STYLES[0];
+  const [logoOver, setLogoOver] = useState(false);
+  const logoInput = useRef<HTMLInputElement>(null);
   const musicChoices = Array.from(new Set([...(form.music.trim() ? [form.music.trim()] : []), ...audioFiles.filter((f) => f !== form.music.trim())]));
+  const logoBase = form.logo.trim().replace(/^raw\//, "").replace(/^\/+/, "");
+
+  function takeLogoFile(file: File | undefined | null) {
+    if (!file || !onLogoFile || logoBusy) return;
+    void onLogoFile(file);
+  }
+
   return (
     <div className="brief-fields">
       {showName && (
@@ -152,81 +165,13 @@ export default function BriefFields({
           value={form.notes}
           onChange={(e) => onChange({ notes: e.target.value })}
           placeholder="Ex. : 3 astuces pour vendre sans publicité. Commence par clarifier ton offre…"
-          maxLength={2000}
+          maxLength={6000}
         />
         <small className="field-hint">
           Consigne pour l'analyse quand l'IA est autorisée. En projet strict, les titres et captions viennent
-          uniquement de la transcription de la vidéo.
+          uniquement de la transcription de la vidéo. Vous pouvez aussi déposer un brief en fichier (.txt, .md, .pdf, .docx) dans le projet (zone « Briefs & références »).
         </small>
       </label>
-
-      <h3 className="bf-sub">Habillage & design</h3>
-      <div className="two-col">
-        <label className="field">
-          <span>Style visuel</span>
-          <select value={form.style} onChange={(e) => onChange({ style: e.target.value as StyleId })}>
-            {STYLES.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name} — {s.description.split(".")[0]}
-              </option>
-            ))}
-          </select>
-          <small className="field-hint">Accent {styleInfo.accent}.</small>
-        </label>
-        <label className="field">
-          <span>Plateforme cible</span>
-          <select value={form.platform} onChange={(e) => onChange({ platform: e.target.value as PlatformId })}>
-            {PLATFORMS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      <div className="brief-row">
-        <div className="field">
-          <span>Nombre de clips</span>
-          <div className="count-grid">
-            {COUNTS.map((n) => (
-              <button key={n} type="button" className={`count-btn ${form.clipCount === n ? "active" : ""}`} onClick={() => onChange({ clipCount: n })}>
-                {n}
-              </button>
-            ))}
-          </div>
-        </div>
-        <label className="field">
-          <span>Durée cible</span>
-          <select value={form.durId} onChange={(e) => onChange({ durId: e.target.value })}>
-            {DURATIONS.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>Langue</span>
-          <select value={form.language} onChange={(e) => onChange({ language: e.target.value })}>
-            {LANGUAGES.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="field">
-          <span>Moteur de rendu</span>
-          <select value={form.engine} onChange={(e) => onChange({ engine: e.target.value as EngineId })}>
-            {ENGINES_META.map((e) => (
-              <option key={e.id} value={e.id}>
-                {e.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
 
       <h3 className="bf-sub">Musique & montage</h3>
       <label className="field">
@@ -260,14 +205,73 @@ export default function BriefFields({
       </div>
 
       <div className="two-col">
-        <label className="field">
+        <div className="field brief-logo-field">
           <span>Logo / filigrane (optionnel)</span>
-          <input value={form.logo} onChange={(e) => onChange({ logo: e.target.value })} placeholder="logo.png" />
-          <small className="field-hint">
-            Nom exact d'une image déposée dans le projet (PNG, JPG ou WEBP ≤ 600 Ko) pour remplacer le filigrane
-            CLIP & GO sur les clips.
-          </small>
-        </label>
+          <input
+            ref={logoInput}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+            style={{ display: "none" }}
+            onChange={(e) => {
+              takeLogoFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+          <div
+            className={`cf-logo-drop ${logoOver ? "over" : ""} ${logoBusy ? "busy" : ""}`}
+            role="button"
+            tabIndex={0}
+            aria-label="Déposer une image logo"
+            onClick={() => !logoBusy && logoInput.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                if (!logoBusy) logoInput.current?.click();
+              }
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setLogoOver(true);
+            }}
+            onDragLeave={() => setLogoOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setLogoOver(false);
+              takeLogoFile(e.dataTransfer.files?.[0]);
+            }}
+          >
+            {logoBase ? (
+              <>
+                <span className="cf-logo-ico">
+                  <Icon name="image" size={17} />
+                </span>
+                <div className="cf-logo-current">
+                  <b title={logoBase}>{logoBase}</b>
+                </div>
+                {onClearLogo && (
+                  <button
+                    type="button"
+                    className="cf-logo-clear"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClearLogo();
+                    }}
+                  >
+                    Retirer
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="cf-logo-ico">{logoBusy ? <Icon name="refresh" size={17} /> : <Icon name="image" size={17} />}</span>
+                <div className="cf-logo-copy">
+                  <b>{logoBusy ? "Préparation du logo…" : "Déposer une image logo"}</b>
+                  <span>PNG, JPG ou WEBP — redimensionnée et compressée automatiquement (≤ 600 Ko).</span>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
         <div className="field">
           <span>Options de montage</span>
           <label className="check-line">

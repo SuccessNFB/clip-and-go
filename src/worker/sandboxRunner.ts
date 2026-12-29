@@ -46,7 +46,7 @@ function bootstrapScript(env: Bindings): string {
       uv venv --python 3.12 ${ROOT}/whisper-env
       uv pip install --python ${ROOT}/whisper-env/bin/python faster-whisper
       ${ROOT}/whisper-env/bin/python -c "from faster_whisper import WhisperModel; WhisperModel(\\"small\\", device=\\"cpu\\", compute_type=\\"int8\\", download_root=\\"${ROOT}/whisper-models\\")"
-      uv tool install yt-dlp
+      if [ -f ../scripts/sandbox-ytdlp-setup.sh ]; then bash ../scripts/sandbox-ytdlp-setup.sh; else uv tool install yt-dlp; fi
       curl -fsSL https://deno.land/install.sh | sh -s -- -y
     '`,
     `touch ${ROOT}/BOOTSTRAP_OK`,
@@ -67,6 +67,10 @@ function workerLaunchScript(env: Bindings): string {
     gating,
     `cd ${ROOT}/clip-and-go`,
     "git fetch --depth 1 origin main >/dev/null 2>&1 && git reset --hard origin/main >/dev/null 2>&1 || true",
+    // Sandbox déjà créée avant la mise à niveau yt-dlp + PO tokens (sans cookies) : installation unique.
+    `if [ -f scripts/sandbox-ytdlp-setup.sh ] && [ ! -f ${ROOT}/YTDLP_SETUP_OK ]; then`,
+    `  if [ "$(id -u)" = "0" ]; then runuser -u ubuntu -- env HOME=${ROOT} PATH="$PATH" bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; else HOME=${ROOT} bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; fi`,
+    `fi`,
     `echo "=== run $(date -u +%FT%TZ) ===" >> ${ROOT}/worker.log`,
     `exec node runner/worker.mjs >> ${ROOT}/worker.log 2>&1`,
   ].join("\n");

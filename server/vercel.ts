@@ -25,7 +25,6 @@ function vercelEnv(): Bindings {
     APP_URL: proto,
     GITHUB_REPO: process.env.GITHUB_REPO || "SuccessNFB/clip-and-go",
     CHUNK_MB: process.env.CHUNK_MB || "4",
-    MAX_UPLOAD_MB: process.env.MAX_UPLOAD_MB || "400",
     MAX_SOURCE_MIN: process.env.MAX_SOURCE_MIN || "45",
     STUDIO_PASSWORD: process.env.STUDIO_PASSWORD,
     SESSION_SECRET: process.env.SESSION_SECRET,

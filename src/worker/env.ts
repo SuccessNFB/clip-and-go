@@ -38,7 +38,6 @@ export interface Bindings {
   APP_URL: string;
   GITHUB_REPO: string;
   CHUNK_MB: string;
-  MAX_UPLOAD_MB: string;
   MAX_SOURCE_MIN: string;
   STUDIO_PASSWORD?: string;
   SESSION_SECRET?: string;

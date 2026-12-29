@@ -1,8 +1,8 @@
 // Agent Clipio : compréhension du prompt (NLU déterministe, sans LLM externe).
 // Transforme une demande en langage naturel (« crée 3 clips viraux pour ces vidéos dans le
 // projet Interview », « refais des clips TikTok style néon ») en plan d'exécution :
-// campagne existante visée ou nouvelle campagne à créer, style, plateforme, nombre de clips,
-// durées, langue. Le studio applique ensuite ce plan via les routes campagnes/génération.
+// campagne existante visée ou nouvelle campagne à créer, style, plateforme, durées, langue.
+// Tous les passages viraux sont clippés (aucun nombre de clips imposé).
 
 import type {
   AgentPlan,
@@ -43,10 +43,6 @@ const PLATFORM_HINTS: { platform: PlatformId; words: string[] }[] = [
   { platform: "tiktok", words: ["tiktok", "tik tok", "fyp"] },
 ];
 
-const NUMBER_WORDS: Record<string, number> = {
-  un: 1, une: 1, deux: 2, trois: 3, quatre: 4, cinq: 5, six: 6, sept: 7, huit: 8, neuf: 9, dix: 10,
-};
-
 function findStyle(p: string): StyleId | null {
   for (const h of STYLE_HINTS) if (h.words.some((w) => p.includes(w))) return h.style;
   return null;
@@ -55,16 +51,6 @@ function findStyle(p: string): StyleId | null {
 function findPlatform(p: string): PlatformId | null {
   // « youtube » seul reste ambigu (Shorts) ; on privilégie shorts si « youtube » est cité.
   for (const h of PLATFORM_HINTS) if (h.words.some((w) => p.includes(w))) return h.platform;
-  return null;
-}
-
-function findClipCount(p: string): number | null {
-  const m = p.match(/(\d{1,2})\s*(?:clips?|extraits?|moments?|capsules?)/);
-  if (m) return clampInt(Number(m[1]), 1, 10);
-  const w = p.match(/\b(un|une|deux|trois|quatre|cinq|six|sept|huit|neuf|dix)\s+(?:clips?|extraits?|moments?|capsules?)/);
-  if (w) return clampInt(NUMBER_WORDS[w[1]] ?? 5, 1, 10);
-  if (/\b(un|1)\s+seul\s+clip\b/.test(p)) return 1;
-  if (/\b(plusieurs|plein de|beaucoup de|max(?:imum)?)\s+clips?\b/.test(p)) return 8;
   return null;
 }
 
@@ -188,10 +174,8 @@ export function buildAgentPlan(input: AgentPlanInput, campaigns: Campaign[]): Ag
     (PLATFORMS.some((x) => x.id === input.platform) && !auto ? (input.platform as PlatformId) : null) ||
     findPlatform(p) ||
     "tiktok";
-  const clipCount =
-    (input.clipCount != null && !auto ? clampInt(Number(input.clipCount), 1, 10) : null) ||
-    findClipCount(p) ||
-    5;
+  // Nombre de clips : plus de plafond (0 = auto, tous les passages viraux).
+  const clipCount = 0;
   const durs = findDurations(p) || { minDur: 20, maxDur: 45 };
   const minDur = input.minDur != null && !auto ? clampInt(Number(input.minDur), 10, 90) : durs.minDur;
   let maxDur = input.maxDur != null && !auto ? clampInt(Number(input.maxDur), 12, 120) : durs.maxDur;
@@ -216,11 +200,11 @@ export function buildAgentPlan(input: AgentPlanInput, campaigns: Campaign[]): Ag
 
   let summary: string;
   if (action === "existing" && target) {
-    summary = `Campagne « ${target.name} » · ${clipCount} clip${clipCount > 1 ? "s" : ""} ${platformMeta?.label || platform} · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s`;
+    summary = `Campagne « ${target.name} » · ${platformMeta?.label || platform} · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s · tous les passages viraux`;
   } else if (action === "create") {
-    summary = `Nouveau projet « ${createName} » · ${clipCount} clip${clipCount > 1 ? "s" : ""} ${platformMeta?.label || platform} · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s`;
+    summary = `Nouveau projet « ${createName} » · ${platformMeta?.label || platform} · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s · tous les passages viraux`;
   } else {
-    summary = `Choisissez le projet à utiliser (ou créez-en un nouveau) · ${clipCount} clips ${platformMeta?.label || platform} · style ${styleMeta?.name || style}`;
+    summary = `Choisissez le projet à utiliser (ou créez-en un nouveau) · ${platformMeta?.label || platform} · style ${styleMeta?.name || style} · tous les passages viraux`;
   }
   summary += auto ? " · mode auto" : "";
 

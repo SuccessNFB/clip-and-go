@@ -48,7 +48,6 @@ export function engineShort(id?: string | null): string {
   return ENGINES_META.find((e) => e.id === id)?.short || id;
 }
 export type ClipStatus =
-  | "uploading"
   | "queued"
   | "claimed"
   | "downloading"
@@ -68,7 +67,6 @@ export interface ProjectOptions {
 
 /** Statuts d'un projet encore en cours de traitement (file, upload, rendu…). */
 export const ACTIVE_CLIP_STATUSES: ClipStatus[] = [
-  "uploading",
   "queued",
   "claimed",
   "downloading",
@@ -95,11 +93,9 @@ export interface ClipScores {
 export interface Project {
   id: string;
   title: string;
-  sourceType: "url" | "upload" | "campaign";
+  sourceType: "url" | "campaign";
   campaignId?: string | null;
   sourceUrl?: string | null;
-  fileName?: string | null;
-  fileSize: number;
   platform: PlatformId;
   style: StyleId;
   language: string;
@@ -199,6 +195,7 @@ export interface CampaignBrief {
   style: StyleId;
   engine: EngineId;
   language: string;
+  /** Champ de compatibilité : 0 = auto (tous les passages viraux). Non utilisé pour plafonner les clips. */
   clipCount: number;
   minDur: number;
   maxDur: number;
@@ -290,38 +287,19 @@ export interface CampaignGeneration {
   progress: number;
   stage: string;
   error?: string | null;
+  /** Réglages effectivement utilisés par cette génération (choisis au lancement ou via « Changer de style »). */
+  style?: StyleId;
+  platform?: PlatformId;
+  engine?: EngineId;
+  language?: string;
+  minDur?: number;
+  maxDur?: number;
 }
 
 export interface CampaignDetail {
   campaign: Campaign & { brief: CampaignBrief };
   files: CampaignFile[];
   generation: CampaignGeneration | null;
-}
-
-export interface PostizIntegration {
-  id: string;
-  name: string;
-  identifier: string;
-  picture?: string;
-  disabled?: boolean;
-  customer?: { id: string; name: string };
-}
-
-export interface ScheduledPost {
-  id: string;
-  clipId?: string | null;
-  projectId?: string | null;
-  provider?: string | null;
-  integrationId?: string | null;
-  integrationName?: string | null;
-  content: string;
-  scheduledAt?: string | null;
-  status: string;
-  postizPostId?: string | null;
-  error?: string | null;
-  createdAt: number;
-  clipTitle?: string | null;
-  clipCover?: string | null;
 }
 
 export interface StatusInfo {
@@ -334,7 +312,6 @@ export interface StatusInfo {
     /** Runner cloud (sandbox Vercel) joignable dans les 3 dernières minutes. */
     cloudOnline?: boolean;
   };
-  postiz: { configured: boolean; base: string; channels: PostizIntegration[] };
   /** Dépôt GitHub utilisé uniquement comme stockage des clips (releases publiques). */
   github: { dispatchConfigured: boolean; repo: string };
   /** Watchdog du moteur cloud : dernier passage et dernière reprise. */
@@ -344,8 +321,8 @@ export interface StatusInfo {
     lastStatus: Record<string, unknown> | null;
   };
   storage: "github-releases";
-  limits: { maxUploadMb: number; chunkMb: number; maxSourceMin: number };
-  stats: { projects: number; clips: number; posts: number };
+  limits: { chunkMb: number; maxSourceMin: number };
+  stats: { projects: number; clips: number };
 }
 
 export const PLATFORMS: { id: PlatformId; label: string; ratio: string; hint: string }[] = [
@@ -501,6 +478,7 @@ export interface AgentPlanInput {
   campaignId?: string | null;
   style?: StyleId | string | null;
   platform?: PlatformId | string | null;
+  /** Conservé pour compatibilité (ignoré : tous les passages viraux sont clippés). */
   clipCount?: number | null;
   minDur?: number | null;
   maxDur?: number | null;
@@ -511,6 +489,16 @@ export interface AgentPlanInput {
   hasFiles?: boolean;
   /** Rattacher à la campagne présélectionnée si un seul projet existe. */
   attachToCampaign?: boolean;
+}
+
+/** Réglages choisis au moment de créer les clips (sans modifier le brief). */
+export interface CampaignGenerateOptions {
+  style?: StyleId;
+  platform?: PlatformId;
+  engine?: EngineId;
+  language?: string;
+  minDur?: number;
+  maxDur?: number;
 }
 
 export interface AgentPlan {

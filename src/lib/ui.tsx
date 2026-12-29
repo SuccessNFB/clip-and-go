@@ -33,6 +33,7 @@ const ICONS: Record<string, string> = {
   alert: "M12 4 2.5 20h19L12 4Zm0 6v5m0 3v.5",
   zap: "M13 2 4 14h6l-1 8 9-12h-6l1-8Z",
   image: "M4 5h16v14H4V5Zm3 9 3.5-3.5 3 3L16 11l4 4M9 9.5a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+  file: "M6 3h8l4 4v14H6V3Zm8 0v5h4M9 12h6m-6 4h6",
   chevron: "M9 6l6 6-6 6",
   menu: "M4 7h16M4 12h16M4 17h16",
   bolt: "M11 3 5 12h5l-1 9 8-11h-5l-1-7Z",
@@ -171,7 +172,6 @@ export function Modal({
 // ---------------------------------------------------------------------------
 
 export const STATUS_LABELS: Record<ClipStatus, string> = {
-  uploading: "Envoi en cours",
   queued: "En file d'attente",
   claimed: "Moteur connecté",
   downloading: "Téléchargement",
@@ -183,7 +183,7 @@ export const STATUS_LABELS: Record<ClipStatus, string> = {
 };
 
 export function StatusPill({ status, label }: { status: ClipStatus; label?: string }) {
-  const active = ["queued", "claimed", "downloading", "transcribing", "analyzing", "rendering", "uploading"].includes(status);
+  const active = ["queued", "claimed", "downloading", "transcribing", "analyzing", "rendering"].includes(status);
   const cls = status === "done" ? "ok" : status === "error" ? "err" : active ? "run" : "muted";
   return (
     <span className={`pill pill-${cls}`}>

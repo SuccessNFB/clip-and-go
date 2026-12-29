@@ -59,16 +59,15 @@ export function normalizeBrief(raw, fallbackSlug = "") {
   // Campagne stricte : zéro IA ajoutée (aucun texte réécrit par LLM, aucune voix-off IA, aucun recadrage IA).
   // - "strict": true explicite → strict ;
   // - "strict" absent + "voiceover": false (anciens briefs « Sans voix-off ») → strict ;
-  // - sinon → non strict (la voix-off IA reste soumise à "voiceover").
+  // - sinon → non strict.
   const strict = b.strict === true || (b.strict === undefined && b.voiceover === false);
   return {
     slug: String(b.slug || fallbackSlug || ""),
     name: String(b.name || b.slug || fallbackSlug || "Projet").slice(0, 120),
     // Brief libre : consignes pour l'IA quand elle est autorisée.
     notes: String(b.notes || "").replace(/\s+/g, " ").trim().slice(0, 2000),
-    // En campagne stricte, la voix-off IA est toujours désactivée.
     strict,
-    // false UNIQUEMENT si le brief dit explicitement "voiceover": false (ou si la campagne est stricte).
+    // La voix-off IA a été retirée : le champ voiceover reste pour la compatibilité des anciens briefs.
     voiceover: strict ? false : b.voiceover !== false,
     cpm: b.cpm != null && Number.isFinite(Number(b.cpm)) ? Number(b.cpm) : null,
     geo: strList(b.geo, 12),
@@ -86,12 +85,34 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     style: STYLES.includes(b.style) ? b.style : "neon",
     engine: ENGINES.includes(b.engine) ? b.engine : "remotion",
     language: /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(lang) ? lang : "auto",
-    clipCount: clampInt(b.clipCount, 5, 1, 10),
+    // Champ de compatibilité : 0 = auto (tous les passages viraux, aucun plafond).
+    clipCount: b.clipCount != null ? clampInt(b.clipCount, 0, 0, 10000) : 0,
     minDur,
     maxDur,
     sfx: b.sfx !== false,
     cutSilences: b.cutSilences !== false,
   };
+}
+
+/**
+ * Applique au brief normalisé les réglages portés par le projet de génération (style, moteur,
+ * plateforme, langue, durées choisis au lancement ou via « Changer de style »).
+ * Ils priment sur le brief : changer de style relance bien un montage dans le nouveau style.
+ */
+export function applyProjectRunSettings(brief, project) {
+  const p = project && typeof project === "object" ? project : {};
+  const out = { ...brief };
+  if (STYLES.includes(p.style)) out.style = p.style;
+  if (ENGINES.includes(p.engine)) out.engine = p.engine;
+  if (PLATFORMS.includes(p.platform)) out.platform = p.platform;
+  const lang = String(p.language ?? "").toLowerCase();
+  if (/^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(lang)) out.language = lang;
+  const minDur = clampInt(p.minDur, NaN, 10, 90);
+  const maxDur = clampInt(p.maxDur, NaN, 12, 120);
+  if (Number.isFinite(minDur)) out.minDur = minDur;
+  if (Number.isFinite(maxDur)) out.maxDur = maxDur;
+  if (out.maxDur <= out.minDur + 4) out.maxDur = Math.min(120, out.minDur + 15);
+  return out;
 }
 
 /** Liste les vidéos du dossier raw/ de la campagne (et rien d'autre). */

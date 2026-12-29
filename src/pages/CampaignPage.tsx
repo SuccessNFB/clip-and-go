@@ -2,13 +2,31 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
-import BriefFields, { briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
-import { ACTIVE_CLIP_STATUSES, STYLES, engineLabel, type CampaignDetail, type CampaignFile } from "../shared/types";
+import { LOGO_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
+import BriefFields, { LANGUAGES, briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
+import {
+  ACTIVE_CLIP_STATUSES,
+  DURATIONS,
+  ENGINES_META,
+  PLATFORMS,
+  STYLES,
+  engineLabel,
+  type CampaignBrief,
+  type CampaignDetail,
+  type CampaignFile,
+  type CampaignGeneration,
+  type EngineId,
+  type PlatformId,
+  type StyleId,
+} from "../shared/types";
 
 const RAW_ACCEPT =
-  ".mp4,.mov,.m4v,.mkv,.webm,.avi,.mp3,.wav,.m4a,.aac,.ogg,.flac,.jpg,.jpeg,.png,.webp,.gif";
+  ".mp4,.mov,.m4v,.mkv,.webm,.avi,.mp3,.wav,.m4a,.aac,.ogg,.flac,.jpg,.jpeg,.png,.webp,.gif,.txt,.md,.markdown,.pdf,.doc,.docx,.rtf,.odt";
 
-const RAW_ACCEPT_LEGEND = "MP4, MOV, MKV, WEBM · MP3, M4A, WAV · vidéos jusqu'à 400 Mo · logo image (PNG, JPG, WEBP)";
+const RAW_ACCEPT_LEGEND =
+  "MP4, MOV, MKV, WEBM · MP3, M4A, WAV · vidéos sans limite de taille (plusieurs Go) · logos PNG, JPG, WEBP · briefs .txt, .md, .pdf, .docx";
+
+const BRIEF_EXT_RE = /\.(txt|md|markdown|pdf|doc|docx|rtf|odt)$/i;
 
 const MEDIA_GROUPS: { kind: string; label: string; icon: string }[] = [
   { kind: "video", label: "Vidéos", icon: "film" },
@@ -30,6 +48,30 @@ interface UploadRow {
   error?: string;
 }
 
+interface GenSettings {
+  style: StyleId;
+  platform: PlatformId;
+  engine: EngineId;
+  language: string;
+  durId: string;
+}
+
+function genFromBrief(brief: CampaignBrief, generation?: CampaignGeneration | null): GenSettings {
+  const minDur = generation?.minDur || brief.minDur;
+  const maxDur = generation?.maxDur || brief.maxDur;
+  const dur =
+    DURATIONS.find((d) => d.min === minDur && d.max === maxDur) ||
+    DURATIONS.find((d) => d.min === minDur) ||
+    DURATIONS[1];
+  return {
+    style: generation?.style && STYLES.some((s) => s.id === generation.style) ? generation.style : brief.style,
+    platform: generation?.platform && PLATFORMS.some((p) => p.id === generation.platform) ? generation.platform : brief.platform,
+    engine: generation?.engine && ENGINES_META.some((e) => e.id === generation.engine) ? generation.engine : brief.engine,
+    language: generation?.language || brief.language,
+    durId: dur.id,
+  };
+}
+
 export default function CampaignPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
@@ -38,6 +80,7 @@ export default function CampaignPage() {
   const [detail, setDetail] = useState<CampaignDetail | null>(null);
   const [error, setError] = useState("");
   const [form, setForm] = useState<BriefForm | null>(null);
+  const [gen, setGen] = useState<GenSettings | null>(null);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -52,6 +95,7 @@ export default function CampaignPage() {
       const res = await api.campaigns.get(id);
       setDetail(res);
       setForm((prev) => prev ?? briefToForm(res.campaign.brief));
+      setGen((prev) => prev ?? genFromBrief(res.campaign.brief, res.generation));
       setError("");
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Projet introuvable.");
@@ -61,6 +105,7 @@ export default function CampaignPage() {
   useEffect(() => {
     setDetail(null);
     setForm(null);
+    setGen(null);
     setDirty(false);
     load();
   }, [load]);
@@ -87,6 +132,7 @@ export default function CampaignPage() {
   const fileUrl = (f: CampaignFile) => `/api/campaigns/${encodeURIComponent(f.campaignId)}/files/${encodeURIComponent(f.id)}/content`;
 
   const rawFiles = useMemo(() => (detail?.files || []).filter((f) => f.folder === "raw"), [detail]);
+  const refFiles = useMemo(() => (detail?.files || []).filter((f) => f.folder === "refs"), [detail]);
   const audioFiles = useMemo(() => rawFiles.filter((f) => f.kind === "audio").map((f) => f.name), [rawFiles]);
   const rawVideos = useMemo(() => rawFiles.filter((f) => f.kind === "video"), [rawFiles]);
   const logoName = (form?.logo || "").trim().replace(/^raw\//, "").replace(/^\/+/, "");
@@ -119,29 +165,108 @@ export default function CampaignPage() {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     setBusy("upload");
+    let briefNotes = "";
     for (const file of files) {
+      const isDoc = BRIEF_EXT_RE.test(file.name);
+      const folder = isDoc ? "refs" : "raw";
       const key = `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const name = `raw/${file.name}`;
+      const name = `${folder}/${file.name}`;
       setUploads((u) => [...u, { key, name, pct: 0 }]);
       try {
-        await uploadCampaignFile(id, "raw", file, (pct) => setUploads((u) => u.map((x) => (x.key === key ? { ...x, pct } : x))));
+        const uploaded = await uploadCampaignFile(id, folder, file, (pct) =>
+          setUploads((u) => u.map((x) => (x.key === key ? { ...x, pct } : x))),
+        );
         setUploads((u) => u.filter((x) => x.key !== key));
-        toast(`${name} ajouté au projet`, "success");
+        toast(`${folder}/${uploaded.name} ajouté au projet`, "success");
+        if (isDoc && /\.(txt|md|markdown)$/i.test(file.name)) {
+          try {
+            const text = (await file.text()).trim();
+            if (text) briefNotes += `${briefNotes ? "\n\n" : ""}Brief joint (${uploaded.name}) :\n${text.slice(0, 3500)}`;
+          } catch {
+            // fichier illisible : ignoré
+          }
+        }
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "Envoi impossible.";
         setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: msg } : x)));
         toast(msg, "error");
       }
     }
+    if (briefNotes) {
+      setForm((prev) =>
+        prev
+          ? { ...prev, notes: `${prev.notes.trim()}${prev.notes.trim() ? "\n\n" : ""}${briefNotes}`.trim().slice(0, 6000) }
+          : prev,
+      );
+      setDirty(true);
+      toast("Brief ajouté aux consignes : enregistrez le brief.", "info");
+    }
     setBusy("");
     await load();
+  }
+
+  async function handleLogoFile(file: File) {
+    if (busy) return;
+    setBusy("logo");
+    try {
+      const logo = await prepareLogoFile(file);
+      const uploaded = await uploadCampaignFile(id, "raw", logo, () => undefined);
+      await api.campaigns.update(id, { logo: uploaded.name });
+      setForm((f) => (f ? { ...f, logo: uploaded.name } : f));
+      toast(`Logo défini : ${uploaded.name}`, "success");
+      await load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : (err as Error)?.message || "Logo impossible.", "error");
+    }
+    setBusy("");
+  }
+
+  async function defineLogo(f: CampaignFile) {
+    if (genActive || busy) return;
+    setBusy(`logo-${f.id}`);
+    try {
+      if (!LOGO_EXT_RE.test(f.name)) throw new Error("Logo : déposez une image PNG, JPG ou WEBP.");
+      // Récupère l'image du projet, la redimensionne et la compresse (≤ 600 Ko) puis l'enregistre comme logo.
+      const res = await fetch(fileUrl(f), { credentials: "same-origin" });
+      if (!res.ok) throw new Error("Image introuvable dans le projet.");
+      const blob = await res.blob();
+      const src = new File([blob], f.name, { type: blob.type || "image/png", lastModified: Date.now() });
+      const logo = await prepareLogoFile(src);
+      const uploaded = await uploadCampaignFile(id, "raw", logo, () => undefined);
+      await api.campaigns.update(id, { logo: uploaded.name });
+      setForm((prev) => (prev ? { ...prev, logo: uploaded.name } : prev));
+      toast(`Logo défini : ${uploaded.name}`, "success");
+      await load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : (err as Error)?.message || "Logo impossible.", "error");
+    }
+    setBusy("");
+  }
+
+  async function clearLogo() {
+    if (genActive || busy) return;
+    setBusy("logo-clear");
+    try {
+      await api.campaigns.update(id, { logo: "" });
+      setForm((prev) => (prev ? { ...prev, logo: "" } : prev));
+      toast("Logo retiré : le filigrane CLIP & GO sera utilisé.", "success");
+      await load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Logo impossible.", "error");
+    }
+    setBusy("");
   }
 
   async function removeFile(f: CampaignFile) {
     if (!window.confirm(`Supprimer ${f.name} du projet ?`)) return;
     setBusy(f.id);
     try {
+      const wasLogo = Boolean(form?.logo) && sanitizeFileName(form!.logo) === sanitizeFileName(f.name);
       await api.campaigns.removeFile(id, f.id);
+      if (wasLogo) {
+        await api.campaigns.update(id, { logo: "" });
+        setForm((prev) => (prev ? { ...prev, logo: "" } : prev));
+      }
       toast(`${f.name} supprimé.`, "success");
       await load();
     } catch (err) {
@@ -151,18 +276,27 @@ export default function CampaignPage() {
   }
 
   async function generate() {
-    if (!detail || generating) return;
+    if (!detail || generating || !gen) return;
     if (dirty) {
       toast("Enregistrez d'abord le brief avant de créer les clips.", "error");
       return;
     }
     setGenerating(true);
     try {
-      const res = await api.campaigns.generate(id);
+      const dur = DURATIONS.find((d) => d.id === gen.durId) || DURATIONS[1];
+      const res = await api.campaigns.generate(id, {
+        style: gen.style,
+        platform: gen.platform,
+        engine: gen.engine,
+        language: gen.language,
+        minDur: dur.min,
+        maxDur: dur.max,
+      });
       const detailMsg = res.dispatch?.detail || "";
+      const styleLabel = STYLES.find((s) => s.id === gen.style)?.name || gen.style;
       toast(
         res.dispatch?.ok
-          ? "Création lancée ! Clipio monte vos clips dans le cloud Vercel."
+          ? `Création lancée en style ${styleLabel} ! Clipio monte vos clips dans le cloud Vercel.`
           : detailMsg
             ? `Création en file : ${detailMsg}`
             : "Création en file : Clipio démarre dès que possible.",
@@ -217,7 +351,9 @@ export default function CampaignPage() {
 
   const c = detail.campaign;
   const st = STATUS_LABEL[c.status] || STATUS_LABEL.draft;
-  const styleName = STYLES.find((s) => s.id === form.style)?.name || form.style;
+  const g: GenSettings = gen ?? genFromBrief(c.brief);
+  const styleName = STYLES.find((s) => s.id === g.style)?.name || g.style;
+  const engName = engineLabel(g.engine);
   const mediaCount = rawVideos.length;
   const hasMusic = form.music.trim().length > 0;
 
@@ -235,8 +371,8 @@ export default function CampaignPage() {
             </span>
           </h1>
           <p className="page-sub">
-            Vidéos, musique et brief réunis dans ce projet privé. Un clic sur « Créer les clips » lance le montage,
-            l'habillage, les motion captions et le design.
+            Vidéos, logos et briefs réunis dans ce projet privé. Choisissez le style et les réglages ci-dessous, puis
+            lancez « Créer les clips » : tous les passages viraux sont clippés.
           </p>
         </div>
         <button type="button" className="btn btn-danger-ghost" onClick={removeCampaign} disabled={busy === "delete-campaign" || genActive}>
@@ -244,7 +380,7 @@ export default function CampaignPage() {
         </button>
       </div>
 
-      {/* Création des clips */}
+      {/* Création des clips : style et réglages choisis ici, modifiables à volonté ensuite */}
       <section className="card card-pad cf-gen">
         <div className="card-head">
           <span className="step-badge ok">
@@ -253,10 +389,83 @@ export default function CampaignPage() {
           <div>
             <h2>Créer les clips</h2>
             <p>
-              Montage automatique (coupe des silences) • Habillage et design « {styleName} » • Motion captions •{" "}
+              Tous les passages viraux détectés sont clippés • Style « {styleName} » • {engName} •{" "}
               {hasMusic ? `musique du projet (${form.music.trim()})` : "sans musique, pour ajouter le son tendance dans TikTok"}.
             </p>
           </div>
+        </div>
+
+        <div className="cf-gen-settings">
+          <label className="field">
+            <span>Style visuel</span>
+            <select
+              value={g.style}
+              disabled={genActive}
+              onChange={(e) => setGen((prev) => ({ ...(prev ?? g), style: e.target.value as StyleId }))}
+            >
+              {STYLES.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} — {s.description.split(".")[0]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Plateforme cible</span>
+            <select
+              value={g.platform}
+              disabled={genActive}
+              onChange={(e) => setGen((prev) => ({ ...(prev ?? g), platform: e.target.value as PlatformId }))}
+            >
+              {PLATFORMS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Durée cible</span>
+            <select
+              value={g.durId}
+              disabled={genActive}
+              onChange={(e) => setGen((prev) => ({ ...(prev ?? g), durId: e.target.value }))}
+            >
+              {DURATIONS.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Langue</span>
+            <select
+              value={g.language}
+              disabled={genActive}
+              onChange={(e) => setGen((prev) => ({ ...(prev ?? g), language: e.target.value }))}
+            >
+              {LANGUAGES.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Moteur de rendu</span>
+            <select
+              value={g.engine}
+              disabled={genActive}
+              onChange={(e) => setGen((prev) => ({ ...(prev ?? g), engine: e.target.value as EngineId }))}
+            >
+              {ENGINES_META.map((e) => (
+                <option key={e.id} value={e.id}>
+                  {e.name}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         <div className="cf-badges">
@@ -264,7 +473,7 @@ export default function CampaignPage() {
             <Icon name="sparkles" size={13} /> {styleName}
           </span>
           <span className="cf-badge">
-            <Icon name="bolt" size={13} /> {engineLabel(form.engine)}
+            <Icon name="bolt" size={13} /> {engName}
           </span>
           <span className={`cf-badge ${rawVideos.length ? "" : "warn"}`}>
             <Icon name="film" size={13} /> {rawVideos.length} vidéo(s)
@@ -326,7 +535,7 @@ export default function CampaignPage() {
             <small className="field-hint">Ajoutez au moins une vidéo dans le projet pour créer les clips.</small>
           ) : (
             <small className="field-hint">
-              {form.clipCount} clip(s) max · {rawVideos.length} vidéo(s) · {engineLabel(form.engine)}
+              {rawVideos.length} vidéo(s) · tous les passages viraux · style modifiable à volonté après le rendu
             </small>
           )}
         </div>
@@ -342,8 +551,9 @@ export default function CampaignPage() {
                   <Icon name="folder" size={17} /> Médias du projet <span className="cf-count">stockage privé</span>
                 </h2>
                 <p>
-                  Rangez ici vos vidéos (rushes, captures de stream) et votre musique. Chaque vidéo devient un ou
-                  plusieurs clips sous-titrés. Une image peut servir de logo (filigrane) : elle ne devient pas un clip.
+                  Rangez ici vos vidéos (rushes, captures de stream), votre musique et vos images. Chaque vidéo devient un
+                  ou plusieurs clips sous-titrés. Une image peut servir de logo (filigrane) : elle ne devient pas un clip.
+                  Les briefs en fichier (.txt, .md, .pdf, .docx) vont dans « Briefs & références ».
                 </p>
               </div>
               <span className="cf-count">{rawFiles.length} fichier(s)</span>
@@ -379,7 +589,7 @@ export default function CampaignPage() {
             >
               <span className="dropzone-icon">{busy === "upload" ? <Spinner size={20} /> : <Icon name="upload" size={22} />}</span>
               <div className="dropzone-file">
-                <b>{busy === "upload" ? "Envoi en cours…" : "Choisissez vos vidéos et musiques (ou glissez-les ici)"}</b>
+                <b>{busy === "upload" ? "Envoi en cours…" : "Choisissez vos vidéos, audios, logos et briefs (ou glissez-les ici)"}</b>
                 <span>{RAW_ACCEPT_LEGEND}</span>
               </div>
             </div>
@@ -438,10 +648,33 @@ export default function CampaignPage() {
                             </b>
                             <span>
                               {formatBytes(f.size)} ·{" "}
-                              {f.kind === "video" ? "vidéo" : f.kind === "image" ? "image (logo)" : "audio"} · stockage privé
+                              {f.kind === "video" ? "vidéo" : f.kind === "image" ? "image" : "audio"} · stockage privé
                             </span>
                           </div>
                           <div className="cf-file-actions">
+                            {group.kind === "image" &&
+                              (isLogo || LOGO_EXT_RE.test(f.name)) &&
+                              (isLogo ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs logo-on"
+                                  onClick={() => void clearLogo()}
+                                  disabled={genActive || busy === "logo-clear"}
+                                  title="Retirer le logo (filigrane CLIP & GO)"
+                                >
+                                  Logo ✓
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs"
+                                  onClick={() => void defineLogo(f)}
+                                  disabled={genActive || Boolean(busy)}
+                                  title="Définir cette image comme logo (filigrane)"
+                                >
+                                  {busy === `logo-${f.id}` ? "…" : "Définir logo"}
+                                </button>
+                              ))}
                             <a href={fileUrl(f)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-xs" title="Ouvrir le fichier">
                               <Icon name="external" size={14} />
                             </a>
@@ -463,6 +696,60 @@ export default function CampaignPage() {
               );
             })}
           </section>
+
+          {/* Briefs en fichiers et références (refs/) */}
+          {refFiles.length > 0 && (
+            <section className="card card-pad cf-folder">
+              <div className="cf-folder-head">
+                <div>
+                  <h2>
+                    <Icon name="file" size={17} /> Briefs &amp; références <span className="cf-count">stockage privé</span>
+                  </h2>
+                  <p>
+                    Vos briefs en fichiers (.txt, .md, .pdf, .docx) et vos références. Les briefs texte enrichissent les
+                    consignes du projet.
+                  </p>
+                </div>
+                <span className="cf-count">{refFiles.length} fichier(s)</span>
+              </div>
+              <ul className="cf-files">
+                {refFiles.map((f) => (
+                  <li key={f.id} className="cf-file">
+                    {f.kind === "image" ? (
+                      <a href={fileUrl(f)} target="_blank" rel="noreferrer" className="cf-thumb">
+                        <img src={fileUrl(f)} alt={f.name} loading="lazy" />
+                      </a>
+                    ) : (
+                      <span className="cf-file-ico">
+                        <Icon name={f.kind === "video" ? "film" : "file"} size={17} />
+                      </span>
+                    )}
+                    <div className="cf-file-main">
+                      <b title={f.name}>{f.name}</b>
+                      <span>
+                        {formatBytes(f.size)} ·{" "}
+                        {f.kind === "image" ? "image" : f.kind === "video" ? "vidéo" : "brief / document"} · stockage privé
+                      </span>
+                    </div>
+                    <div className="cf-file-actions">
+                      <a href={fileUrl(f)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-xs" title="Ouvrir le fichier">
+                        <Icon name="external" size={14} />
+                      </a>
+                      <button
+                        type="button"
+                        className="btn btn-danger-ghost btn-xs"
+                        onClick={() => removeFile(f)}
+                        disabled={busy === f.id || genActive}
+                        title="Supprimer le fichier"
+                      >
+                        {busy === f.id ? <Spinner size={13} /> : <Icon name="trash" size={14} />}
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
 
         {/* Brief éditable */}
@@ -477,7 +764,14 @@ export default function CampaignPage() {
                 <p>Enregistré dans le stockage privé du studio. Mis à jour {timeAgo(c.updatedAt)}.</p>
               </div>
             </div>
-            <BriefFields form={form} onChange={onChange} audioFiles={audioFiles} />
+            <BriefFields
+              form={form}
+              onChange={onChange}
+              audioFiles={audioFiles}
+              onLogoFile={handleLogoFile}
+              logoBusy={busy === "logo"}
+              onClearLogo={() => void clearLogo()}
+            />
             <div className="cf-save">
               <button type="submit" className="btn btn-primary" disabled={!dirty || saving}>
                 <Icon name="check" size={16} /> {saving ? "Enregistrement…" : "Enregistrer le brief"}

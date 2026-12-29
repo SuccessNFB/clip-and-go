@@ -37,14 +37,14 @@ try {
     const plan = buildAgentPlan({ prompt: "créer des clips viraux pour ces vidéos", hasFiles: true }, []);
     assert.equal(plan.action, "create");
     assert.ok(plan.create.name.startsWith("Projet "));
-    assert.equal(plan.clipCount, 5);
+    assert.equal(plan.clipCount, 0);
     assert.equal(plan.platform, "tiktok");
     assert.equal(plan.style, "neon");
     assert.deepEqual(plan.steps, ["Lecture du brief", "Inspection des vidéos", "Transcription Whisper", "Repérage des meilleurs moments", "Montage 4K", "Contrôle qualité"]);
     assert.match(plan.summary, /Nouveau projet/);
   });
 
-  await check("nom de projet + style + plateforme + nombre + durée extraits du prompt", () => {
+  await check("nom de projet + style + plateforme + durée extraits du prompt (nombre de clips ignoré)", () => {
     const plan = buildAgentPlan(
       { prompt: "fais 3 clips de 30 à 60 secondes en style podcast pour le projet Interview de Julie sur Instagram", hasFiles: true },
       [],
@@ -53,7 +53,7 @@ try {
     assert.equal(plan.createName, "Interview de Julie");
     assert.equal(plan.style, "clean");
     assert.equal(plan.platform, "reels");
-    assert.equal(plan.clipCount, 3);
+    assert.equal(plan.clipCount, 0);
     assert.equal(plan.minDur, 30);
     assert.equal(plan.maxDur, 60);
   });
@@ -62,7 +62,7 @@ try {
     const plan = buildAgentPlan({ prompt: "crée 2 clips pour Interview de Julie, style street" }, [camp("c1", "Interview de Julie"), camp("c2", "Autre")]);
     assert.equal(plan.action, "existing");
     assert.equal(plan.campaignId, "c1");
-    assert.equal(plan.clipCount, 2);
+    assert.equal(plan.clipCount, 0);
     assert.equal(plan.style, "street");
     assert.equal(plan.createName, undefined);
   });
@@ -92,12 +92,12 @@ try {
     const manual = buildAgentPlan({ prompt: "clips pour le projet X", style: "cinema", platform: "shorts", clipCount: 9, auto: false }, []);
     assert.equal(manual.style, "cinema");
     assert.equal(manual.platform, "shorts");
-    assert.equal(manual.clipCount, 9);
+    assert.equal(manual.clipCount, 0, "aucun nombre de clips imposé");
     const auto = buildAgentPlan({ prompt: "clips pour le projet X en style comic sur YouTube", style: "cinema", platform: "reels", clipCount: 9, auto: true }, []);
     assert.equal(auto.auto, true);
     assert.equal(auto.style, "comic");
     assert.equal(auto.platform, "shorts");
-    assert.equal(auto.clipCount, 5);
+    assert.equal(auto.clipCount, 0);
     assert.match(auto.summary, /mode auto/);
   });
 

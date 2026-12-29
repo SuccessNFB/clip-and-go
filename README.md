@@ -7,11 +7,14 @@ repère les meilleurs moments et lance le montage.
 
 ## Ce que fait le studio
 
-- **Accueil / Clipio** : barre de prompt (chips Agent / Auto), pièces jointes vidéos, photos, briefs,
-  aperçu du plan avant lancement, réglages manuels, mode automatique, cookies YouTube.
+- **Accueil / Clipio** : barre de prompt (chips Agent / Auto), pièces jointes vidéos (plusieurs, sans limite de taille),
+  photos / logo, briefs en fichiers (.txt, .md, .pdf, .doc, .docx, .rtf, .odt), aperçu du plan avant lancement,
+  réglages manuels, mode automatique. Les liens YouTube se collent directement (yt-dlp + PO token, sans cookies).
 - **Session animée** : lecture du brief → transcription dans une table de montage → sélection des
   meilleurs moments → montage 4K, puis résultats (lecteur vidéo intégré, téléchargement).
-  Deux actions Clipio après rendu : **Changer de style** (nouveau projet, même source) et
+  Choix du style, de la plateforme, de la durée, de la langue et du moteur au moment de créer les clips,
+  puis **Changer de style** à volonté (nouveau projet, même source). Tous les passages viraux sont clippés
+  (aucun nombre de clips imposé). Deux actions Clipio après rendu : **Changer de style** et
   **Refaire le copy** (titre / accroche / sous-titres régénérés sans re-rendre la vidéo).
 - **Bibliothèque** (2ᵉ onglet) : tous les clips rangés par campagne / projet, recherche, filtres,
   lecture en modale.
@@ -50,7 +53,7 @@ Hono (src/worker/index.ts)  ──►  Neon PostgreSQL (projets, campagnes, stoc
   de rendu ont été supprimés.
 - **Pas de LLM** : le plan d'agent, l'analyse des transcriptions et le « Refaire le copy » sont
   déterministes (heuristiques + gabarits) dans `src/worker/agent.ts` et `src/worker/copy.ts`.
-- **Filet de sécurité** : `/api/cron/watchdog` (cron Vercel quotidien, aussi appelé par `/api/public/status`)
+- **Filet de sécurité** : `/api/cron/watchdog` (cron Vercel quotidien, aussi appelé par le watchdog paresseux)
   remet en file les projets bloqués, réveille ou relance la sandbox.
 
 ## Développement local
@@ -93,7 +96,7 @@ Variables d'environnement de production :
 | `GITHUB_REPO` | Dépôt de stockage des clips, ex. `SuccessNFB/clip-and-go` |
 | `RENDER_SANDBOX_NAME` | Nom de la sandbox persistante (défaut `clipio-render`) |
 | `CRON_SECRET` | Secret du cron watchdog (`/api/cron/watchdog`) |
-| `MAX_UPLOAD_MB`, `CHUNK_MB`, `MAX_SOURCE_MIN` | Limites d'upload (400 Mo, 4 Mo, 45 min) |
+| `CHUNK_MB`, `MAX_SOURCE_MIN` | Limites d'upload (4 Mo par morceau, 45 min de source ; vidéos sans plafond de taille) |
 | `APP_URL` | URL publique de l'app (défaut : URL de production Vercel) |
 | `VERCEL_OIDC_TOKEN` / `VERCEL_TOKEN` | Fournis par Vercel pour piloter la sandbox |
 
@@ -101,7 +104,8 @@ Variables d'environnement de production :
 
 La sandbox est créée au premier rendu (`Sandbox.getOrCreate` dans `src/worker/sandboxRunner.ts`) puis
 amorcée automatiquement (clone du dépôt, `npm ci`, Chromium Remotion, environnement Python faster-whisper
-+ modèle `small`, `ffmpeg`, `gh`, `yt-dlp`, `deno`) avec le marqueur `/home/ubuntu/BOOTSTRAP_OK`.
++ modèle `small`, `ffmpeg`, `gh`, `yt-dlp` récent avec `yt-dlp-ejs` et provider PO token `bgutil` via
+`scripts/sandbox-ytdlp-setup.sh`, `deno`) avec le marqueur `/home/ubuntu/BOOTSTRAP_OK`.
 Une fois prête, elle est **stoppée** (snapshot) après chaque session ; le rendu suivant la réveille.
 Le worker tourne avec `STOP_ON_EXIT=1` et `WHISPER_LOCAL_ONLY=1`, puis appelle `/api/runner/sleep`.
 
@@ -130,4 +134,3 @@ Comptez environ 2 à 4 min pour un clip de 20 s en Remotion 4K.
 
 - [docs/CAMPAGNES.md](docs/CAMPAGNES.md) — campagnes, briefs, styles, pipeline de rendu.
 - [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md) — ce qui relève de l'IA ou non (mode strict).
-- [docs/POSTIZ.md](docs/POSTIZ.md) — publication via Postiz.

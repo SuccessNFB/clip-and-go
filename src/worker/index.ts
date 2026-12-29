@@ -5,16 +5,15 @@ import { Hono } from "hono";
 import type {
   AgentPlanInput,
   Campaign,
+  CampaignBrief,
   CampaignStatus,
   Clip,
   ClipScores,
   ClipWithProject,
   EngineId,
   PlatformId,
-  PostizIntegration,
   Project,
   ProjectOptions,
-  ScheduledPost,
   StatusInfo,
   StyleId,
   Utterance,
@@ -23,19 +22,17 @@ import { DEFAULT_OPTIONS, isStrictBrief } from "../shared/types";
 import {
   analyzeClips,
   transcribeAudio,
-  type AiBinding,
   type AnalyzedClip,
 } from "./ai";
 import { buildAgentPlan } from "./agent";
 import { recopyClip } from "./copy";
 import type { Bindings, Row } from "./env";
 import { withNeon } from "./neon";
-import { registerCampaignRoutes } from "./campaigns";
-import { base64ToBytes, bytesToBase64 } from "./github";
-import { stopSandbox, triggerRunner, type TriggerResult } from "./sandboxRunner";
+import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
+import { stopSandbox, triggerRunner } from "./sandboxRunner";
 import { ACTIVE_STATUSES } from "./constants";
 import { engineState } from "./engine";
-import { deleteSetting, getSettings, setSetting } from "./settings";
+import { getSettings, setSetting } from "./settings";
 import { maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
 import {
@@ -44,13 +41,6 @@ import {
   createSessionCookie,
   isAuthenticated,
 } from "./auth";
-import {
-  createPostizPost,
-  listIntegrations,
-  parsePostizIds,
-  resolvePostizBase,
-  uploadMedia,
-} from "./postiz";
 import {
   clamp,
   error,
@@ -65,7 +55,6 @@ import {
 } from "./util";
 
 type D1Prepared = import("./env").D1Prepared;
-type Ctx = { env: Bindings };
 
 const app = new Hono<{ Bindings: Bindings }>();
 
@@ -82,15 +71,13 @@ function mapProject(r: Row, withTranscript = false): Project {
   const p: Project = {
     id: String(r.id),
     title: String(r.title ?? ""),
-    sourceType: r.source_type === "upload" ? "upload" : r.source_type === "campaign" ? "campaign" : "url",
+    sourceType: r.source_type === "campaign" ? "campaign" : "url",
     campaignId: r.campaign_id ? String(r.campaign_id) : null,
     sourceUrl: r.source_url ? String(r.source_url) : null,
-    fileName: r.file_name ? String(r.file_name) : null,
-    fileSize: Number(r.file_size ?? 0),
     platform: (PLATFORMS.includes(r.platform as PlatformId) ? r.platform : "tiktok") as PlatformId,
     style: (STYLES.includes(r.style as StyleId) ? r.style : "neon") as StyleId,
     language: String(r.language ?? "auto"),
-    clipCount: Number(r.clip_count ?? 5),
+    clipCount: Number(r.clip_count ?? 0),
     minDur: Number(r.min_dur ?? 15),
     maxDur: Number(r.max_dur ?? 60),
     engine: (ENGINES.includes(r.engine as EngineId) ? r.engine : "remotion") as EngineId,
@@ -138,19 +125,6 @@ function mapClip(r: Row): Clip {
   };
 }
 
-function chunkSizeBytes(env: Bindings): number {
-  return int(env.CHUNK_MB, 4, 1, 20) * 1024 * 1024;
-}
-
-async function cleanupUploads(env: Bindings, projectId: string, chunkCount: number): Promise<void> {
-  const jobs: Promise<void>[] = [];
-  const total = Math.min(chunkCount, 100);
-  for (let i = 0; i < total; i++) {
-    jobs.push(env.UPLOADS.delete(`up/${projectId}/${i}`).catch(() => undefined));
-  }
-  await Promise.all(jobs);
-}
-
 const GITHUB_HEADERS = {
   accept: "application/vnd.github+json",
   "x-github-api-version": "2022-11-28",
@@ -182,19 +156,6 @@ async function deleteReleaseAssets(env: Bindings, projectId: string): Promise<vo
   }
 }
 
-/** Un import resté "uploading" pendant plus de 2 h est abandonné (onglet fermé, réseau coupé…). */
-async function failStaleUploads(env: Bindings): Promise<void> {
-  const now = nowMs();
-  const cutoff = now - 2 * 60 * 60 * 1000;
-  await env.DB.prepare(
-    `UPDATE projects SET status='error', stage='Erreur', lease_until=NULL, updated_at=?,
-       error='Envoi interrompu : le fichier n''a pas été reçu en entier. Relancez l''import.'
-     WHERE status='uploading' AND updated_at < ?`,
-  )
-    .bind(now, cutoff)
-    .run();
-}
-
 // ---------------------------------------------------------------------------
 // Auth helpers
 // ---------------------------------------------------------------------------
@@ -208,8 +169,7 @@ app.use("/api/*", async (c, next) => {
   if (
     path.startsWith("/api/runner/") ||
     path.startsWith("/api/auth/") ||
-    path.startsWith("/api/cron/") ||
-    path === "/api/public/status"
+    path.startsWith("/api/cron/")
   ) {
     await next();
     return;
@@ -221,21 +181,8 @@ app.use("/api/*", async (c, next) => {
 });
 
 // ---------------------------------------------------------------------------
-// Public + auth
+// Auth
 // ---------------------------------------------------------------------------
-
-app.get("/api/public/status", async (c) => {
-  await maybeWatchdog(c.env);
-  const engine = engineState(await getSettings(c.env));
-  const counts = await c.env.DB.prepare(
-    "SELECT (SELECT COUNT(*) FROM projects) AS projects, (SELECT COUNT(*) FROM clips WHERE video_url IS NOT NULL) AS clips",
-  ).first<{ projects: number; clips: number }>();
-  return json({
-    appName: c.env.APP_NAME,
-    runnerOnline: engine.runnerOnline,
-    stats: { projects: Number(counts?.projects ?? 0), clips: Number(counts?.clips ?? 0) },
-  });
-});
 
 // Cron Vercel quotidien (filet de sécurité) : même logique que le watchdog paresseux.
 app.get("/api/cron/watchdog", async (c) => {
@@ -275,7 +222,6 @@ app.get("/api/auth/me", async (c) => json({ authed: await authed(c), appName: c.
 // ---------------------------------------------------------------------------
 
 app.get("/api/projects", async (c) => {
-  await failStaleUploads(c.env);
   const { results } = await c.env.DB.prepare(
     `SELECT p.*, (SELECT COUNT(*) FROM clips c WHERE c.project_id = p.id AND c.video_url IS NOT NULL) AS clips_count
      FROM projects p ORDER BY p.created_at DESC LIMIT 60`,
@@ -286,13 +232,9 @@ app.get("/api/projects", async (c) => {
 app.post("/api/projects", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
   if (!body) return error("Requête invalide.");
-  const sourceType = body.sourceType === "upload" ? "upload" : "url";
   const env = c.env;
-  const maxUploadMb = int(env.MAX_UPLOAD_MB, 400, 10, 2000);
-  const chunkBytes = chunkSizeBytes(env);
   const id = newId("prj");
   const now = nowMs();
-  await failStaleUploads(env);
 
   // Limite de projets actifs pour ne pas saturer le moteur.
   const active = await env.DB.prepare(
@@ -308,7 +250,7 @@ app.post("/api/projects", async (c) => {
   const style = (STYLES.includes(body.style as StyleId) ? body.style : "neon") as StyleId;
   const engine = (ENGINES.includes(body.engine as EngineId) ? body.engine : "remotion") as EngineId;
   const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(str(body.language, "auto")) ? str(body.language, "auto").toLowerCase() : "auto";
-  const clipCount = int(body.clipCount, 5, 1, 10);
+  const clipCount = int(body.clipCount, 0, 0, 10000);
   let minDur = int(body.minDur, 15, 10, 90);
   let maxDur = int(body.maxDur, 60, 12, 120);
   if (maxDur <= minDur + 4) maxDur = minDur + 15;
@@ -322,65 +264,33 @@ app.post("/api/projects", async (c) => {
   };
 
   let title = str(body.title).trim().slice(0, 110);
-  let sourceUrl: string | null = null;
-  let fileName: string | null = null;
-  let fileSize = 0;
-  let chunks = 0;
-  let status: Project["status"] = "queued";
-  let stage = "En file d’attente";
-
-  if (sourceType === "url") {
-    sourceUrl = str(body.sourceUrl).trim();
-    if (!/^https?:\/\/[^\s]+$/i.test(sourceUrl) || sourceUrl.length > 1200) {
-      return error("Collez un lien vidéo valide (YouTube, TikTok, Instagram, ou un lien .mp4).");
-    }
-    try {
-      if (!title) title = new URL(sourceUrl).hostname.replace(/^www\./, "");
-    } catch {
-      return error("Lien invalide.");
-    }
-  } else {
-    fileName = str(body.fileName).trim().slice(0, 160) || "video.mp4";
-    const rawFileSize = Number(body.fileSize);
-    if (!Number.isFinite(rawFileSize) || rawFileSize < 1024) return error("Fichier vide ou invalide.");
-    if (rawFileSize > maxUploadMb * 1024 * 1024) return error(`Fichier trop lourd (max ${maxUploadMb} Mo).`);
-    fileSize = Math.round(rawFileSize);
-    chunks = Math.ceil(fileSize / chunkBytes);
-    const maxChunksMb = Math.min(maxUploadMb, 100 * Math.round(chunkBytes / 1048576));
-    if (chunks > 100) return error(`Fichier trop lourd pour l'envoi direct (max ${maxChunksMb} Mo).`);
-    status = "uploading";
-    stage = "Envoi de la vidéo";
-    if (!title) title = fileName.replace(/\.[a-z0-9]{2,5}$/i, "").slice(0, 100);
+  const sourceUrl = str(body.sourceUrl).trim();
+  if (!/^https?:\/\/[^\s]+$/i.test(sourceUrl) || sourceUrl.length > 1200) {
+    return error("Collez un lien vidéo valide (YouTube, TikTok, Instagram, ou un lien .mp4).");
+  }
+  try {
+    if (!title) title = new URL(sourceUrl).hostname.replace(/^www\./, "");
+  } catch {
+    return error("Lien invalide.");
   }
   if (!title) title = "Projet sans titre";
 
   await env.DB.prepare(
     `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
       clip_count, min_dur, max_dur, engine, options, status, progress, stage, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, 'url', ?, NULL, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, 'En file d’attente', ?, ?)`,
   )
     .bind(
-      id, title, sourceType, sourceUrl, fileName, fileSize, chunks, platform, style, language,
-      clipCount, minDur, maxDur, engine, JSON.stringify(options), status, 0, stage, now, now,
+      id, title, sourceUrl, platform, style, language,
+      clipCount, minDur, maxDur, engine, JSON.stringify(options), now, now,
     )
     .run();
 
-  let dispatch: TriggerResult = { ok: false };
-  if (sourceType === "url") dispatch = await triggerRunner(env);
+  await triggerRunner(env);
 
   const row = await env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
   const project = mapProject(row || ({} as Row));
-  return json(
-    {
-      project,
-      upload:
-        sourceType === "upload"
-          ? { chunkSize: chunkBytes, chunks, chunkUrl: `/api/projects/${id}/upload` }
-          : null,
-      dispatch,
-    },
-    201,
-  );
+  return json({ project }, 201);
 });
 
 app.get("/api/projects/:id", async (c) => {
@@ -389,16 +299,7 @@ app.get("/api/projects/:id", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Projet introuvable.", 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
-  const project = mapProject(row, true);
-  const clips = (results || []).map(mapClip);
-  const chunkBytes = chunkSizeBytes(c.env);
-  return json({
-    project,
-    clips,
-    upload: project.status === "uploading"
-      ? { chunkSize: chunkBytes, chunks: Number(row.chunk_count ?? 0), chunkUrl: `/api/projects/${id}/upload` }
-      : null,
-  });
+  return json({ project: mapProject(row, true), clips: (results || []).map(mapClip) });
 });
 
 // Agent Clipio : transforme le prompt de l'Accueil en plan d'exécution (campagne, style, format…).
@@ -460,7 +361,6 @@ app.delete("/api/projects/:id", async (c) => {
   if (!row) return error("Projet introuvable.", 404);
   const delStmts: D1Prepared[] = [
     c.env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id),
-    c.env.DB.prepare("DELETE FROM posts WHERE project_id = ?").bind(id),
     c.env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(id),
   ];
   // Projet de campagne supprimé seul : la campagne redevient un brouillon sans génération morte.
@@ -474,10 +374,80 @@ app.delete("/api/projects/:id", async (c) => {
     );
   }
   await c.env.DB.batch(delStmts);
-  await cleanupUploads(c.env, id, Number(row.chunk_count ?? 0));
   await c.env.UPLOADS.delete(`manifest/${id}`).catch(() => undefined);
   await deleteReleaseAssets(c.env, id);
   return json({ ok: true });
+});
+
+// Changer de style à volonté : relance un nouveau montage (nouveau projet, même source).
+app.post("/api/projects/:id/restyle", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
+  if (!row) return error("Projet introuvable.", 404);
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const parsed = parseGenerateOverrides({ style: body.style });
+  if (!parsed.ok || !parsed.value.style) return error("Style visuel invalide.");
+  const nextStyle = parsed.value.style;
+  const project = mapProject(row);
+
+  if (row.source_type === "campaign" && row.campaign_id) {
+    const camp = await env.DB.prepare("SELECT * FROM campaigns WHERE id = ?")
+      .bind(String(row.campaign_id))
+      .first<Row>();
+    if (!camp) return error("Campagne introuvable.", 404);
+    const brief = safeJsonParse<CampaignBrief | null>(camp.brief, null);
+    if (!brief) return error("Brief de campagne illisible.", 500);
+    const out = await createCampaignGeneration(env, { triggerRunner, activeStatuses: ACTIVE_STATUSES }, camp, brief, {
+      style: nextStyle,
+      platform: project.platform,
+      engine: project.engine,
+      language: project.language,
+      minDur: project.minDur,
+      maxDur: project.maxDur,
+    });
+    if (!out.ok) return error(out.error, out.status);
+    const newRow = await runnerProject(env, out.pid);
+    return json({ ok: true, project: mapProject(newRow || ({} as Row)) }, 201);
+  }
+
+  const active = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM projects WHERE status IN (${ACTIVE_STATUSES.map(() => "?").join(",")})`,
+  )
+    .bind(...ACTIVE_STATUSES)
+    .first<{ n: number }>();
+  if (Number(active?.n ?? 0) >= 3) {
+    return error("3 projets sont déjà en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.", 429);
+  }
+  const pid = newId("prj");
+  const now = nowMs();
+  const sourceUrl = String(row.source_url ?? "");
+  if (!/^https?:\/\/[^\s]+$/i.test(sourceUrl)) return error("Lien source introuvable pour relancer ce projet.", 400);
+  const title = String(row.title ?? "Projet sans titre").slice(0, 110);
+  const options = { ...DEFAULT_OPTIONS, ...safeJsonParse<Partial<Project["options"]>>(row.options, {}) };
+  await env.DB.prepare(
+    `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
+      clip_count, min_dur, max_dur, engine, options, status, progress, stage, created_at, updated_at)
+     VALUES (?, ?, 'url', ?, NULL, 0, 0, ?, ?, ?, 0, ?, ?, ?, ?, 'queued', 0, 'En file d’attente', ?, ?)`,
+  )
+    .bind(
+      pid,
+      title,
+      sourceUrl,
+      project.platform,
+      nextStyle,
+      project.language,
+      project.minDur,
+      project.maxDur,
+      project.engine,
+      JSON.stringify(options),
+      now,
+      now,
+    )
+    .run();
+  await triggerRunner(env);
+  const newRow = await env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(pid).first<Row>();
+  return json({ ok: true, project: mapProject(newRow || ({} as Row)) }, 201);
 });
 
 app.post("/api/projects/:id/retry", async (c) => {
@@ -485,12 +455,6 @@ app.post("/api/projects/:id/retry", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Projet introuvable.", 404);
   if (row.status !== "error") return error("Ce projet n'est pas en erreur.", 409);
-  if (row.source_type === "upload") {
-    const first = await c.env.UPLOADS.get(`up/${id}/0`, "arrayBuffer");
-    if (!first) {
-      return error("Le fichier source a été nettoyé après le traitement. Relancez un nouvel import.", 410);
-    }
-  }
   const now = nowMs();
   const retryStmts = [
     c.env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND video_url IS NULL").bind(id),
@@ -505,56 +469,8 @@ app.post("/api/projects/:id/retry", async (c) => {
     );
   }
   await c.env.DB.batch(retryStmts);
-  const dispatch = await triggerRunner(c.env);
-  return json({ ok: true, dispatch });
-});
-
-// --- Upload par morceaux (stockage privé Neon) ---
-
-app.put("/api/projects/:id/upload/:index", async (c) => {
-  const id = c.req.param("id");
-  const index = int(c.req.param("index"), -1, -1, 100);
-  const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
-  if (!row) return error("Projet introuvable.", 404);
-  if (row.status !== "uploading") return error("Cet envoi est déjà terminé.", 409);
-  const chunks = Number(row.chunk_count ?? 0);
-  if (index < 0 || index >= chunks) return error("Morceau invalide.", 400);
-  const chunkBytes = chunkSizeBytes(c.env);
-  const buf = await c.req.arrayBuffer();
-  if (buf.byteLength <= 0) return error("Morceau vide.", 400);
-  if (buf.byteLength > chunkBytes) return error("Morceau trop volumineux.", 413);
-
-  await c.env.UPLOADS.put(`up/${id}/${index}`, buf, { expirationTtl: 60 * 60 * 24 * 7 });
-  const uploaded = safeJsonParse<number[]>(row.uploaded_chunks, []);
-  if (!uploaded.includes(index)) {
-    uploaded.push(index);
-    uploaded.sort((a, b) => a - b);
-    await c.env.DB.prepare("UPDATE projects SET uploaded_chunks = ?, progress = ?, stage = ?, updated_at = ? WHERE id = ?")
-      .bind(JSON.stringify(uploaded), Math.min(95, Math.round((uploaded.length / chunks) * 100)), "Envoi de la vidéo", nowMs(), id)
-      .run();
-  }
-  return json({ ok: true, index, received: uploaded.length, chunks });
-});
-
-app.post("/api/projects/:id/upload/complete", async (c) => {
-  const id = c.req.param("id");
-  const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
-  if (!row) return error("Projet introuvable.", 404);
-  if (row.status !== "uploading") return json({ ok: true, project: mapProject(row) });
-  const chunks = Number(row.chunk_count ?? 0);
-  const uploaded = new Set(safeJsonParse<number[]>(row.uploaded_chunks, []));
-  const missing: number[] = [];
-  for (let i = 0; i < chunks; i++) if (!uploaded.has(i)) missing.push(i);
-  if (missing.length) return error("Il manque des morceaux de la vidéo.", 400, { missing });
-  const now = nowMs();
-  await c.env.DB.prepare(
-    "UPDATE projects SET status='queued', progress=0, stage='En file d’attente', updated_at=? WHERE id=? AND status='uploading'",
-  )
-    .bind(now, id)
-    .run();
-  const dispatch = await triggerRunner(c.env);
-  const updated = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
-  return json({ ok: true, project: mapProject(updated || row), dispatch });
+  await triggerRunner(c.env);
+  return json({ ok: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -607,196 +523,14 @@ app.delete("/api/clips/:id", async (c) => {
   return json({ ok: true });
 });
 
-// ---------------------------------------------------------------------------
-// Settings / Postiz / posts
-// ---------------------------------------------------------------------------
-
-function postizBaseFromSettings(s: Record<string, string>): string {
-  try {
-    return resolvePostizBase(s.postiz_base || "https://api.postiz.com");
-  } catch {
-    return "https://api.postiz.com/public/v1";
-  }
-}
-
-function channelsFromSettings(s: Record<string, string>): PostizIntegration[] {
-  return safeJsonParse<PostizIntegration[]>(s.postiz_integrations, []);
-}
-
-function settingsPayload(s: Record<string, string>) {
-  return {
-    postizBase: s.postiz_base ? postizBaseFromSettings(s) : "https://api.postiz.com",
-    hasPostizKey: Boolean(s.postiz_key),
-    channels: channelsFromSettings(s),
-    lastPostizTest: s.postiz_last_test ? Number(s.postiz_last_test) : null,
-    hasYtCookies: Boolean(s.yt_cookies_b64),
-    ytCookiesUpdatedAt: s.yt_cookies_updated_at ? Number(s.yt_cookies_updated_at) : null,
-  };
-}
-
-app.get("/api/settings", async (c) => {
-  return json(settingsPayload(await getSettings(c.env)));
-});
-
-app.put("/api/settings", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  if (typeof body.postizBase === "string" && body.postizBase.trim()) {
-    let base: string;
-    try {
-      base = resolvePostizBase(body.postizBase);
-    } catch (e) {
-      return error((e as Error).message);
-    }
-    await setSetting(c.env, "postiz_base", base);
-  }
-  if (typeof body.postizKey === "string" && body.postizKey.trim()) {
-    await setSetting(c.env, "postiz_key", body.postizKey.trim());
-  }
-  if (body.clearPostizKey === true) {
-    await deleteSetting(c.env, "postiz_key");
-    await deleteSetting(c.env, "postiz_integrations");
-  }
-  if (typeof body.ytCookiesText === "string" && body.ytCookiesText.trim()) {
-    const txt = body.ytCookiesText.trim();
-    if (txt.length < 20 || txt.length > 400000 || !/youtube\.com/i.test(txt) || !/\t/.test(txt)) {
-      return error("Fichier cookies YouTube invalide : exportez cookies.txt au format Netscape depuis votre navigateur.");
-    }
-    await setSetting(c.env, "yt_cookies_b64", bytesToBase64(new TextEncoder().encode(txt)));
-    await setSetting(c.env, "yt_cookies_updated_at", String(nowMs()));
-  }
-  if (body.clearYtCookies === true) {
-    await deleteSetting(c.env, "yt_cookies_b64");
-    await deleteSetting(c.env, "yt_cookies_updated_at");
-  }
-  return json(settingsPayload(await getSettings(c.env)));
-});
-
-app.post("/api/postiz/test", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  const s = await getSettings(c.env);
-  let base: string;
-  try {
-    base = resolvePostizBase(str(body.postizBase) || s.postiz_base || "https://api.postiz.com");
-  } catch (e) {
-    return error((e as Error).message);
-  }
-  const key = str(body.postizKey).trim() || s.postiz_key || "";
-  if (!key) return error("Ajoutez d'abord votre clé API Postiz (Réglages → API).");
-  try {
-    const channels = await listIntegrations({ base, key });
-    await setSetting(c.env, "postiz_base", base);
-    await setSetting(c.env, "postiz_key", key);
-    await setSetting(c.env, "postiz_integrations", JSON.stringify(channels));
-    await setSetting(c.env, "postiz_last_test", String(nowMs()));
-    return json({ ok: true, base, channels });
-  } catch (e) {
-    return error((e as Error).message, 502);
-  }
-});
-
-app.post("/api/postiz/schedule", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-  const clipId = str(body.clipId);
-  const integrationId = str(body.integrationId);
-  const content = str(body.content).trim().slice(0, 2200);
-  const scheduledAt = body.scheduledAt ? str(body.scheduledAt) : null;
-  if (!clipId || !integrationId) return error("Clip et chaîne sont obligatoires.");
-  if (!content) return error("La légende ne peut pas être vide.");
-  if (scheduledAt) {
-    const d = new Date(scheduledAt);
-    if (Number.isNaN(d.getTime())) return error("Date de publication invalide.");
-    if (d.getTime() < Date.now() + 30 * 1000) return error("Choisissez une date dans le futur (ou publiez maintenant).");
-  }
-  const s = await getSettings(c.env);
-  const key = s.postiz_key || "";
-  if (!key) return error("Postiz n'est pas connecté. Ajoutez votre clé API dans Publier → Connexion Postiz.", 412);
-  const cfg = { base: postizBaseFromSettings(s), key };
-  const clipRow = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(clipId).first<Row>();
-  if (!clipRow) return error("Clip introuvable.", 404);
-  const clip = mapClip(clipRow);
-  if (!clip.videoUrl) return error("Ce clip n'a pas encore de fichier vidéo.", 409);
-
-  const postId = newId("post");
-  const now = nowMs();
-  try {
-    let channels = channelsFromSettings(s);
-    let channel = channels.find((ch) => ch.id === integrationId);
-    if (!channel) {
-      channels = await listIntegrations(cfg);
-      await setSetting(c.env, "postiz_integrations", JSON.stringify(channels));
-      channel = channels.find((ch) => ch.id === integrationId);
-    }
-    if (!channel) throw new Error("Chaîne introuvable dans Postiz. Reconnectez vos réseaux puis actualisez.");
-    if (channel.disabled) throw new Error("Cette chaîne est désactivée dans Postiz. Reconnectez-la.");
-
-    const media = await uploadMedia(cfg, clip.videoUrl, `${clip.id}.mp4`);
-    const res = await createPostizPost(cfg, {
-      integrationId,
-      provider: channel.identifier,
-      content,
-      media,
-      title: clip.title,
-      hashtags: clip.hashtags,
-      scheduledAt,
-    });
-    const postizIds = parsePostizIds(res);
-    await c.env.DB.prepare(
-      `INSERT INTO posts (id, clip_id, project_id, provider, integration_id, integration_name, content, scheduled_at, status, postiz_post_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-      .bind(
-        postId, clip.id, clip.projectId, channel.identifier, integrationId, channel.name, content,
-        scheduledAt ? new Date(scheduledAt).toISOString() : new Date(now).toISOString(),
-        scheduledAt ? "scheduled" : "published", postizIds, now,
-      )
-      .run();
-    return json({ ok: true, id: postId, postiz: res });
-  } catch (e) {
-    const message = (e as Error).message || "Erreur Postiz";
-    await c.env.DB.prepare(
-      `INSERT INTO posts (id, clip_id, project_id, provider, integration_id, integration_name, content, scheduled_at, status, error, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'error', ?, ?)`,
-    )
-      .bind(postId, clip.id, clip.projectId, null, integrationId, null, content, scheduledAt, message.slice(0, 500), now)
-      .run();
-    return error(message, 502);
-  }
-});
-
-app.get("/api/posts", async (c) => {
-  const { results } = await c.env.DB.prepare(
-    `SELECT po.*, c.title AS clip_title, c.cover_url AS clip_cover
-     FROM posts po LEFT JOIN clips c ON c.id = po.clip_id
-     ORDER BY po.created_at DESC LIMIT 60`,
-  ).all<Row>();
-  const posts: ScheduledPost[] = (results || []).map((r) => ({
-    id: String(r.id),
-    clipId: r.clip_id ? String(r.clip_id) : null,
-    projectId: r.project_id ? String(r.project_id) : null,
-    provider: r.provider ? String(r.provider) : null,
-    integrationId: r.integration_id ? String(r.integration_id) : null,
-    integrationName: r.integration_name ? String(r.integration_name) : null,
-    content: String(r.content ?? ""),
-    scheduledAt: r.scheduled_at ? String(r.scheduled_at) : null,
-    status: String(r.status ?? "scheduled"),
-    postizPostId: r.postiz_post_id ? String(r.postiz_post_id) : null,
-    error: r.error ? String(r.error) : null,
-    createdAt: Number(r.created_at ?? 0),
-    clipTitle: r.clip_title ? String(r.clip_title) : null,
-    clipCover: r.clip_cover ? String(r.clip_cover) : null,
-  }));
-  return json({ posts });
-});
-
 app.get("/api/status", async (c) => {
   const env = c.env;
   await maybeWatchdog(env);
   const s = await getSettings(env);
   const counts = await env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM projects) AS projects,
-            (SELECT COUNT(*) FROM clips WHERE video_url IS NOT NULL) AS clips,
-            (SELECT COUNT(*) FROM posts) AS posts`,
-  ).first<{ projects: number; clips: number; posts: number }>();
+            (SELECT COUNT(*) FROM clips WHERE video_url IS NOT NULL) AS clips`,
+  ).first<{ projects: number; clips: number }>();
   const engine = engineState(s);
   const info: StatusInfo = {
     appName: env.APP_NAME,
@@ -807,11 +541,6 @@ app.get("/api/status", async (c) => {
       mode: engine.mode,
       cloudOnline: engine.cloudOnline,
     },
-    postiz: {
-      configured: Boolean(s.postiz_key),
-      base: postizBaseFromSettings(s),
-      channels: channelsFromSettings(s),
-    },
     github: { dispatchConfigured: Boolean(env.GITHUB_DISPATCH_TOKEN), repo: env.GITHUB_REPO || "SuccessNFB/clip-and-go" },
     watchdog: {
       lastRun: s.watchdog_last_run ? Number(s.watchdog_last_run) : null,
@@ -820,18 +549,12 @@ app.get("/api/status", async (c) => {
     },
     storage: "github-releases",
     limits: {
-      maxUploadMb: int(env.MAX_UPLOAD_MB, 400, 10, 2000),
       chunkMb: int(env.CHUNK_MB, 4, 1, 20),
       maxSourceMin: int(env.MAX_SOURCE_MIN, 45, 5, 180),
     },
-    stats: { projects: Number(counts?.projects ?? 0), clips: Number(counts?.clips ?? 0), posts: Number(counts?.posts ?? 0) },
+    stats: { projects: Number(counts?.projects ?? 0), clips: Number(counts?.clips ?? 0) },
   };
   return json(info);
-});
-
-app.post("/api/dispatch", async (c) => {
-  const res = await triggerRunner(c.env);
-  return json(res, res.ok ? 200 : 502);
 });
 
 // ---------------------------------------------------------------------------
@@ -864,12 +587,6 @@ async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<
   const brief = safeJsonParse<Record<string, unknown> | null>(camp?.brief, null);
   return brief && typeof brief === "object" ? brief : null;
 }
-
-// Cookies YouTube enregistrés depuis le studio (Accueil) : lus uniquement par le runner cloud.
-app.get("/api/runner/yt-cookies", async (c) => {
-  const s = await getSettings(c.env);
-  return json({ ytCookiesB64: s.yt_cookies_b64 || "" });
-});
 
 app.get("/api/runner/ping", async (c) => {
   const now = nowMs();
@@ -926,21 +643,7 @@ app.post("/api/runner/claim", async (c) => {
     project: {
       ...project,
       campaign,
-      upload: project.sourceType === "upload" ? { chunks: Number(row.chunk_count ?? 0), fileSize: Number(row.file_size ?? 0) } : null,
     },
-  });
-});
-
-app.get("/api/runner/projects/:id/source", async (c) => {
-  const id = c.req.param("id");
-  const index = int(c.req.query("chunk"), 0, 0, 100);
-  const row = await runnerProject(c.env, id);
-  if (!row) return error("Projet introuvable.", 404);
-  const data = (await c.env.UPLOADS.get(`up/${id}/${index}`, "arrayBuffer")) as ArrayBuffer | null;
-  if (!data) return error("Morceau source introuvable.", 404);
-  return new Response(data, {
-    status: 200,
-    headers: { "content-type": "application/octet-stream", "content-length": String(data.byteLength) },
   });
 });
 
@@ -987,73 +690,6 @@ app.post("/api/runner/projects/:id/transcribe", async (c) => {
   }
 });
 
-app.post("/api/runner/projects/:id/tts", async (c) => {
-  // Voix-off IA (optionnelle) : refusée côté Worker pour une campagne stricte ou « Sans voix-off ».
-  const id = c.req.param("id");
-  const row = await runnerProject(c.env, id);
-  if (!row) return error("Projet introuvable.", 404);
-  const brief = await campaignBriefForProject(c.env, row);
-  if (brief && (isStrictBrief(brief) || brief.voiceover === false)) {
-    return error("Voix-off IA désactivée pour cette campagne (campagne stricte ou Sans voix-off).", 403);
-  }
-  const body = (await c.req.json().catch(() => ({}))) as { text?: string; lang?: string };
-  const text = str(body.text).replace(/\s+/g, " ").trim().slice(0, 240);
-  if (text.length < 2) return error("Texte de voix-off vide.", 400);
-  const lang = str(body.lang, "fr").slice(0, 2).toLowerCase();
-  const model = lang === "es" ? "@cf/deepgram/aura-2-es" : lang === "en" ? "@cf/deepgram/aura-2-en" : null;
-  if (!model) return error(`Voix-off IA indisponible pour la langue « ${lang} » (anglais et espagnol uniquement).`, 422);
-  const aiBinding = c.env.AI;
-  if (!aiBinding) {
-    return error("Voix-off IA indisponible : aucun modèle cloud n'est configuré (utilisez la voix originale du clip).", 503);
-  }
-  let out: unknown;
-  try {
-    // returnRawResponse : le binding renvoie une Response (corps MP3) au lieu d'un objet vide.
-    const inputs = lang === "es" ? { text } : { text, speaker: "luna" };
-    const aiRun = aiBinding.run.bind(aiBinding) as (
-      m: string,
-      i: Record<string, unknown>,
-      o?: { returnRawResponse?: boolean },
-    ) => Promise<unknown>;
-    out = await aiRun(model, inputs, { returnRawResponse: true });
-  } catch (e) {
-    return error(`Voix-off IA indisponible : ${(e as Error).message}`, 502);
-  }
-  let bytes: Uint8Array | null = null;
-  try {
-    const stream = out && typeof (out as { getReader?: unknown }).getReader === "function" ? (out as ReadableStream<Uint8Array>) : null;
-    if (out && typeof (out as { arrayBuffer?: unknown }).arrayBuffer === "function" && !stream) {
-      bytes = new Uint8Array(await (out as Response).arrayBuffer());
-    } else if (out instanceof ArrayBuffer) bytes = new Uint8Array(out);
-    else if (out instanceof Uint8Array) bytes = out;
-    else if (stream) {
-      const reader = stream.getReader();
-      const parts: Uint8Array[] = [];
-      let total = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value?.length) {
-          parts.push(value);
-          total += value.length;
-        }
-      }
-      bytes = new Uint8Array(total);
-      let off = 0;
-      for (const p of parts) {
-        bytes.set(p, off);
-        off += p.length;
-      }
-    } else if (out && typeof (out as { audio?: unknown }).audio === "string") {
-      bytes = base64ToBytes((out as { audio: string }).audio);
-    }
-  } catch {
-    bytes = null;
-  }
-  if (!bytes || bytes.length < 500) return error("Voix-off IA : réponse vide du modèle.", 502);
-  return json({ ok: true, model, mime: "audio/mpeg", audio: bytesToBase64(bytes) });
-});
-
 app.post("/api/runner/projects/:id/analyze", async (c) => {
   const id = c.req.param("id");
   const env = c.env;
@@ -1070,7 +706,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const duration = Number(body.duration || 0);
   const utterances = Array.isArray(body.utterances) ? body.utterances : [];
   const append = body.append === true;
-  const idxOffset = int(body.idxOffset, 0, 0, 50);
+  const idxOffset = int(body.idxOffset, 0, 0, 100000);
   const briefRaw = body.brief && typeof body.brief === "object" ? body.brief : null;
   // Campagne stricte : le Worker relit le brief en base et force l'analyse extractive
   // (aucun appel LLM) même si le corps de la requête ne le demande pas.
@@ -1108,7 +744,6 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
     const { clips, source, strict: strictApplied } = await analyzeClips(env, {
       utterances: clean,
       duration: duration || clean[clean.length - 1].e,
-      clipCount: project.clipCount,
       minDur: project.minDur,
       maxDur: project.maxDur,
       platform: project.platform,
@@ -1209,7 +844,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     .all<Row>();
   const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
   for (const cl of rendered) {
-    const idx = int(cl.idx, -1, -1, 50);
+    const idx = int(cl.idx, -1, -1, 100000);
     const videoUrl = str(cl.videoUrl);
     const coverUrl = str(cl.coverUrl);
     if (idx < 0 || !/^https:\/\//i.test(videoUrl)) continue;
@@ -1259,7 +894,6 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     ).bind(body.durationSec != null ? Number(body.durationSec) : null, now, id),
   );
   await env.DB.batch(stmts);
-  await cleanupUploads(env, id, Number(row.chunk_count ?? 0));
 
   // Projet de campagne : statut de la campagne + manifeste en stockage privé (manifest/<projet>).
   if (row.source_type === "campaign" && row.campaign_id) {
@@ -1279,7 +913,8 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
         source: { brief: "brief.json", raw: "raw/" },
         brief: {
           strict: strictBrief,
-          voiceover: strictBrief ? false : brief.voiceover !== false,
+          // Voix-off IA retirée : l'audio reste celui du rush.
+          voiceover: false,
           platform: brief.platform,
           style: brief.style,
           engine: brief.engine,
@@ -1330,8 +965,7 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
     );
   }
   await env.DB.batch(failStmts);
-  // Les morceaux importés sont conservés pour permettre une relance (TTL stockage 7 jours,
-  // nettoyage immédiat à la fin du projet ou à sa suppression).
+  // Le projet reste relançable via POST /api/projects/:id/retry.
   return json({ ok: true });
 });
 

@@ -400,6 +400,31 @@
   color: var(--h-muted);
 }
 
+.home-file-logo {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid var(--h-line2);
+  background: transparent;
+  color: var(--h-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.home-file-logo.on {
+  background: rgba(216, 103, 58, 0.12);
+  border-color: rgba(216, 103, 58, 0.4);
+  color: #b9542b;
+}
+
+.home-file-audio .home-file-icon {
+  background: rgba(95, 125, 74, 0.14);
+  color: #4f6b3c;
+}
+
 .home-file-x {
   width: 24px;
   height: 24px;
@@ -465,51 +490,6 @@
 
 .home-link-btn:hover {
   color: var(--h-terra);
-}
-
-.home-yt {
-  margin-top: 10px;
-  padding: 13px 14px;
-  border-radius: 16px;
-  background: var(--h-paper);
-  border: 1px solid var(--h-line);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.home-yt-label {
-  font-size: 12.5px;
-  color: var(--h-muted);
-  line-height: 1.5;
-}
-
-.home-yt textarea {
-  width: 100%;
-  border-radius: 11px;
-  border: 1px solid var(--h-line2);
-  background: #fffdf9;
-  padding: 9px 11px;
-  font: 12px/1.5 var(--mono);
-  color: var(--h-ink);
-  resize: vertical;
-}
-
-.home-yt-row input[type="file"] {
-  font-size: 12px;
-  color: var(--h-muted);
-}
-
-.home-yt-actions {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex-wrap: wrap;
-}
-
-.home-yt-status {
-  font-size: 12px;
-  color: var(--h-muted);
 }
 
 .home-plan {
@@ -2617,6 +2597,11 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 16px;
+  }
+
+  .home-hero-copy {
+    flex: none;
+    width: 100%;
   }
 
   .home-hero-side {

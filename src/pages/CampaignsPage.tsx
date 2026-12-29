@@ -306,11 +306,6 @@ export default function CampaignsPage() {
                         <Icon name="sparkles" size={12} /> {engineShort(brief.engine)}
                       </span>
                     )}
-                    {brief && (
-                      <span className="dashx-tag">
-                        <Icon name="film" size={12} /> {brief.clipCount} clip{brief.clipCount > 1 ? "s" : ""} max
-                      </span>
-                    )}
                     <span className="dashx-tag">
                       <Icon name="calendar" size={12} /> {timeAgo(c.createdAt)}
                     </span>

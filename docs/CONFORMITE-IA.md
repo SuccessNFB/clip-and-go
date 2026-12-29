@@ -22,7 +22,7 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 | --- | --- | --- |
 | Transcription (horodatage des sous-titres) | WhisperX (ou Whisper Workers AI en repli) — **mots verbatim**, aucun texte réécrit. C'est le seul modèle restant en mode strict. | WhisperX / Whisper. |
 | Sélection des moments + titre, accroche, légende | **Aucun LLM.** Analyse 100 % extractive (`extractStrictClips()`, chemin dédié sans aucune branche LLM) : règles `hookAdjustment` (AutoClip), sélection par durée/score, titre, accroche, citation et texte de légende = phrases **mot pour mot** de la transcription ; seuls les hashtags sont complétés automatiquement (tags du brief, mots du texte, hashtags de plateforme `#pourtoi`, `#reels`…). | LLM Workers AI (`gpt-oss-120b`, secours `llama-3.3-70b`) + heuristiques de secours. |
-| Voix-off IA (TTS) | **Jamais appelée** : `voiceover` est forcé à `false` ; le runner ne l'appelle pas et la route Worker répond **403**. | Seulement si `"voiceover": true` (langues `en` / `es`). |
+| Voix-off IA (TTS) | **Retirée du code** : aucune route TTS, aucun appel Workers AI ; l'audio reste celui du rush. | Retirée : le studio garde toujours l'audio original du rush. |
 | Recadrage | FFmpeg déterministe (`cover` ou fond flouté), aucun recadrage IA. | Idem. |
 | SFX / musique | SFX earshot (rendus en code) ou Openverse (CC0) si `"sfx": true` ; musique uniquement depuis `raw/` si `music` est défini. Aucune IA. | Idem. |
 
@@ -35,9 +35,9 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 2. **Analyse** — `POST /api/runner/projects/:id/analyze` (`src/worker/index.ts`) relit le brief en base et
    force `strict`. `analyzeClips()` (`src/worker/ai.ts`) ne construit alors aucune requête LLM et renvoie
    `{ strict: true, source: "heuristique" }`.
-3. **Voix-off** — `POST /api/runner/projects/:id/tts` renvoie `403` pour toute campagne stricte ou
-   « Sans voix-off », même en cas d'appel direct. Le runner n'appelle `synthVoiceover()` que si
-   `brief.voiceover && !brief.strict` (`runner/worker.mjs`).
+3. **Voix-off** — la route `/tts` et l'appel Workers AI (`synthVoiceover()`) ont été supprimés :
+   le runner ne génère aucune voix-off, l'audio est toujours celui du rush. Le champ `voiceover` reste
+   dans le brief (forcé à `false` en campagne stricte) pour la compatibilité des anciens briefs.
 4. **Manifeste privé** — à la fin d'une génération, le manifeste KV (`manifest/<projet>`) contient
    `brief.strict` et, sous `render` : `strict`, `compliance.aiSummary`, `compliance.aiVoice`,
    `compliance.aiReframe`, `compliance.autoclip`, `compliance.videoUse`, `tts` (`"disabled"`),
@@ -49,8 +49,8 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 ## 4. Comment vérifier
 
 - **Test automatique** : `npm run test:compliance` vérifie la règle stricte (brief normalisé, ancien brief
-  « Sans voix-off »), le refus `403` de `/tts` (sans appel IA), le forçage de l'analyse extractive sans LLM
-  (même si la requête ne demande pas `strict`) et la non-régression du chemin LLM non strict.
+  « Sans voix-off »), l'absence de route `/tts` (`404`, sans appel IA), le forçage de l'analyse extractive
+  sans LLM (même si la requête ne demande pas `strict`) et la non-régression du chemin LLM non strict.
 - **Manifeste** : il est enregistré dans le stockage Neon (`manifest/<projectId>`) ; côté API,
   `GET /api/projects/<projectId>` renvoie `project.options.strict: true` et les clips extractifs
   (`title`, `hook`, `caption`, `reason`), et `GET /api/clips/<clipId>` leurs métadonnées finales.
@@ -59,8 +59,8 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
   grep -rn "autoclip\|video-use" runner/worker.mjs runner/lib src/worker --include=*.mjs --include=*.ts
   # → uniquement des commentaires et les heuristiques/la coupe décrites ci-dessus.
   grep -n "if (!strict)" src/worker/ai.ts          # aucun appel LLM en mode strict
-  grep -n "isStrictBrief" src/worker/index.ts      # 403 TTS + strict forcé côté Worker
-  grep -n "brief.voiceover && !brief.strict" runner/worker.mjs
+  grep -n "isStrictBrief" src/worker/index.ts      # strict forcé côté Worker
+  grep -rn "/tts\|synthVoiceover" src runner/worker.mjs   # aucune route ni appel voix-off
   ```
 - **API** : lancer une génération sur une campagne stricte, puis vérifier `source: "heuristique"` dans les
   journaux du runner et `tts: "disabled"` dans le manifeste.

@@ -20,6 +20,7 @@ import {
 } from "./lib/render.mjs";
 import {
   applyCutPlan,
+  applyProjectRunSettings,
   buildCutPlan,
   listRawVideos,
   normalizeBrief,
@@ -45,35 +46,6 @@ const STOP_ON_EXIT = process.env.STOP_ON_EXIT === "1";
 // Transcription locale faster-whisper (sandbox) : script à côté de worker.mjs.
 const WHISPER_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "whisper_local.py");
 const WHISPER_VENV_PY = "/home/ubuntu/whisper-env/bin/python";
-
-// Cookies YouTube optionnels (secret GitHub YT_COOKIES_B64 = base64 d'un cookies.txt Netscape).
-// YouTube refuse les téléchargements anonymes depuis les IP de datacenter (anti-robot) :
-// avec des cookies valides, yt-dlp télécharge normalement les liens YouTube dans le cloud.
-const YT_COOKIES_B64 = (process.env.YT_COOKIES_B64 || "").trim();
-// Relit les cookies à chaque téléchargement (pas de cache entre deux jobs) : les cookies du studio
-// sont prioritaires sur le secret GitHub. Le fichier vit dans le dossier temporaire du projet.
-async function resolveYtCookies(dir) {
-  let b64 = "";
-  let source = "";
-  const remote = await api("/api/runner/yt-cookies", { allowFail: true }).catch(() => null);
-  if (remote && typeof remote.ytCookiesB64 === "string" && remote.ytCookiesB64.trim().length >= 40) {
-    b64 = remote.ytCookiesB64.trim();
-    source = "studio";
-  } else if (YT_COOKIES_B64.length >= 40) {
-    b64 = YT_COOKIES_B64;
-    source = "secret YT_COOKIES_B64";
-  }
-  if (!b64) return { path: "", source: "" };
-  try {
-    const file = path.join(dir, "yt-cookies.txt");
-    await writeFile(file, Buffer.from(b64, "base64").toString("utf8"), { mode: 0o600 });
-    log(`cookies YouTube chargés (${source})`);
-    return { path: file, source };
-  } catch (e) {
-    log(`cookies YouTube illisibles : ${e.message}`);
-    return { path: "", source: "" };
-  }
-}
 
 function log(...args) {
   console.log(`[${new Date().toISOString()}] [${WORKER_ID}]`, ...args);
@@ -204,8 +176,6 @@ async function directDownload(url, dir) {
     }
     const ct = res.headers.get("content-type") || "";
     if (/text\/html/i.test(ct)) return null;
-    const cl = Number(res.headers.get("content-length") || 0);
-    if (cl && cl > 900 * 1024 * 1024) return null;
     await pipeline(Readable.fromWeb(res.body), createWriteStream(out));
     const st = await stat(out).catch(() => null);
     if (st && st.size > 1024) {
@@ -219,14 +189,24 @@ async function directDownload(url, dir) {
   return null;
 }
 
+/** Options yt-dlp communes : runtime JS (deno) + provider PO token bgutil si installé. */
+function ytdlpExtraArgs() {
+  const args = ["--js-runtimes", "deno"];
+  const bgutilHome =
+    process.env.BGUTIL_SERVER_HOME || path.join(os.homedir(), "bgutil-ytdlp-pot-provider", "server");
+  if (existsSync(path.join(bgutilHome, "build", "generate_once.js"))) {
+    args.push("--extractor-args", `youtubepot-bgutilscript:server_home=${bgutilHome}`);
+  }
+  return args;
+}
+
 async function downloadUrl(url, dir, projectId) {
-  const cookies = await resolveYtCookies(dir);
   const baseArgs = [
     "--no-playlist",
     "--no-warnings",
     "--no-progress",
     "--restrict-filenames",
-    ...(cookies.path ? ["--cookies", cookies.path] : []),
+    ...ytdlpExtraArgs(),
     "-f",
     "bv*[height<=2160][ext=mp4]+ba[ext=m4a]/bv*[height<=2160][ext=mp4]+ba/b[height<=2160][ext=mp4]/bv*[height<=2160]+ba/b[height<=2160]/b",
     "--merge-output-format",
@@ -234,11 +214,14 @@ async function downloadUrl(url, dir, projectId) {
     "-o",
     path.join(dir, "source.%(ext)s"),
   ];
+  // Téléchargement sans cookies : yt-dlp récent (yt-dlp-ejs) + PO token bgutil + clients récents,
+  // puis replis successifs (aucune saisie de cookies demandée à l'utilisateur).
   const attempts = [
     [],
-    ["--extractor-args", "youtube:player_client=tv,web_safari,android"],
-    ["--extractor-args", "youtube:player_client=ios,web_embedded"],
-    ["--extractor-args", "youtube:player_client=android_vr,web_creator"],
+    ["--extractor-args", "youtube:player_client=mweb,tv,web_safari"],
+    ["--extractor-args", "youtube:player_client=web_embedded,android_vr,ios"],
+    ["--extractor-args", "youtube:player_client=web,web_creator"],
+    ["--impersonate", "chrome"],
   ];
   let lastErr = "";
   for (let i = 0; i < attempts.length; i++) {
@@ -259,7 +242,7 @@ async function downloadUrl(url, dir, projectId) {
       if (f.startsWith("source.")) await rm(path.join(dir, f), { force: true }).catch(() => {});
     }
     const tail = String(lastErr).trim().split("\n").filter(Boolean).slice(-1)[0] || "";
-    if (!/youtube|sign in|bot|cookies|nsig|player/i.test(lastErr)) break;
+    if (!/youtube|sign in|bot|cookies|nsig|player|impersonate/i.test(lastErr)) break;
     log(`yt-dlp essai ${i + 1} échoué : ${tail.slice(0, 180)}`);
   }
   // Liens directs vers un fichier vidéo : téléchargement HTTP simple.
@@ -271,45 +254,12 @@ async function downloadUrl(url, dir, projectId) {
     ? "Le moteur de rendu cloud n'a pas pu lancer yt-dlp. Réessayez dans quelques minutes."
     : /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
       ? isYouTube
-        ? cookies.path
-          ? "YouTube a refusé les cookies fournis (expirés ou incomplets). Rechargez vos cookies YouTube dans l'onglet Créer (section YouTube) puis relancez, ou importez le fichier MP4."
-          : "YouTube bloque les téléchargements depuis les serveurs cloud (anti-robot). Ajoutez vos cookies YouTube dans l'onglet Créer (section YouTube) ou importez le fichier vidéo MP4."
+        ? "YouTube n'a pas livré cette vidéo depuis le moteur cloud (anti-robot). Réessayez dans un instant ou importez le fichier MP4."
         : "La plateforme source demande une connexion (anti-robot) pour cette vidéo. Importez le fichier vidéo MP4."
       : /unsupported url|is not a valid url/i.test(lastErr)
         ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."
         : `Téléchargement impossible depuis ce lien. Importez le fichier vidéo MP4. (${String(lastErr).trim().split("\n").slice(-1)[0].slice(0, 160)})`;
   throw new UserError(hint);
-}
-
-async function downloadChunks(project, dir) {
-  const id = project.id;
-  const chunks = Number(project.upload?.chunks || 0);
-  if (!chunks) throw new UserError("Fichier source manquant pour cet import.");
-  const out = path.join(dir, "source.upload");
-  await writeFile(out, new Uint8Array(0));
-  for (let i = 0; i < chunks; i++) {
-    let ok = false;
-    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-      const res = await fetch(`${APP_URL}/api/runner/projects/${id}/source?chunk=${i}`, {
-        headers: { authorization: `Bearer ${RUNNER_SECRET}` },
-      });
-      if (res.ok) {
-        const buf = Buffer.from(await res.arrayBuffer());
-        if (!buf.length) throw new Error("Morceau source vide");
-        await appendFile(out, buf);
-        ok = true;
-      } else {
-        await sleep(1500);
-      }
-    }
-    if (!ok) throw new Error(`Morceau source ${i + 1}/${chunks} introuvable`);
-    if (i === 0 || (i + 1) % 4 === 0 || i === chunks - 1) {
-      await progress(id, "downloading", Math.min(14, 4 + Math.round(((i + 1) / chunks) * 10)), `Réception de la vidéo ${i + 1}/${chunks}`, 600).catch(() => {});
-    }
-  }
-  // Les morceaux KV restent disponibles jusqu'à la fin du projet (relance possible)
-  // et sont nettoyés par /complete ou à la suppression du projet.
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -401,7 +351,7 @@ async function transcribeChunkLocal(chunk, language) {
   return words;
 }
 
-async function transcribeAll(project, chunks) {
+async function transcribeAll(project, chunks, range = null) {
   const allWords = [];
   let done = 0;
   let useLocal = await localWhisperAvailable();
@@ -436,10 +386,13 @@ async function transcribeAll(project, chunks) {
     }
     for (const w of words) allWords.push(w);
     done++;
+    const pct = range
+      ? Math.round(range.from + (done / chunks.length) * (range.to - range.from))
+      : 18 + Math.round((done / chunks.length) * 22);
     await progress(
       project.id,
       "transcribing",
-      18 + Math.round((done / chunks.length) * 22),
+      pct,
       `Transcription Whisper ${done}/${chunks.length}${chunks.length > 1 ? " du plan de parole" : " de l’audio"}`,
       1200,
     ).catch(() => {});
@@ -539,7 +492,7 @@ function friendlyError(e) {
   const msg = String(e?.message || e || "Erreur inconnue");
   if (e instanceof UserError) return msg;
   if (/Sign in to confirm|not a bot|cookies/i.test(msg)) {
-    return "La plateforme source demande une connexion (anti-robot). Téléchargez la vidéo en MP4 puis importez le fichier.";
+    return "La plateforme source demande une connexion (anti-robot). Réessayez dans un instant ou importez le fichier MP4.";
   }
   if (/HTTP Error 429|Too Many Requests/i.test(msg)) {
     return "La plateforme source limite les téléchargements pour le moment. Réessayez plus tard ou importez le fichier MP4.";
@@ -552,17 +505,12 @@ async function processJob(project) {
   if (project.sourceType === "campaign") return processCampaignJob(project);
   const id = project.id;
   const dir = await mkdtemp(path.join(os.tmpdir(), "cg-"));
-  log(`projet ${id} « ${project.title} » — ${project.platform}/${project.style}/${project.engine}, ${project.clipCount} clips ${project.minDur}-${project.maxDur}s`);
+  log(`projet ${id} « ${project.title} » — ${project.platform}/${project.style}/${project.engine}, tous les passages viraux ${project.minDur}-${project.maxDur}s`);
   try {
     const options = { captions: true, hook: true, progress: true, watermark: true, ...(project.options || {}) };
 
     await progress(id, "downloading", 4, "Préparation de la source", 1800);
-    let sourcePath;
-    if (project.sourceType === "upload") {
-      sourcePath = await downloadChunks(project, dir);
-    } else {
-      sourcePath = await downloadUrl(project.sourceUrl, dir, id);
-    }
+    const sourcePath = await downloadUrl(project.sourceUrl, dir, id);
 
     const meta = await probe(sourcePath);
     log(`source ${meta.width}x${meta.height}, ${fmtDur(meta.duration)}, audio=${meta.hasAudio}`);
@@ -711,24 +659,6 @@ async function imageDataUrl(file) {
   return `data:${mime};base64,${buf.toString("base64")}`;
 }
 
-/** Voix-off IA (TTS) : appelée UNIQUEMENT si le brief n'a pas "voiceover": false et n'est pas strict. */
-async function synthVoiceover(project, text, lang, dir) {
-  const res = await api(`/api/runner/projects/${project.id}/tts`, {
-    method: "POST",
-    body: { text, lang },
-    allowFail: true,
-  });
-  if (!res || !res.ok || !res.audio) {
-    log(`voix-off IA indisponible : ${String(res?.error || "réponse vide").slice(0, 160)}`);
-    return null;
-  }
-  const buf = Buffer.from(res.audio, "base64");
-  if (buf.length < 1000) return null;
-  const out = path.join(dir, `vo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.mp3`);
-  await writeFile(out, buf);
-  return out;
-}
-
 async function processCampaignJob(project) {
   const id = project.id;
   const campaign = project.campaign;
@@ -742,7 +672,10 @@ async function processCampaignJob(project) {
     // 1. Seules sources lues : le brief et les fichiers raw/ de cette campagne, servis
     //    par l'API du Worker depuis le stockage privé (D1 + KV). Rien n'est lu dans git.
     const pack = await api(`/api/runner/campaigns/${campaign.id}/brief`);
-    const brief = normalizeBrief(pack?.brief, campaign.slug);
+    const baseBrief = normalizeBrief(pack?.brief, campaign.slug);
+    // Le style, le moteur, la langue et les durées choisis au lancement (ou via « Changer de style »)
+    // sont portés par le projet : ils priment sur le brief de campagne.
+    const brief = applyProjectRunSettings(baseBrief, project);
     await materializeCampaignFiles(campaign, campDir);
     const rawVideos = await listRawVideos(campDir);
     if (!rawVideos.length) {
@@ -751,7 +684,7 @@ async function processCampaignJob(project) {
       );
     }
     log(
-      `brief : ${brief.strict ? "PROJET STRICT (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : `voix-off=${brief.voiceover ? "autorisée" : "désactivée (Sans voix-off)"}`}, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune (son tendance à ajouter dans TikTok)"}, ${rawVideos.length} vidéo(s), ${brief.clipCount} clip(s), style=${brief.style}, moteur=${brief.engine}`,
+      `brief : ${brief.strict ? "PROJET STRICT (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : "projet standard"}, audio original uniquement, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune (son tendance à ajouter dans TikTok)"}, ${rawVideos.length} vidéo(s), tous les passages viraux, style=${brief.style}, moteur=${brief.engine}`,
     );
     await progress(id, "downloading", 8, `Brief lu • ${rawVideos.length} vidéo(s)`, 1800);
 
@@ -763,26 +696,20 @@ async function processCampaignJob(project) {
     const logoPath = brief.logo ? resolveRawFile(campDir, brief.logo, "any") : null;
     const logoDataUrl = logoPath ? await imageDataUrl(logoPath) : null;
     if (brief.logo && !logoDataUrl) log(`logo « ${brief.logo} » absent de raw/ ou ignoré (image ≤ 600 Ko) → filigrane C&G`);
-    const ttsLang = brief.language === "auto" ? "fr" : brief.language;
 
     const rendered = [];
     let idxOffset = 0;
     let totalClips = 0;
-    let ttsUsed = 0;
-    let ttsUnavailable = 0;
     let anyCut = false;
     let lastError = null;
     let firstDuration = 0;
     const transcriptSources = [];
     // Rushes ignorés (sans audio, illisibles, trop longs…) : tracés dans le manifeste privé.
-    const skippedRaw = rawVideos.slice(4).map((r) => ({ file: r.name, reason: "limite de 4 rushes par génération" }));
+    const skippedRaw = [];
 
-    // Clipping uniquement : toutes les places de clips vont aux vidéos.
-    const videoBudget = Math.max(1, Math.min(brief.clipCount, 10));
-
-    for (const raw of rawVideos.slice(0, 4)) {
-      const remaining = Math.min(videoBudget - totalClips, 10 - totalClips);
-      if (remaining <= 0) break;
+    // Toutes les vidéos du projet sont traitées, sans plafond (ni 4 vidéos, ni 10 clips).
+    for (let vi = 0; vi < rawVideos.length; vi++) {
+      const raw = rawVideos[vi];
       let meta;
       try {
         meta = await probe(raw.path);
@@ -807,7 +734,12 @@ async function processCampaignJob(project) {
         continue;
       }
 
-      await progress(id, "transcribing", 12 + Math.round((totalClips / Math.max(1, brief.clipCount)) * 24), `Transcription Whisper • raw/${raw.name}`, 1800, meta.duration);
+      // Progression monotone : chaque vidéo occupe sa propre plage (10 → 92 %).
+      const nVideos = Math.max(1, rawVideos.length);
+      const slot = 82 / nVideos;
+      const vBase = 10 + vi * slot;
+      const vPct = (frac) => Math.min(94, Math.round(vBase + slot * frac));
+      await progress(id, "transcribing", vPct(0.05), `Transcription Whisper • raw/${raw.name}`, 1800, meta.duration);
 
       // 3. Sous-titres : WhisperX si disponible (hors sandbox locale), sinon Whisper local
       // faster-whisper (sandbox), sinon repli API (Workers AI / Whisper).
@@ -817,7 +749,7 @@ async function processCampaignJob(project) {
       if (!localOnly) words = await transcribeWithWhisperX(raw.path, dir, brief.language, (m) => log(m));
       if (!words || words.length < 8) {
         const audioChunks = await extractAudioChunks(raw.path, meta, dir, id);
-        words = await transcribeAll(project, audioChunks);
+        words = await transcribeAll(project, audioChunks, { from: vPct(0.05), to: vPct(0.33) });
         transcriptSource = lastTranscriptEngine === "local" ? "whisper-local" : "workers-ai";
       }
       if (!words || words.length < 12) {
@@ -833,7 +765,7 @@ async function processCampaignJob(project) {
       if (brief.cutSilences) {
         plan = buildCutPlan(words, meta.duration);
         if (plan.applied) {
-          await progress(id, "analyzing", 38, "Coupe des passages vides (silences)", 1200, meta.duration);
+          await progress(id, "analyzing", vPct(0.35), "Coupe des passages vides (silences)", 1200, meta.duration);
           try {
             const cutOut = path.join(dir, `cut-${Date.now().toString(36)}.mp4`);
             await applyCutPlan({ source: raw.path, plan, out: cutOut, log: (m) => log(m) });
@@ -863,7 +795,7 @@ async function processCampaignJob(project) {
         lastError = new UserError(`Transcription vide pour raw/${raw.name}.`);
         continue;
       }
-      await progress(id, "analyzing", 42, `Analyse de ${utterances.length} phrases • brief de campagne appliqué`, 900, meta.duration);
+      await progress(id, "analyzing", vPct(0.45), `Analyse de ${utterances.length} phrases • brief de campagne appliqué`, 900, meta.duration);
       const analysis = await api(`/api/runner/projects/${id}/analyze`, {
         method: "POST",
         body: {
@@ -874,7 +806,7 @@ async function processCampaignJob(project) {
           brief: { name: brief.name, notes: brief.notes, cpm: brief.cpm, geo: brief.geo, tags: brief.tags, forbidden: brief.forbidden, accounts: brief.accounts, strict: brief.strict },
         },
       });
-      const clips = (analysis.clips || []).slice(0, remaining);
+      const clips = analysis.clips || [];
       if (!clips.length) {
         log(`aucun clip retenu pour raw/${raw.name}`);
         if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
@@ -884,23 +816,14 @@ async function processCampaignJob(project) {
       totalClips += clips.length;
       log(`analyse ${raw.name} : ${clips.length} clip(s) (source=${analysis.source}) — scores ${clips.map((c) => c.score).join(", ")}`);
 
-      for (const clip of clips) {
+      for (let ci = 0; ci < clips.length; ci++) {
+        const clip = clips[ci];
         const dur = Math.max(1, Number(clip.endSec) - Number(clip.startSec));
-        const pct = 48 + Math.round((rendered.length / Math.max(1, brief.clipCount)) * 42);
-        await progress(id, "rendering", Math.min(94, pct), `Rendu du clip ${rendered.length + 1}/${brief.clipCount} • score ${clip.score}/100 • ${String(clip.title).slice(0, 40)}`, 1800);
+        const pct = vPct(0.5 + (0.42 * (ci + 1)) / Math.max(1, clips.length));
+        await progress(id, "rendering", pct, `Rendu du clip ${rendered.length + 1} • score ${clip.score}/100 • ${String(clip.title).slice(0, 40)}`, 1800);
         try {
-          // « Sans voix-off » ou campagne stricte : AUCUN TTS ni voix-off IA n'est généré ou ajouté.
-          let voicePath = null;
-          if (brief.voiceover && !brief.strict) {
-            const text = String(clip.hook || clip.title || "").trim();
-            if (text) {
-              voicePath = await synthVoiceover(project, text, ttsLang, dir);
-              if (voicePath) ttsUsed++;
-              else ttsUnavailable++;
-            }
-          }
+          // Voix-off IA retirée : audio original du rush uniquement (+ musique et SFX du brief).
           const audioMix = {
-            voiceover: voicePath ? { path: voicePath, gain: 1.0, duck: 0.16 } : null,
             music: musicPath ? { path: musicPath, gain: 0.12 } : null,
             sfx: brief.sfx ? sfxCuesForClip(sfxBank, dur) : [],
           };
@@ -910,7 +833,12 @@ async function processCampaignJob(project) {
             clip: { ...clip, words },
             workDir: dir,
             styleId: brief.style,
-            options: { captions: true, hook: true, progress: true, watermark: true },
+            options: {
+              captions: project.options?.captions !== false,
+              hook: project.options?.hook !== false,
+              progress: project.options?.progress !== false,
+              watermark: project.options?.watermark !== false,
+            },
             engine: brief.engine,
             quality: QUALITY,
             audioMix,
@@ -930,14 +858,12 @@ async function processCampaignJob(project) {
             endSec: clip.endSec,
             score: clip.score,
           });
-          const audioNote = brief.voiceover ? (voicePath ? "voix-off IA" : "audio original") : "audio original (Sans voix-off)";
           log(
-            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, ${audioNote}${musicPath ? " + musique" : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""})`,
+            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, audio original${musicPath ? " + musique" : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""})`,
           );
           await rm(path.join(dir, `base-${clip.idx}.mp4`), { force: true }).catch(() => {});
           await rm(path.join(dir, `base-mix-${clip.idx}.mp4`), { force: true }).catch(() => {});
           await rm(path.join(dir, `comp-${clip.idx}`), { recursive: true, force: true }).catch(() => {});
-          if (voicePath) await rm(voicePath, { force: true }).catch(() => {});
         } catch (e) {
           lastError = e;
           log(`clip ${clip.idx + 1} en échec`, e.message);
@@ -989,15 +915,14 @@ async function processCampaignJob(project) {
         aiSummary: brief.strict
           ? "disabled — sélection et textes extractifs (règles de score + phrases de la transcription, aucun appel LLM)"
           : "llm",
-        aiVoice: brief.voiceover && !brief.strict ? (ttsUsed > 0 ? "used" : "unavailable") : "disabled",
+        aiVoice: "disabled — voix-off IA retirée (audio original uniquement)",
         aiReframe: "disabled — cadrage FFmpeg déterministe (cover si source verticale, sinon fond flouté + vidéo centrée)",
         autoclip: "règles de score hook-first uniquement (aucun résumé, aucune voix, aucun recadrage)",
         videoUse: "coupe silences et mots parasites uniquement (audio original coupé avec la vidéo, fondu 30 ms)",
       },
-      voiceover: brief.voiceover,
-      // Preuve exécutable : voix-off désactivée → aucun TTS appelé, audio original du rush uniquement.
-      tts: brief.voiceover ? (ttsUsed > 0 ? "used" : "unavailable") : "disabled",
-      ttsClips: ttsUsed,
+      voiceover: false,
+      // Voix-off IA retirée : aucun TTS n'est appelé, audio original du rush uniquement.
+      tts: "disabled",
       originalAudio: true,
       music: musicPath ? `raw/${path.basename(musicPath)}` : null,
       sfx: Object.values(sfxBank).filter(Boolean).map((s) => `${s.source}:${s.kind}`),
@@ -1025,7 +950,7 @@ async function processCampaignJob(project) {
       method: "POST",
       body: { durationSec: firstDuration || null, clips: payload, meta: metaInfo },
     });
-    log(`campagne ${campaign.slug} terminée : ${rendered.length} clip(s) — voix-off ${brief.voiceover ? `IA (${ttsUsed} TTS)` : "DÉSACTIVÉE (Sans voix-off)"}`);
+    log(`campagne ${campaign.slug} terminée : ${rendered.length} clip(s) — audio original`);
   } catch (e) {
     const message = friendlyError(e);
     log("échec campagne", message);

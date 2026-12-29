@@ -11,6 +11,7 @@ import type {
   CampaignFile,
   CampaignFileKind,
   CampaignFolder,
+  CampaignGenerateOptions,
   CampaignStatus,
   EngineId,
   PlatformId,
@@ -27,14 +28,18 @@ const UPLOAD_FOLDERS: CampaignFolder[] = ["raw", "refs", "proofs"];
 const VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
 const IMAGE_EXT = ["jpg", "jpeg", "png", "webp", "gif"];
 const AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "flac"];
+const DOC_EXT = ["txt", "md", "markdown", "pdf", "doc", "docx", "rtf", "odt"];
 const ALLOWED_KINDS: Record<string, CampaignFileKind[]> = {
   raw: ["video", "image", "audio"],
-  refs: ["image", "video"],
+  refs: ["image", "video", "file"],
   proofs: ["image"],
 };
-const MAX_CHUNKS = 100;
-/** Limite des images et de l'audio (les vidéos vont jusqu'à MAX_UPLOAD_MB). Tout va dans KV. */
+/** Nombre maximal de morceaux par fichier (4 Mo par défaut, soit ~16 Go par vidéo). */
+const MAX_CHUNKS = 4096;
+/** Limite des images et de l'audio (les vidéos n'ont plus de limite de taille en Mo). Tout va dans KV. */
 const SMALL_MAX_BYTES = 10 * 1024 * 1024;
+/** Limite des briefs en fichier (PDF, DOCX, TXT…). */
+const DOC_MAX_BYTES = 25 * 1024 * 1024;
 const MIME: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -283,7 +288,7 @@ function normalizeBriefInput(
     : "remotion") as EngineId;
   const rawLang = str(pick("language", prev?.language ?? "auto"), "auto").toLowerCase();
   const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(rawLang) ? rawLang : "auto";
-  const clipCount = int(pick("clipCount", prev?.clipCount ?? 5), 5, 1, 10);
+  const clipCount = int(pick("clipCount", prev?.clipCount ?? 0), 0, 0, 10000);
   const minDur = int(pick("minDur", prev?.minDur ?? 15), 15, 10, 90);
   let maxDur = int(pick("maxDur", prev?.maxDur ?? 60), 60, 12, 120);
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
@@ -374,6 +379,129 @@ async function getCampaignRow(env: Env, id: string): Promise<Row | null> {
   return env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(id).first<Row>();
 }
 
+export type CampaignGenerationResult =
+  | { ok: false; status: number; error: string }
+  | { ok: true; pid: string; title: string; dispatch: { ok: boolean; detail?: string } };
+
+/** Valide les réglages choisis au lancement (« Créer les clips ») ou lors d'un changement de style. */
+export function parseGenerateOverrides(raw: unknown): { ok: true; value: CampaignGenerateOptions } | { ok: false; error: string } {
+  const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const out: CampaignGenerateOptions = {};
+  if (body.style !== undefined) {
+    if (!STYLES.includes(body.style as StyleId)) return { ok: false, error: "Style visuel invalide." };
+    out.style = body.style as StyleId;
+  }
+  if (body.platform !== undefined) {
+    if (!PLATFORMS.includes(body.platform as PlatformId)) return { ok: false, error: "Plateforme cible invalide." };
+    out.platform = body.platform as PlatformId;
+  }
+  if (body.engine !== undefined) {
+    if (!ENGINES.includes(body.engine as EngineId)) return { ok: false, error: "Moteur de rendu invalide." };
+    out.engine = body.engine as EngineId;
+  }
+  if (body.language !== undefined) {
+    const lang = str(body.language, "auto").toLowerCase();
+    if (!/^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(lang)) return { ok: false, error: "Langue invalide." };
+    out.language = lang;
+  }
+  if (body.minDur !== undefined) {
+    const n = Number(body.minDur);
+    if (!Number.isFinite(n)) return { ok: false, error: "Durée invalide." };
+    out.minDur = int(n, 15, 10, 90);
+  }
+  if (body.maxDur !== undefined) {
+    const n = Number(body.maxDur);
+    if (!Number.isFinite(n)) return { ok: false, error: "Durée invalide." };
+    out.maxDur = int(n, 60, 12, 120);
+  }
+  return { ok: true, value: out };
+}
+
+/** Crée un nouveau projet de génération pour une campagne, avec les réglages choisis (style…). */
+export async function createCampaignGeneration(
+  env: Env,
+  deps: Deps,
+  row: Row,
+  brief: CampaignBrief,
+  overrides: CampaignGenerateOptions = {},
+): Promise<CampaignGenerationResult> {
+  const id = String(row.id);
+  const activeGen = await env.DB.prepare(
+    `SELECT id FROM projects WHERE campaign_id = ? AND status IN (${deps.activeStatuses.map(() => "?").join(",")}) LIMIT 1`,
+  )
+    .bind(id, ...deps.activeStatuses)
+    .first<Row>();
+  if (activeGen) return { ok: false, status: 409, error: "Une génération est déjà en cours pour cette campagne." };
+
+  const rawMedia = await env.DB.prepare(
+    "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1",
+  )
+    .bind(id)
+    .first<Row>();
+  if (!rawMedia) {
+    return { ok: false, status: 400, error: "Ce projet ne contient aucune vidéo. Ajoutez au moins une vidéo avant de créer les clips." };
+  }
+
+  const active = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM projects WHERE status IN (${deps.activeStatuses.map(() => "?").join(",")})`,
+  )
+    .bind(...deps.activeStatuses)
+    .first<{ n: number }>();
+  if (Number(active?.n ?? 0) >= 3) {
+    return { ok: false, status: 429, error: "3 projets sont déjà en file. Attendez qu'ils se terminent avant de lancer une génération." };
+  }
+
+  const style = overrides.style && STYLES.includes(overrides.style) ? overrides.style : brief.style;
+  const platform = overrides.platform && PLATFORMS.includes(overrides.platform) ? overrides.platform : brief.platform;
+  const engine = overrides.engine && ENGINES.includes(overrides.engine) ? overrides.engine : brief.engine;
+  const language = overrides.language && /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(overrides.language) ? overrides.language : brief.language;
+  const minDur = int(overrides.minDur, brief.minDur, 10, 90);
+  let maxDur = int(overrides.maxDur, brief.maxDur, 12, 120);
+  if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
+
+  const pid = newId("prj");
+  const now = nowMs();
+  const title = `${String(row.name).slice(0, 90)} — clips`;
+  const strictBrief = isStrictBrief(brief);
+  const briefOpts = brief.options;
+  const options = {
+    captions: briefOpts?.captions !== false,
+    hook: briefOpts?.hook !== false,
+    progress: briefOpts?.progress !== false,
+    watermark: briefOpts?.watermark !== false,
+    strict: strictBrief,
+    // Voix-off IA retirée : l'audio reste celui du rush.
+    voiceover: false,
+  };
+  await env.DB.prepare(
+    `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
+      clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)
+     VALUES (?, ?, 'campaign', ?, NULL, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, 'En file d’attente', ?, ?, ?)`,
+  )
+    .bind(
+      pid,
+      title,
+      `campaigns/${String(row.slug)}`,
+      platform,
+      style,
+      language,
+      0,
+      minDur,
+      maxDur,
+      engine,
+      JSON.stringify(options),
+      id,
+      now,
+      now,
+    )
+    .run();
+  await env.DB.prepare("UPDATE campaigns SET status = 'generating', generation_id = ?, error = NULL, updated_at = ? WHERE id = ?")
+    .bind(pid, now, id)
+    .run();
+  const dispatch = await deps.triggerRunner(env);
+  return { ok: true, pid, title, dispatch };
+}
+
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
@@ -444,6 +572,12 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
           progress: Number(p.progress ?? 0),
           stage: String(p.stage ?? ""),
           error: p.error ? String(p.error) : null,
+          style: String(p.style ?? brief.style),
+          platform: String(p.platform ?? brief.platform),
+          engine: String(p.engine ?? brief.engine),
+          language: String(p.language ?? brief.language),
+          minDur: Number(p.min_dur ?? brief.minDur),
+          maxDur: Number(p.max_dur ?? brief.maxDur),
         };
       }
     }
@@ -536,21 +670,26 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
         folder === "proofs"
           ? "images (JPG, PNG, WEBP)"
           : folder === "refs"
-            ? "images et vidéos"
+            ? "images, vidéos et briefs (.txt, .md, .pdf, .doc, .docx, .rtf, .odt)"
             : "vidéos (MP4, MOV, MKV, WEBM), musique (MP3, WAV, M4A, AAC, OGG, FLAC) ou image du logo (JPG, PNG, WEBP, GIF)";
       return error(`Type de fichier non accepté dans ${folder}/ : ${allowed}.`);
     }
+    if (kind === "file" && !DOC_EXT.includes(ext)) {
+      return error("Brief non accepté : utilisez .txt, .md, .pdf, .doc, .docx, .rtf ou .odt.");
+    }
     const rawSize = Number(body.size);
     if (!Number.isFinite(rawSize) || rawSize < 64) return error("Fichier vide ou invalide.");
-    const maxUploadMb = int(env.MAX_UPLOAD_MB, 400, 10, 2000);
     const size = Math.round(rawSize);
-    if (size > maxUploadMb * 1024 * 1024) return error(`Vidéo trop lourde (max ${maxUploadMb} Mo).`);
-    if (kind !== "video" && size > SMALL_MAX_BYTES) return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.");
+    if (kind === "file" && size > DOC_MAX_BYTES) return error("Brief trop lourd : 25 Mo maximum.");
+    if (kind !== "video" && kind !== "file" && size > SMALL_MAX_BYTES) return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.");
     // Tout fichier de campagne reste dans le stockage privé KV (jamais dans le dépôt public).
     const storage = "kv";
     const chunkSize = chunkBytes(env);
     const chunks = Math.max(1, Math.ceil(size / chunkSize));
-    if (chunks > MAX_CHUNKS) return error("Vidéo trop lourde pour l'envoi direct.");
+    if (chunks > MAX_CHUNKS) {
+      const maxGo = Math.floor((MAX_CHUNKS * chunkSize) / (1024 * 1024 * 1024));
+      return error(`Vidéo trop lourde (max ${maxGo} Go).`);
+    }
 
     // Remplace un fichier existant du même nom.
     const existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?")
@@ -686,6 +825,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
   });
 
   // --- Lancer une génération : seul le brief.json + raw/ de la campagne seront lus ---
+  // Le corps peut porter les réglages choisis au moment de créer les clips (style, plateforme, durée…).
   app.post("/api/campaigns/:id/generate", async (c) => {
     const id = c.req.param("id");
     const env = c.env;
@@ -693,77 +833,17 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     if (!row) return error("Campagne introuvable.", 404);
     const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
     if (!brief) return error("Brief de campagne illisible.", 500);
-
-    const activeGen = await env.DB.prepare(
-      `SELECT id FROM projects WHERE campaign_id = ? AND status IN (${deps.activeStatuses.map(() => "?").join(",")}) LIMIT 1`,
-    )
-      .bind(id, ...deps.activeStatuses)
-      .first<Row>();
-    if (activeGen) return error("Une génération est déjà en cours pour cette campagne.", 409);
-
-    const rawMedia = await env.DB.prepare(
-      "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1",
-    )
-      .bind(id)
-      .first<Row>();
-    if (!rawMedia) {
-      return error("Ce projet ne contient aucune vidéo. Ajoutez au moins une vidéo avant de créer les clips.");
-    }
-
-    const active = await env.DB.prepare(
-      `SELECT COUNT(*) AS n FROM projects WHERE status IN (${deps.activeStatuses.map(() => "?").join(",")})`,
-    )
-      .bind(...deps.activeStatuses)
-      .first<{ n: number }>();
-    if (Number(active?.n ?? 0) >= 3) {
-      return error("3 projets sont déjà en file. Attendez qu'ils se terminent avant de lancer une génération.", 429);
-    }
-
-    const pid = newId("prj");
-    const now = nowMs();
-    const title = `${String(row.name).slice(0, 90)} — clips`;
-    const strictBrief = isStrictBrief(brief);
-    const briefOpts = brief.options;
-    const options = {
-      captions: briefOpts?.captions !== false,
-      hook: briefOpts?.hook !== false,
-      progress: briefOpts?.progress !== false,
-      watermark: briefOpts?.watermark !== false,
-      strict: strictBrief,
-      voiceover: strictBrief ? false : brief.voiceover,
-    };
-    await env.DB.prepare(
-      `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
-        clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)
-       VALUES (?, ?, 'campaign', ?, NULL, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 0, 'En file d’attente', ?, ?, ?)`,
-    )
-      .bind(
-        pid,
-        title,
-        `campaigns/${String(row.slug)}`,
-        brief.platform,
-        brief.style,
-        brief.language,
-        brief.clipCount,
-        brief.minDur,
-        brief.maxDur,
-        brief.engine,
-        JSON.stringify(options),
-        id,
-        now,
-        now,
-      )
-      .run();
-    await env.DB.prepare("UPDATE campaigns SET status = 'generating', generation_id = ?, error = NULL, updated_at = ? WHERE id = ?")
-      .bind(pid, now, id)
-      .run();
-    const dispatch = await deps.triggerRunner(env);
+    const body = await c.req.json().catch(() => ({}));
+    const parsed = parseGenerateOverrides(body);
+    if (!parsed.ok) return error(parsed.error);
+    const out = await createCampaignGeneration(env, deps, row, brief, parsed.value);
+    if (!out.ok) return error(out.error, out.status);
     const updated = await getCampaignRow(env, id);
     return json({
       ok: true,
-      generation: { id: pid, title, status: "queued", progress: 0, stage: "En file d’attente", error: null },
+      generation: { id: out.pid, title: out.title, status: "queued", progress: 0, stage: "En file d’attente", error: null },
       campaign: mapCampaign(updated || row),
-      dispatch,
+      dispatch: out.dispatch,
     });
   });
 

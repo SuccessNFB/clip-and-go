@@ -444,36 +444,24 @@ export async function extractCover(clipPath, out, duration) {
 }
 
 // ---------------------------------------------------------------------------
-// Mixage audio optionnel : musique d'ambiance, voix-off IA, SFX
+// Mixage audio optionnel : musique d'ambiance et SFX
 // ---------------------------------------------------------------------------
-
-export async function audioDuration(file) {
-  try {
-    const { stdout } = await run("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", file]);
-    const d = parseFloat(stdout.trim());
-    return Number.isFinite(d) && d > 0 ? d : 0;
-  } catch {
-    return 0;
-  }
-}
 
 export function hasAudioMix(mix) {
   if (!mix) return false;
-  if (mix.music?.path || mix.voiceover?.path) return true;
+  if (mix.music?.path) return true;
   return Array.isArray(mix.sfx) && mix.sfx.some((s) => s && s.path);
 }
 
 /**
  * Mixe des pistes sur l'audio du clip de base (vidéo copiée telle quelle) :
  * - music : boucle, volume bas, fondu entrée/sortie ;
- * - voiceover : voix-off IA au début, audio original baissé (ducking) le temps de la voix ;
  * - sfx : effets ponctuels retardés à leur position.
  */
 export async function applyAudioMix({ base, out, duration, mix, log = () => {} }) {
   if (!hasAudioMix(mix)) return base;
   const extras = [];
   if (mix.music?.path) extras.push({ type: "music", gain: mix.music.gain ?? 0.12, ...mix.music });
-  if (mix.voiceover?.path) extras.push({ type: "voiceover", gain: mix.voiceover.gain ?? 1, duck: mix.voiceover.duck ?? 0.16, ...mix.voiceover });
   for (const s of mix.sfx || []) if (s && s.path) extras.push({ type: "sfx", gain: s.gain ?? 0.3, at: s.at ?? 0, ...s });
   if (!extras.length) return base;
 
@@ -483,17 +471,8 @@ export async function applyAudioMix({ base, out, duration, mix, log = () => {} }
     else args.push("-i", ex.path);
   }
 
-  const parts = [];
-  const labels = [];
-  const vo = extras.find((e) => e.type === "voiceover");
-  if (vo) {
-    const voDur = Math.min(duration, Math.max(0.3, await audioDuration(vo.path) || 3));
-    const duckEnd = Math.min(duration, voDur + 0.35);
-    parts.push(`[0:a]volume='if(lt(t,${duckEnd.toFixed(2)}),${Number(vo.duck).toFixed(2)},1)':eval=frame[a0]`);
-  } else {
-    parts.push("[0:a]anull[a0]");
-  }
-  labels.push("[a0]");
+  const parts = ["[0:a]anull[a0]"];
+  const labels = ["[a0]"];
   let inputIdx = 1;
   extras.forEach((ex, k) => {
     const L = `[m${k}]`;
@@ -502,8 +481,6 @@ export async function applyAudioMix({ base, out, duration, mix, log = () => {} }
       parts.push(
         `[${inputIdx}:a]atrim=0:${duration.toFixed(3)},volume=${Number(ex.gain).toFixed(3)},afade=t=in:st=0:d=0.3,afade=t=out:st=${fadeOut.toFixed(3)}:d=0.6${L}`,
       );
-    } else if (ex.type === "voiceover") {
-      parts.push(`[${inputIdx}:a]volume=${Number(ex.gain).toFixed(3)},adelay=120|120${L}`);
     } else {
       const ms = Math.max(0, Math.round(Number(ex.at) * 1000));
       parts.push(`[${inputIdx}:a]volume=${Number(ex.gain).toFixed(3)},adelay=${ms}|${ms}${L}`);
@@ -1040,7 +1017,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   const coverOut = path.join(workDir, `cover-${idx}.jpg`);
 
   const { layout } = await prepareBaseClip({ source, meta, start, end, out: base, log });
-  // Mixage éventuel (musique d'ambiance, voix-off IA si autorisée, SFX) sur l'audio du clip.
+  // Mixage éventuel (musique d'ambiance, SFX) sur l'audio du clip.
   let baseUsed = base;
   if (hasAudioMix(audioMix)) {
     const mixed = path.join(workDir, `base-mix-${idx}.mp4`);

@@ -1,7 +1,7 @@
 // Vérification automatique de la conformité anti-IA des campagnes strictes.
 // Lancement : npm run test:compliance
 // - règle « campagne stricte » (brief normalisé, ancien brief Sans voix-off) ;
-// - TTS : 403 pour campagne stricte / Sans voix-off, 200 seulement si voix-off autorisée ;
+// - voix-off IA retirée : la route /tts n'existe plus (404) et aucun appel IA n'est fait ;
 // - analyse : aucun appel LLM en campagne stricte (même si le corps de la requête ne le dit pas),
 //   textes extractifs + hashtags du brief ; le LLM reste appelé pour une campagne non stricte.
 import { build } from "esbuild";
@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import assert from "node:assert/strict";
-import { normalizeBrief } from "../runner/lib/campaign.mjs";
+import { applyProjectRunSettings, normalizeBrief } from "../runner/lib/campaign.mjs";
 
 const failures = [];
 async function check(name, fn) {
@@ -40,8 +40,31 @@ await check("normalizeBrief : strict force voiceover=false", () => {
   assert.equal(b.strict, true);
   assert.equal(b.voiceover, false);
 });
+await check("Réglages du projet (style, moteur, langue, durées) prioritaires sur le brief", () => {
+  const base = normalizeBrief({ style: "neon", engine: "remotion", language: "fr", minDur: 15, maxDur: 30 }, "test");
+  const merged = applyProjectRunSettings(base, {
+    style: "comic",
+    engine: "ffmpeg",
+    platform: "shorts",
+    language: "en",
+    minDur: 30,
+    maxDur: 60,
+  });
+  assert.equal(merged.style, "comic");
+  assert.equal(merged.engine, "ffmpeg");
+  assert.equal(merged.platform, "shorts");
+  assert.equal(merged.language, "en");
+  assert.equal(merged.minDur, 30);
+  assert.equal(merged.maxDur, 60);
+  assert.equal(base.style, "neon", "le brief de campagne n'est pas muté");
+  // Valeurs invalides : on garde le brief.
+  const kept = applyProjectRunSettings(base, { style: "inconnu", engine: "x", minDur: "nope" });
+  assert.equal(kept.style, "neon");
+  assert.equal(kept.engine, "remotion");
+  assert.equal(kept.minDur, 15);
+});
 
-// 2. Worker compilé à la volée (esbuild) pour tester les routes réelles /tts et /analyze.
+// 2. Worker compilé à la volée (esbuild) pour tester les routes réelles (analyse, voix-off retirée).
 // @vercel/sandbox est remplacé par un stub : le SDK tire des dépendances natives inutiles ici.
 const sandboxStubPlugin = {
   name: "sandbox-stub",
@@ -146,38 +169,18 @@ const sentences = [
 const utterances = sentences.map((text, i) => ({ s: i * 10, e: i * 10 + 8, text }));
 
 try {
-  await check("TTS campagne stricte → 403, aucun appel IA", async () => {
+  await check("Voix-off IA retirée : /tts → 404, aucun appel IA (campagne stricte ou non)", async () => {
     let calls = 0;
-    const env = makeEnv({ strict: true, voiceover: false }, async () => {
+    const ai = async () => {
       calls++;
       return new Response(new Uint8Array(600));
-    });
-    const r = await call(env, "/api/runner/projects/prj_test/tts", { text: "bonjour", lang: "en" });
-    assert.equal(r.status, 403);
+    };
+    for (const brief of [{ strict: true, voiceover: false }, { strict: false, voiceover: true }]) {
+      const env = makeEnv(brief, ai);
+      const r = await call(env, "/api/runner/projects/prj_test/tts", { text: "hello world", lang: "en" });
+      assert.equal(r.status, 404);
+    }
     assert.equal(calls, 0);
-  });
-
-  await check("TTS ancien brief Sans voix-off (sans champ strict) → 403", async () => {
-    let calls = 0;
-    const env = makeEnv({ voiceover: false }, async () => {
-      calls++;
-      return new Response(new Uint8Array(600));
-    });
-    const r = await call(env, "/api/runner/projects/prj_test/tts", { text: "bonjour", lang: "en" });
-    assert.equal(r.status, 403);
-    assert.equal(calls, 0);
-  });
-
-  await check("TTS campagne non stricte avec voix-off autorisée → 200", async () => {
-    let model = "";
-    const env = makeEnv({ strict: false, voiceover: true }, async (m) => {
-      model = m;
-      return new Response(new Uint8Array(600).fill(65), { status: 200 });
-    });
-    const r = await call(env, "/api/runner/projects/prj_test/tts", { text: "hello world", lang: "en" });
-    assert.equal(r.status, 200);
-    assert.equal(r.json?.ok, true);
-    assert.equal(model, "@cf/deepgram/aura-2-en");
   });
 
   await check("Analyse : brief strict en base, corps sans strict → extractif forcé, 0 appel LLM", async () => {
@@ -202,6 +205,15 @@ try {
       const words = c.title.toLowerCase().replace(/…/g, "").replace(/[^a-z0-9àâçéèêëîïôûùüÿñæœ ]/g, "").split(/\s+/).filter(Boolean);
       assert.ok(words.length > 0 && words.every((w) => transcript.includes(w)), "titre extrait mot pour mot de la transcription");
     }
+  });
+
+  await check("Analyse : tous les passages viraux sont retenus, sans plafond (clip_count ignoré)", async () => {
+    const strong = "Voici pourquoi tout le monde se trompe sur cette méthode incroyable et gratuite surprenante.";
+    const many = Array.from({ length: 20 }, (_, i) => ({ s: i * 40, e: i * 40 + 8, text: strong }));
+    const env = makeEnv({ strict: true, voiceover: false, tags: [] }, null);
+    const r = await call(env, "/api/runner/projects/prj_test/analyze", { duration: 800, utterances: many, brief: { name: "Test" } });
+    assert.equal(r.status, 200, r.text);
+    assert.ok(r.json.clips.length > 10, `attendu > 10 clips viraux, reçu ${r.json.clips.length}`);
   });
 
   await check("Analyse : campagne non stricte → le LLM est bien appelé (non-régression)", async () => {

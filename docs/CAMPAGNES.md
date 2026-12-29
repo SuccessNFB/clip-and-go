@@ -8,8 +8,8 @@ médias). **Rien n'est commité dans le dépôt GitHub public.**
 ```
 campaigns/<slug>/        # dossier logique (stockage privé, pas un dossier du dépôt git)
 ├── brief.json           # source de vérité de la génération (base Neon, pré-rempli à la création)
-├── raw/                 # rushes : vidéos (rendues en clips), images, musique d'ambiance (Neon)
-├── refs/                # références visuelles : exemples de clips, moodboard, logos (Neon)
+├── raw/                 # rushes : vidéos (rendues en clips), images (logo), musique d'ambiance (Neon)
+├── refs/                # références et briefs en fichiers : images, vidéos, docs .txt/.md/.pdf/.doc/.docx/.rtf/.odt (Neon)
 ├── renders/             # manifeste des rendus : manifest/<projet> dans Neon (écrit à la fin d'une génération)
 └── proofs/              # preuves J+3 : captures de statistiques, résultats (Neon)
 ```
@@ -21,25 +21,36 @@ dans un dossier temporaire du runner : il ne lit jamais le dépôt git pour les 
 
 ## Créer un projet (espace organisé)
 
-Studio → **Projets** → **Nouveau projet**. Le studio demande un nom, un brief, un style, puis :
+Studio → **Projets** → **Nouveau projet**. Le studio demande un nom, un brief (texte ou fichiers), un logo
+(optionnel) et la musique, puis :
 
 1. crée l'espace privé `campaigns/<slug>/` dans le stockage du studio (base + stockage Neon) — **aucun commit GitHub** ;
-2. enregistre le brief (nom, brief libre, style, musique, options de montage) ;
-3. vous redirige vers la page du projet pour déposer vidéos et musique, puis cliquer sur **Créer les clips**.
+2. enregistre le brief (nom, brief libre, logo, musique, options de montage) ;
+3. vous redirige vers la page du projet pour déposer vidéos, photos, briefs et musique, puis cliquer sur **Créer les clips**.
+
+Le **style visuel**, la plateforme cible, la durée, la langue et le moteur de rendu se choisissent dans la carte
+**Créer les clips** (réglages passés à la génération, sans modifier le brief). Le logo se choisit en déposant une image
+(PNG, JPG ou WEBP, compressée à ≤ 600 Ko) ou avec le bouton **Définir logo** sur une image du projet ; il est
+mémorisé dans `brief.logo`.
 
 Le **slug** est dérivé du nom (`Projet produit été` → `projet-produit-ete`), avec un suffixe
 `-2`, `-3`… si un slug existe déjà.
 
 ## Déposer des vidéos et de la musique
 
-Sur la page du projet, la zone de dépôt envoie les fichiers dans `raw/` : glissez-déposez ou cliquez pour
-choisir un ou plusieurs fichiers. L'interface les range par type (Vidéos, Musique / audio) ; les images déposées
-ne servent qu'au logo / filigrane. Les dossiers `refs/` et `proofs/` restent acceptés par l'API pour les anciens
+Sur la page du projet, la zone de dépôt accepte plusieurs vidéos sans limite de nombre ni de taille (stockage par
+morceaux de 4 Mo, jusqu'à 4096 morceaux ≈ 16 Go par fichier). L'interface range les fichiers : vidéos, audio et
+images dans `raw/` ; briefs et documents (`.txt`, `.md`, `.markdown`, `.pdf`, `.doc`, `.docx`, `.rtf`, `.odt`, 25 Mo max)
+dans `refs/`. Les fichiers `.txt` et `.md` déposés comme brief enrichissent aussi le brief libre (`notes`). Les images
+déposées servent de logo / filigrane. Les dossiers `refs/` et `proofs/` restent acceptés par l'API pour les anciens
 projets.
 
 **Créer les clips** (un clic) : le studio ne fait que du **clipping de vidéos** (rushes, streams, interviews) —
 aucun montage photo. Un projet sans vidéo est refusé avec un message clair. Montage automatique (coupe des
-silences), habillage et design du style choisi, motion captions synchronisées sur la voix.
+silences), habillage et design du style choisi au lancement, motion captions synchronisées sur la voix. Tous les
+passages viraux sont clippés (seuil de score, sans chevauchement) : aucun nombre de clips n'est imposé, toutes les
+vidéos de `raw/` sont traitées. Le bouton **Changer de style** relance un nouveau montage à volonté (nouveau projet,
+même source et même style que le choix courant) sans retoucher la vidéo source.
 
 **Son tendance TikTok** : quand « Musique du clip » est sur *Aucune musique* (défaut), les clips gardent l'audio
 original : il suffit d'ajouter le son tendance dans TikTok au moment de publier. Pour une musique intégrée au clip,
@@ -48,8 +59,8 @@ volume sous la voix.
 
 | Dossier | Contenu accepté | Stockage |
 | --- | --- | --- |
-| `raw/` | vidéos (MP4, MOV, M4V, MKV, WEBM, AVI), audio (MP3, WAV, M4A, OGG, FLAC), images (logo / filigrane uniquement) | **Privé** : table Neon `kv_store` par morceaux (4 Mo par défaut), servi au runner par l'API. Vidéo jusqu'à 400 Mo. |
-| `refs/` | images (10 Mo max) et vidéos | **Privé** : table Neon `kv_store`. |
+| `raw/` | vidéos (MP4, MOV, M4V, MKV, WEBM, AVI ; plusieurs, sans limite de taille), audio (MP3, WAV, M4A, OGG, FLAC), images (logo / filigrane uniquement) | **Privé** : table Neon `kv_store` par morceaux (4 Mo, 4096 morceaux max), servi au runner par l'API. |
+| `refs/` | images (10 Mo max), vidéos, briefs et documents (`.txt`, `.md`, `.markdown`, `.pdf`, `.doc`, `.docx`, `.rtf`, `.odt` — 25 Mo max) | **Privé** : table Neon `kv_store`. |
 | `proofs/` | images (JPG, PNG, WEBP — 10 Mo max) | **Privé** : table Neon `kv_store`. |
 
 Tout fichier de campagne reste dans le stockage privé Neon (clé `cup/<campagne>/<fichier>/<morceau>` dans
@@ -85,7 +96,7 @@ Exemple de fichier pré-rempli :
   "style": "neon",
   "engine": "remotion",
   "language": "fr",
-  "clipCount": 2,
+  "clipCount": 0,
   "minDur": 10,
   "maxDur": 30,
   "sfx": true,
@@ -97,16 +108,16 @@ Exemple de fichier pré-rempli :
 | Champ | Rôle |
 | --- | --- |
 | `strict` | `true` = **Campagne stricte** (défaut) : zéro IA ajoutée — aucun texte réécrit par LLM, aucune voix-off IA, aucun recadrage IA. Voir ci-dessous et [CONFORMITE-IA.md](CONFORMITE-IA.md). |
-| `voiceover` | `false` = **Sans voix-off** (forcé quand `strict` est vrai). `true` = voix-off IA autorisée (campagne non stricte uniquement). |
+| `voiceover` | Champ conservé pour la compatibilité des anciens briefs (forcé à `false` quand `strict` est vrai) ; la voix-off IA a été retirée, l'audio reste celui du rush. |
 | `cpm` | CPM cible en € pour 1 000 vues : donné au LLM pour privilégier les accroches qui retiennent et convertissent. |
 | `geo` | Pays cibles (codes) : donné au LLM. |
 | `tags` | Hashtags imposés : ajoutés en priorité dans les hashtags et la légende de chaque clip. |
-| `logo` | Chemin/nom du logo (à déposer dans `raw/`). Conservé dans le brief et affiché sur la page campagne ; informatif pour l'instant (il n'est pas encore incrusté dans les clips). |
+| `logo` | Nom du logo (image PNG, JPG ou WEBP ≤ 600 Ko déposée dans `raw/`, ou bouton **Définir logo** qui redimensionne et compresse l'image du projet). Affiché sur la page campagne et incrusté en filigrane des clips en moteur Remotion (défaut), à la place du filigrane CLIP & GO. |
 | `forbidden` | Sujets et promesses interdits : le LLM doit les éviter, et un clip qui les mentionne est écarté. |
 | `accounts` | Comptes de diffusion (`{network, handle}`) : transmis au LLM pour le ton. |
 | `driveUrl` | Lien du dossier Drive de travail (information, conservé dans le brief). |
 | `proofJ3` | Preuve à J+3 : `dueDate` (date attendue, pré-remplie à +3 jours), `done` (fournie), `note`. Les captures se déposent dans `proofs/`. |
-| `platform`, `style`, `engine`, `language`, `clipCount`, `minDur`, `maxDur` | Réglages de rendu (TikTok/Reels/Shorts, 10 styles, `remotion` par défaut, `hyperframes` ou `ffmpeg`, langue, 1–10 clips, durées). |
+| `platform`, `style`, `engine`, `language`, `minDur`, `maxDur` | Réglages de rendu (TikTok/Reels/Shorts, 10 styles, `remotion` par défaut, `hyperframes` ou `ffmpeg`, langue, durées). Passés aussi au lancement des clips (sans modifier le brief). `clipCount` reste accepté pour les anciens briefs mais il est ignoré (0 = auto, tous les passages viraux). |
 | `cutSilences` | `true` : coupe les passages vides (silences ≥ 0,55 s + mots parasites) avant l'analyse. |
 | `sfx` | `true` : ajoute des effets sonores (whoosh à l'arrivée du titre, pop sur l'accroche). |
 | `music` | Fichier audio du dossier `raw/` à mixer en fond (boucle, volume bas, fondu). Vide = aucune musique. |
@@ -125,8 +136,8 @@ Quand `"strict": true` :
   utilise les règles de score « hook-first » (adaptées d'AutoClip, sans exécuter AutoClip) et le titre,
   l'accroche, la citation et la légende sont tirés **mot pour mot de la transcription** (plus les hashtags du
   brief) ;
-- **aucune voix-off IA** : `voiceover` est forcé à `false` ; le runner n'appelle pas la route TTS et celle-ci
-  répond `403` côté Worker ;
+- **aucune voix-off IA** : la route TTS et l'appel Workers AI ont été supprimés ; l'audio est celui du rush
+  (`voiceover` reste forcé à `false` dans le brief) ;
 - **aucun recadrage IA** : cadrage FFmpeg déterministe (`cover` si la source est verticale, sinon fond flouté +
   vidéo centrée) ;
 - **AutoClip** n'apporte que ses règles de score (regex, aucun texte généré) et **video-use** que la coupe des
@@ -142,27 +153,20 @@ Pour autoriser l'IA éditoriale (sélection + rédaction du titre, de l'accroche
 **Campagne stricte** dans le brief. Un ancien brief sans champ `strict` mais avec `"voiceover": false` est
 traité comme strict.
 
-## Option « Sans voix-off »
+## Voix-off IA (retirée)
 
-La case (interrupteur) **Sans voix-off** est présente à la création et sur la page de la campagne. Coché, elle
-écrit `"voiceover": false` dans `brief.json`. En campagne stricte, elle est verrouillée sur « Sans voix-off ».
+La voix-off IA n'existe plus : la route `/api/runner/projects/:id/tts` et l'appel Workers AI
+(`synthVoiceover()`) ont été supprimés du code. L'audio est toujours **celui du rush**, tel quel (la coupe
+des passages vides garde la vidéo et l'audio solidaires avec un fondu de 30 ms aux raccords) ; si `music`
+est défini, la musique d'ambiance du dossier `raw/` est mixée à faible volume sous l'audio original. Le
+manifeste de rendu note `"tts": "disabled"`.
 
-Quand `"voiceover": false` :
+Les **sous-titres restent synchronisés sur l'audio source** : les mots sont horodatés sur l'audio original
+(WhisperX, sinon Whisper), puis leurs temps sont décalés exactement comme l'audio quand des passages vides
+sont coupés.
 
-- **aucun TTS ni voix-off IA n'est généré, demandé ou ajouté** : le moteur ne construit pas de piste voix-off
-  (le manifeste de rendu note `"tts": "disabled"`), la route TTS du Worker n'est jamais appelée et répond `403`
-  pour ces campagnes ;
-- l'audio est **celui du rush**, tel quel (la coupe des passages vides garde la vidéo et l'audio solidaires, avec
-  un fondu de 30 ms aux raccords) ; si `music` est défini, la musique d'ambiance du dossier `raw/` est mixée à
-  faible volume sous l'audio original ;
-- les **sous-titres restent synchronisés sur l'audio source** : les mots sont horodatés sur l'audio original
-  (WhisperX, sinon Whisper), puis leurs temps sont décalés exactement comme l'audio quand des passages vides sont
-  coupés.
-
-Quand `"voiceover": true` (case décochée, campagne non stricte uniquement) : la voix-off IA est autorisée. Le
-moteur demande alors au Worker une courte synthèse de l'accroche (Workers AI, anglais et espagnol uniquement
-aujourd'hui) et la mixe au début du clip en baissant l'audio original (ducking à 16 %). Si la langue n'est pas
-prise en charge, le clip garde l'audio original et le manifeste l'indique (`"tts": "unavailable"`).
+Le champ `voiceover` reste dans le brief pour la compatibilité des anciens briefs : en campagne stricte, il
+est forcé à `false`. Il n'a plus d'effet sur le rendu.
 
 ## Lancer une génération
 
@@ -171,7 +175,7 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
 1. L'API crée un projet de type `campaign` et le met en file, puis réveille la **sandbox Vercel** `clipio-render` (`src/worker/sandboxRunner.ts`), dont le worker réclame le projet en quelques secondes.
 2. Le runner demande le brief et la liste des fichiers `raw/` à l'API du Worker, télécharge les morceaux Neon dans
    un dossier temporaire (`raw/`), puis liste uniquement ce dossier.
-3. Pour chaque vidéo de `raw/` (4 max, 10 clips au total) :
+3. Pour chaque vidéo de `raw/` (toutes les vidéos, tous les passages viraux sans plafond) :
    - **sous-titres WhisperX** (alignement mot-à-mot sur l'audio source, mots verbatim) — repli Whisper Workers AI
      si WhisperX n'est pas disponible ou échoue ;
    - **coupe des passages vides** (méthode *video-use*, réécrite localement, sans exécuter video-use) : silences
@@ -184,7 +188,7 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
      fusionnés dans les hashtags et la légende ;
    - **SFX** : *earshot* rend les effets localement (whoosh, pop) ; sinon *Openverse* en télécharge sous licence
      CC0 / domaine public (crédit dans le manifeste) ;
-   - **mixage audio** : audio original (+ musique d'ambiance + SFX + voix-off IA uniquement si autorisée) ;
+   - **mixage audio** : audio original (+ musique d'ambiance + SFX) ;
    - **rendu** : par défaut **Remotion Motion 4K** — habillage motion design sur mesure (titre cinétique mot par
      mot, sous-titres karaoké, motifs de marque par style, filigrane avec le logo `raw/` si fourni, barre de
      progression) rendu en PNG transparents **2160×3840** puis composé sur la
@@ -222,13 +226,13 @@ Studio (cookie de session) :
 - `POST /api/campaigns/:id/files` `{folder, name, size}` → `PUT …/files/:fileId/chunks/:index` →
   `POST …/files/:fileId/complete` · `DELETE /api/campaigns/:id/files/:fileId` ·
   `GET /api/campaigns/:id/files/:fileId/content` (fichier servi depuis le stockage privé Neon)
-- `POST /api/campaigns/:id/generate`
+- `POST /api/campaigns/:id/generate` (corps optionnel : `{style, platform, engine, language, minDur, maxDur}`)
+- `POST /api/projects/:id/restyle` `{style}` → nouveau projet même source + style (campagne : nouvelle génération via les réglages de la génération)
 
 Runner (Bearer `RUNNER_SECRET`) :
 
 - `GET /api/runner/campaigns/:campaignId/brief`
 - `GET /api/runner/campaigns/:campaignId/files` · `GET /api/runner/campaigns/:campaignId/files/:fileId/chunk?index=N`
-- `POST /api/runner/projects/:id/tts` (voix-off IA ; `403` si campagne stricte ou `"voiceover": false`)
 - `/transcribe`, `/analyze` (champs `brief`, `append`, `idxOffset`), `/complete` (champ `meta`), `/fail`
 
 ## Reprendre une ancienne instance (fichiers dans git)

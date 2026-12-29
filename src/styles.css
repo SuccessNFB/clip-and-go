@@ -3831,10 +3831,8 @@ select {
   }
   .create-side {
     position: static;
-    order: -1;
   }
-  .pub-grid,
-  .postiz-options {
+  .pub-grid {
     grid-template-columns: 1fr;
   }
   .tech-grid {
@@ -3856,6 +3854,8 @@ select {
   }
   .studio-content {
     padding: 22px 16px 96px;
+    overflow-x: hidden;
+    overflow-x: clip;
   }
   .mobile-nav {
     display: flex;
@@ -5123,5 +5123,112 @@ select {
   }
   .mob-link {
     min-height: 44px;
+  }
+}
+
+/* Logo (dépôt d'image) + réglages de création des clips */
+.cf-logo-drop {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line2);
+  border-radius: 12px;
+  background: var(--bg2);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.cf-logo-drop:hover,
+.cf-logo-drop.over {
+  border-color: var(--lime);
+  background: rgba(216, 103, 58, 0.06);
+}
+.cf-logo-drop.busy {
+  opacity: 0.7;
+  cursor: progress;
+}
+.cf-logo-ico {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: rgba(216, 103, 58, 0.1);
+  color: var(--lime);
+}
+.cf-logo-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cf-logo-copy b {
+  font-size: 13px;
+}
+.cf-logo-copy span {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.cf-logo-current {
+  flex: 1;
+  min-width: 0;
+}
+.cf-logo-current b {
+  display: block;
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cf-logo-clear {
+  flex: none;
+  margin-left: auto;
+  border: 0;
+  background: none;
+  padding: 4px;
+  color: #a8421c;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.cf-gen-settings {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 1fr 1fr 1.2fr;
+  gap: 10px 12px;
+  margin: 12px 0 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--bg2);
+}
+.cf-gen-settings .field {
+  gap: 5px;
+}
+.cf-gen-settings .field > span {
+  font-size: 11px;
+}
+.cf-gen-settings .field select {
+  font-size: 13px;
+  padding: 9px 10px;
+}
+.btn.logo-on {
+  color: var(--lime);
+  border-color: rgba(216, 103, 58, 0.35);
+  background: rgba(216, 103, 58, 0.08);
+}
+@media (max-width: 1080px) {
+  .cf-gen-settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .cf-gen-settings {
+    grid-template-columns: 1fr;
   }
 }

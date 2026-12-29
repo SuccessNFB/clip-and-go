@@ -5,13 +5,12 @@ import type {
   CampaignBriefInput,
   CampaignDetail,
   CampaignFile,
+  CampaignGenerateOptions,
   CampaignGeneration,
   Clip,
   ClipWithProject,
-  PostizIntegration,
   Project,
   ProjectOptions,
-  ScheduledPost,
   StatusInfo,
 } from "../shared/types";
 
@@ -62,10 +61,8 @@ async function request<T>(path: string, opts: RequestInit & { json?: unknown } =
 
 export interface CreateProjectInput {
   title?: string;
-  sourceType: "url" | "upload";
+  sourceType: "url";
   sourceUrl?: string;
-  fileName?: string;
-  fileSize?: number;
   platform: string;
   style: string;
   language: string;
@@ -76,31 +73,13 @@ export interface CreateProjectInput {
   options: ProjectOptions;
 }
 
-export interface DispatchResult {
-  ok: boolean;
-  detail?: string;
-  mode?: "cloud";
-}
-
 export interface CreateProjectResponse {
   project: Project;
-  upload: { chunkSize: number; chunks: number; chunkUrl: string } | null;
-  dispatch?: DispatchResult;
 }
 
 export interface ProjectDetail {
   project: Project;
   clips: Clip[];
-  upload: { chunkSize: number; chunks: number; chunkUrl: string } | null;
-}
-
-export interface SettingsResponse {
-  postizBase: string;
-  hasPostizKey: boolean;
-  channels: PostizIntegration[];
-  lastPostizTest: number | null;
-  hasYtCookies: boolean;
-  ytCookiesUpdatedAt: number | null;
 }
 
 export type { Campaign, CampaignDetail, CampaignFile };
@@ -109,28 +88,24 @@ export const api = {
   me: () => request<{ authed: boolean; appName: string }>("/api/auth/me"),
   login: (password: string) => request<{ ok: boolean }>("/api/auth/login", { method: "POST", json: { password } }),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST", json: {} }),
-  publicStatus: () =>
-    request<{ appName: string; runnerOnline: boolean; stats: { projects: number; clips: number } }>("/api/public/status"),
   status: () => request<StatusInfo>("/api/status"),
-  dispatch: () => request<DispatchResult>("/api/dispatch", { method: "POST", json: {} }),
 
   projects: {
     list: () => request<{ projects: Project[] }>("/api/projects"),
     create: (input: CreateProjectInput) => request<CreateProjectResponse>("/api/projects", { method: "POST", json: input }),
     get: (id: string) => request<ProjectDetail>(`/api/projects/${encodeURIComponent(id)}`),
-    remove: (id: string) => request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }),
     retry: (id: string) =>
-      request<{ ok: boolean; dispatch?: DispatchResult }>(`/api/projects/${encodeURIComponent(id)}/retry`, {
+      request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}/retry`, {
         method: "POST",
         json: {},
       }),
-    completeUpload: (id: string) =>
-      request<{ ok: boolean; project: Project; dispatch?: DispatchResult }>(
-        `/api/projects/${encodeURIComponent(id)}/upload/complete`,
-        { method: "POST", json: {} },
-      ),
     recopy: (id: string, body: { clipId?: string; seed?: number } = {}) =>
       request<{ ok: boolean; clips: Clip[]; updated: number }>(`/api/projects/${encodeURIComponent(id)}/recopy`, {
+        method: "POST",
+        json: body,
+      }),
+    restyle: (id: string, body: { style: string }) =>
+      request<{ ok: boolean; project: Project }>(`/api/projects/${encodeURIComponent(id)}/restyle`, {
         method: "POST",
         json: body,
       }),
@@ -147,28 +122,6 @@ export const api = {
     remove: (id: string) => request<{ ok: boolean }>(`/api/clips/${encodeURIComponent(id)}`, { method: "DELETE" }),
   },
 
-  settings: {
-    get: () => request<SettingsResponse>("/api/settings"),
-    put: (body: {
-      postizBase?: string;
-      postizKey?: string;
-      clearPostizKey?: boolean;
-      ytCookiesText?: string;
-      clearYtCookies?: boolean;
-    }) => request<SettingsResponse>("/api/settings", { method: "PUT", json: body }),
-  },
-
-  postiz: {
-    test: (body: { postizBase?: string; postizKey?: string }) =>
-      request<{ ok: boolean; base: string; channels: PostizIntegration[] }>("/api/postiz/test", { method: "POST", json: body }),
-    schedule: (body: { clipId: string; integrationId: string; content: string; scheduledAt?: string | null }) =>
-      request<{ ok: boolean; id: string }>("/api/postiz/schedule", { method: "POST", json: body }),
-  },
-
-  posts: {
-    list: () => request<{ posts: ScheduledPost[] }>("/api/posts"),
-  },
-
   campaigns: {
     list: () => request<{ campaigns: Campaign[] }>("/api/campaigns"),
     create: (input: CampaignBriefInput & { name: string }) =>
@@ -177,10 +130,10 @@ export const api = {
     update: (id: string, input: CampaignBriefInput) =>
       request<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "PUT", json: input }),
     remove: (id: string) => request<{ ok: boolean }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "DELETE" }),
-    generate: (id: string) =>
-      request<{ ok: boolean; generation: CampaignGeneration; campaign: Campaign; dispatch?: DispatchResult }>(
+    generate: (id: string, options: CampaignGenerateOptions = {}) =>
+      request<{ ok: boolean; generation: CampaignGeneration; campaign: Campaign; dispatch?: { ok: boolean; detail?: string } }>(
         `/api/campaigns/${encodeURIComponent(id)}/generate`,
-        { method: "POST", json: {} },
+        { method: "POST", json: options },
       ),
     addFile: (id: string, body: { folder: string; name: string; size: number }) =>
       request<{ file: CampaignFile; upload: { chunkSize: number; chunks: number; chunkUrl: string } }>(
@@ -240,35 +193,5 @@ export async function uploadCampaignFile(
   } catch (e) {
     await dropPending();
     throw e;
-  }
-}
-
-export async function uploadFileChunks(
-  projectId: string,
-  file: File,
-  chunkSize: number,
-  chunks: number,
-  onProgress: (pct: number) => void,
-): Promise<void> {
-  for (let i = 0; i < chunks; i++) {
-    const start = i * chunkSize;
-    const end = Math.min(file.size, start + chunkSize);
-    const blob = file.slice(start, end);
-    let tries = 0;
-    for (;;) {
-      try {
-        await request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/upload/${i}`, {
-          method: "PUT",
-          body: blob,
-          headers: { "content-type": "application/octet-stream" },
-        });
-        break;
-      } catch (e) {
-        tries++;
-        if (tries >= 3 || (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408)) throw e;
-        await new Promise((r) => setTimeout(r, 1200 * tries));
-      }
-    }
-    onProgress(Math.round(((i + 1) / chunks) * 100));
   }
 }

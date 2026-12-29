@@ -116,7 +116,6 @@ export interface CampaignContext {
 export interface AnalyzeContext {
   utterances: Utterance[];
   duration: number;
-  clipCount: number;
   minDur: number;
   maxDur: number;
   platform: PlatformId;
@@ -244,7 +243,7 @@ SELECTION RULES (non-negotiable):
 2. Start exactly on the first word of a strong hook. Never open on filler or throat-clearing (so, um, well, okay, hello everyone, welcome back, bon, alors, du coup, voilà, aujourd'hui on va...). Prefer an opening with: a bold claim, a question, a surprising number, a contradiction ("most people think..."), a story opening or a clear promise.
 3. End right after the payoff, punchline, conclusion or call to action. Never stop mid-idea.
 4. Use the line boundaries from the transcript. start/end are in seconds. Keep duration between ${ctx.minDur} and ${ctx.maxDur} seconds — strictly.
-5. Choose ${ctx.clipCount} DISTINCT moments. No overlap between clips.
+5. Select ALL DISTINCT moments with strong viral potential (there is no fixed number). No overlap between clips.
 6. Ranking priority: (a) hook strength in the first 3 seconds, (b) emotional or surprising value, (c) clarity and completeness, (d) shareability / relatability, (e) concrete payoff (number, tip, result, story, lesson).
 7. Never invent facts, numbers or quotes. Everything must come from the transcript.
 
@@ -318,13 +317,13 @@ async function llmCandidates(
   const userMsg = `Video title: ${ctx.videoTitle || "Untitled"}
 Video duration: ${clock(ctx.duration)}
 Platform: ${ctx.platform}
-Requested clips from this excerpt: ${want}
+Select up to ${want} strongest viral moments from this excerpt
 Duration range: ${ctx.minDur}-${ctx.maxDur} seconds (hard limit)
 
 TRANSCRIPT EXCERPT:
 ${lines}`;
   const messages = [
-    { role: "system", content: systemPrompt({ ...ctx, clipCount: want }) },
+    { role: "system", content: systemPrompt(ctx) },
     { role: "user", content: userMsg },
   ];
   const maxTokens = Math.min(4200, 1400 + want * 520);
@@ -579,12 +578,15 @@ function materialize(
   };
 }
 
-function heuristicCandidates(ctx: AnalyzeContext, need: number): WorkingClip[] {
+/** Score minimal d'un « passage viral » retenu (pas de nombre imposé : tant qu'il y en a, ça continue). */
+const VIRAL_MIN_SCORE = 66;
+
+function heuristicCandidates(ctx: AnalyzeContext): WorkingClip[] {
   const utts = ctx.utterances;
   const out: WorkingClip[] = [];
   if (!utts.length) return out;
   const target = (ctx.minDur + ctx.maxDur) / 2;
-  for (let i = 0; i < utts.length && out.length < need * 3; i++) {
+  for (let i = 0; i < utts.length && out.length < 400; i++) {
     const s = utts[i].s;
     // Cherche la fin de phrase la plus proche de la durée cible.
     let bestJ = i;
@@ -652,10 +654,17 @@ function violatesForbidden(c: WorkingClip, forbidden: string[]): boolean {
   return forbidden.some((f) => hay.includes(f));
 }
 
-/** Sélectionne des clips distincts (sans chevauchement) et hors interdictions, en complétant `into`. */
-function pickDistinct(candidates: WorkingClip[], ctx: AnalyzeContext, forbidden: string[], into: WorkingClip[] = [], maxOverlap = 0.25): WorkingClip[] {
+/** Sélectionne tous les passages viraux distincts (sans chevauchement) et hors interdictions. */
+function pickDistinct(
+  candidates: WorkingClip[],
+  _ctx: AnalyzeContext,
+  forbidden: string[],
+  into: WorkingClip[] = [],
+  maxOverlap = 0.25,
+  minScore = VIRAL_MIN_SCORE,
+): WorkingClip[] {
   for (const c of candidates) {
-    if (into.length >= ctx.clipCount) break;
+    if (c.score < minScore) continue;
     if (violatesForbidden(c, forbidden)) continue;
     if (into.some((x) => overlapRatio(x, c) > maxOverlap || Math.abs(x.startSec - c.startSec) < 2)) continue;
     into.push(c);
@@ -678,9 +687,9 @@ function attachBriefTags(clips: WorkingClip[], ctx: AnalyzeContext): void {
   }
 }
 
-function toAnalyzedClips(selected: WorkingClip[], ctx: AnalyzeContext): AnalyzedClip[] {
+function toAnalyzedClips(selected: WorkingClip[]): AnalyzedClip[] {
   const sorted = [...selected].sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  return sorted.slice(0, ctx.clipCount).map((c, i) => ({
+  return sorted.map((c, i) => ({
     idx: i,
     title: c.title,
     hook: c.hook,
@@ -702,70 +711,26 @@ function toAnalyzedClips(selected: WorkingClip[], ctx: AnalyzeContext): Analyzed
  * Titre, accroche, citation et texte de légende sont des phrases mot pour mot de la transcription ;
  * seuls les hashtags sont complétés (brief, mots du texte, plateforme).
  */
-/**
- * Complète la sélection avec des fenêtres extractives dans les zones libres (sans chevauchement),
- * pour utiliser la durée disponible jusqu'au nombre de clips demandé.
- */
-function fillGaps(utts: Utterance[], ctx: AnalyzeContext, forbidden: string[], selected: WorkingClip[], total: number): void {
-  if (selected.length >= ctx.clipCount) return;
-  const target = (ctx.minDur + ctx.maxDur) / 2;
-  const minLen = Math.max(5, ctx.minDur * 0.8);
-  const gaps: [number, number][] = [];
-  let cursor = 0;
-  for (const c of [...selected].sort((a, b) => a.startSec - b.startSec)) {
-    if (c.startSec - cursor >= minLen) gaps.push([cursor, c.startSec]);
-    cursor = Math.max(cursor, c.endSec);
-  }
-  if (total - cursor >= minLen) gaps.push([cursor, total]);
-  for (const [gs, ge] of gaps) {
-    let s = gs;
-    while (selected.length < ctx.clipCount && ge - s >= minLen) {
-      const remaining = ge - s;
-      const want = remaining <= ctx.maxDur ? remaining : Math.max(ctx.minDur, target);
-      let end = NaN;
-      let bestDiff = Infinity;
-      for (const u of utts) {
-        if (u.e <= s + minLen * 0.5) continue;
-        if (u.s > s + ctx.maxDur + 0.5) break;
-        const d = u.e - s;
-        if (d > ctx.maxDur + 0.5) break;
-        const diff = Math.abs(d - want);
-        if (diff < bestDiff) {
-          bestDiff = diff;
-          end = u.e;
-        }
-      }
-      if (!Number.isFinite(end) || end - s < minLen || end - s > ctx.maxDur + 0.5) break;
-      const c = materialize({}, { s: round(s, 2), e: round(Math.min(ge, end), 2) }, utts, ctx);
-      if (c && !violatesForbidden(c, forbidden) && !selected.some((x) => overlapRatio(x, c) > 0.25)) {
-        selected.push(c);
-      }
-      s = Math.max(end + 0.01, s + 1);
-    }
-  }
-}
-
 function extractStrictClips(utts: Utterance[], ctx: AnalyzeContext, total: number): AnalyzedClip[] {
   const forbidden = forbiddenTerms(ctx);
-  const heur = heuristicCandidates(ctx, ctx.clipCount);
+  const heur = heuristicCandidates(ctx);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  // En strict, pas de chevauchement : les zones libres sont complétées juste après.
+  // Tous les passages viraux (score ≥ seuil), sans chevauchement : aucun nombre imposé.
   const selected = pickDistinct(heur, ctx, forbidden, [], 0.02);
-  // Complète avec les zones libres de la durée disponible.
-  fillGaps(utts, ctx, forbidden, selected, total);
-  // Dernier filet de sécurité : fenêtres régulières.
+  // Filet de sécurité : aucun passage au-dessus du seuil → on garde le meilleur moment.
+  if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.02, 35);
+  // Dernier filet : une fenêtre extractive si aucun candidat n'est exploitable.
   if (selected.length === 0) {
     const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
-    for (let i = 0; i < ctx.clipCount; i++) {
-      const s = round((total - dur) * (ctx.clipCount === 1 ? 0 : i / (ctx.clipCount - 1)), 2);
-      const e = round(Math.min(total, s + dur), 2);
-      if (e - s < 5) break;
+    const s = 0;
+    const e = round(Math.min(total, s + dur), 2);
+    if (e - s >= 5) {
       const c = materialize({}, { s, e }, utts, ctx);
       if (c) selected.push(c);
     }
   }
   attachBriefTags(selected, ctx);
-  return toAnalyzedClips(selected, ctx);
+  return toAnalyzedClips(selected);
 }
 
 export async function analyzeClips(
@@ -794,7 +759,9 @@ export async function analyzeClips(
   const results = await Promise.allSettled(
     windows.map(async (w, wi) => {
       const localCtx: AnalyzeContext = { ...ctx, utterances: w.utts, duration: ctx.duration };
-      const want = clamp(Math.ceil(ctx.clipCount * w.share) + (windows.length > 1 ? 1 : 0), 2, 8);
+      const wDur = Math.max(1, w.utts[w.utts.length - 1].e - w.utts[0].s);
+      const target = Math.max(12, (ctx.minDur + ctx.maxDur) / 2);
+      const want = clamp(Math.ceil((wDur / target) * w.share) + 1, 2, 8);
       const raw = await llmCandidates(env, localCtx, w.utts, want);
       return raw.map((r) => ({ raw: r, w, wi }));
     }),
@@ -831,29 +798,24 @@ export async function analyzeClips(
   const allowedPool = pool.filter((c) => !violatesForbidden(c, forbidden));
   allowedPool.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
 
-  // Complète avec l'heuristique si besoin.
+  // Tous les passages viraux, complétés par l'heuristique si besoin (aucun nombre imposé).
   const selected = pickDistinct(allowedPool, ctx, forbidden);
-  if (selected.length < ctx.clipCount) {
-    const heur = heuristicCandidates(ctx, ctx.clipCount - selected.length);
-    heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-    pickDistinct(heur, ctx, forbidden, selected);
-  }
-  fillGaps(utts, ctx, forbidden, selected, total);
-
-  // Dernier filet de sécurité : fenêtres régulières.
-  if (selected.length === 0) {
+  const heur = heuristicCandidates(ctx);
+  heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
+  pickDistinct(heur, ctx, forbidden, selected);
+  if (!selected.length && allowedPool.length) selected.push(allowedPool[0]);
+  if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.25, 35);
+  if (!selected.length) {
     const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
-    for (let i = 0; i < ctx.clipCount; i++) {
-      const s = round((total - dur) * (ctx.clipCount === 1 ? 0 : i / (ctx.clipCount - 1)), 2);
-      const e = round(Math.min(total, s + dur), 2);
-      if (e - s < 5) break;
-      const c = materialize({}, { s, e }, utts, ctx);
+    const e = round(Math.min(total, dur), 2);
+    if (e >= 5) {
+      const c = materialize({}, { s: 0, e }, utts, ctx);
       if (c) selected.push(c);
     }
   }
 
   attachBriefTags(selected, ctx);
-  const clips = toAnalyzedClips(selected, ctx);
+  const clips = toAnalyzedClips(selected);
   const source: "llm" | "mix" | "heuristique" =
     llmUsed === 0 ? "heuristique" : llmFailed > 0 || pool.length < clips.length ? "mix" : "llm";
   return { clips, source, strict };

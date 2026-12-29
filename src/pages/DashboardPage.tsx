@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, uploadCampaignFile, type SettingsResponse } from "../lib/api";
-import { useToast } from "../lib/ui";
+import { api, ApiError, uploadCampaignFile } from "../lib/api";
+import { Icon, useToast } from "../lib/ui";
+import { prepareLogoFile, sanitizeFileName } from "../lib/files";
 import type { AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
 import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
 import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
@@ -9,7 +10,7 @@ import { ClipioMascot } from "../components/ClipioMascot";
 import { ClipioCompanion } from "../components/ClipioCompanion";
 import { Check, FileText, Film, Image as ImageIcon, Plus, Sparkles, X } from "lucide-react";
 
-type AttachKind = "video" | "photo" | "brief" | "file";
+type AttachKind = "video" | "photo" | "audio" | "brief" | "file";
 
 interface Attachment {
   id: string;
@@ -26,20 +27,22 @@ interface PrepState {
 }
 
 const SUGGESTIONS = [
-  "Crée 5 clips viraux pour ces vidéos",
-  "Fais 3 clips de 30 à 60 s en style podcast",
-  "Tire les meilleurs moments pour le projet Interview",
+  "Crée des clips viraux pour ces vidéos",
+  "Fais des clips de 30 à 60 s en style podcast",
+  "Tire tous les meilleurs moments pour le projet Interview",
   "Clips TikTok style néon, 20 à 45 secondes",
 ];
 
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi|mts|3gp)$/i;
 const PHOTO_EXT = /\.(jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i;
+const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|flac)$/i;
 const BRIEF_EXT = /\.(txt|md|markdown|pdf|doc|docx|rtf|odt)$/i;
 
 function kindOf(file: File): AttachKind {
   const type = file.type || "";
   if (type.startsWith("video/") || VIDEO_EXT.test(file.name)) return "video";
   if (type.startsWith("image/") || PHOTO_EXT.test(file.name)) return "photo";
+  if (type.startsWith("audio/") || AUDIO_EXT.test(file.name)) return "audio";
   if (type.startsWith("text/") || BRIEF_EXT.test(file.name)) return "brief";
   return "file";
 }
@@ -47,6 +50,7 @@ function kindOf(file: File): AttachKind {
 function kindLabel(kind: AttachKind): string {
   if (kind === "video") return "Vidéo";
   if (kind === "photo") return "Photo";
+  if (kind === "audio") return "Audio";
   if (kind === "brief") return "Brief";
   return "Fichier";
 }
@@ -72,15 +76,14 @@ export default function DashboardPage() {
   const [focusKey, setFocusKey] = useState(0);
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [settings, setSettings] = useState<SettingsResponse | null>(null);
-  const [limits, setLimits] = useState({ maxUploadMb: 400, maxSourceMin: 45 });
+  const [maxSourceMin, setMaxSourceMin] = useState(45);
+  const [logoFileId, setLogoFileId] = useState<string | null>(null);
 
   // Réglages manuels (utilisés quand le mode auto est désactivé)
   const [projectChoice, setProjectChoice] = useState<string>("auto");
   const [newProjectName, setNewProjectName] = useState("");
   const [style, setStyle] = useState<StyleId>("neon");
   const [platform, setPlatform] = useState<PlatformId>("tiktok");
-  const [clipCount, setClipCount] = useState(5);
   const [durationIdx, setDurationIdx] = useState(1);
   const [language, setLanguage] = useState("auto");
   const [options, setOptions] = useState({ captions: true, hook: true, progress: true, watermark: true });
@@ -94,21 +97,18 @@ export default function DashboardPage() {
   const [prep, setPrep] = useState<PrepState | null>(null);
   const [error, setError] = useState("");
 
-  // Cookies YouTube
-  const [showYt, setShowYt] = useState(false);
-  const [ytText, setYtText] = useState("");
-  const [ytBusy, setYtBusy] = useState(false);
-
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const logoInputRef = useRef<HTMLInputElement>(null);
   const attachmentsRef = useRef<Attachment[]>([]);
   attachmentsRef.current = attachments;
+  const logoFileIdRef = useRef<string | null>(null);
+  logoFileIdRef.current = logoFileId;
 
   useEffect(() => {
     let alive = true;
     api.campaigns.list().then((r) => alive && setCampaigns(r.campaigns)).catch(() => undefined);
     api.projects.list().then((r) => alive && setProjects(r.projects)).catch(() => undefined);
-    api.settings.get().then((s) => alive && setSettings(s)).catch(() => undefined);
-    api.status().then((s) => alive && setLimits({ maxUploadMb: s.limits.maxUploadMb, maxSourceMin: s.limits.maxSourceMin })).catch(() => undefined);
+    api.status().then((s) => alive && setMaxSourceMin(s.limits.maxSourceMin)).catch(() => undefined);
     return () => {
       alive = false;
     };
@@ -122,7 +122,7 @@ export default function DashboardPage() {
 
   const latestProject = useMemo(() => projects.find((p) => p.sourceType === "campaign") || projects[0] || null, [projects]);
   const activeProject = useMemo(
-    () => projects.find((p) => ["uploading", "queued", "claimed", "downloading", "transcribing", "analyzing", "rendering"].includes(p.status)),
+    () => projects.find((p) => ["queued", "claimed", "downloading", "transcribing", "analyzing", "rendering"].includes(p.status)),
     [projects],
   );
 
@@ -136,10 +136,6 @@ export default function DashboardPage() {
       let skipped = 0;
       for (const file of files) {
         const kind = kindOf(file);
-        if (kind === "video" && file.size > limits.maxUploadMb * 1024 * 1024) {
-          skipped++;
-          continue;
-        }
         if (file.size === 0) {
           skipped++;
           continue;
@@ -147,20 +143,49 @@ export default function DashboardPage() {
         const preview = kind === "video" || kind === "photo" ? URL.createObjectURL(file) : undefined;
         next.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, file, kind, preview });
       }
-      if (skipped) toast(`${skipped} fichier(s) ignoré(s) (vide ou supérieur à ${limits.maxUploadMb} Mo).`, "error");
+      if (skipped) toast(`${skipped} fichier(s) ignoré(s) (vide).`, "error");
       setAttachments((prev) => [...prev, ...next]);
       setFocusKey((k) => k + 1);
     },
-    [limits.maxUploadMb, toast],
+    [toast],
   );
 
   const removeAttachment = (id: string) => {
+    if (logoFileIdRef.current === id) setLogoFileId(null);
     setAttachments((prev) => {
       const target = prev.find((a) => a.id === id);
       if (target?.preview) URL.revokeObjectURL(target.preview);
       return prev.filter((a) => a.id !== id);
     });
   };
+
+  async function addLogoAttachment(file: File) {
+    try {
+      const logo = await prepareLogoFile(file);
+      const preview = URL.createObjectURL(logo);
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      setAttachments((prev) => [...prev.filter((a) => !(a.kind === "photo" && a.file.name === logo.name)), { id, file: logo, kind: "photo", preview }]);
+      setLogoFileId(id);
+      setFocusKey((k) => k + 1);
+    } catch (e) {
+      toast((e as Error)?.message || "Logo illisible.", "error");
+    }
+  }
+
+  async function markAsLogo(a: Attachment) {
+    if (logoFileIdRef.current === a.id) {
+      setLogoFileId(null);
+      return;
+    }
+    try {
+      const logo = await prepareLogoFile(a.file);
+      setAttachments((prev) => prev.map((x) => (x.id === a.id ? { ...x, file: logo, kind: "photo" } : x)));
+      setLogoFileId(a.id);
+      toast(`${logo.name} servira de logo (filigrane).`, "success");
+    } catch (e) {
+      toast((e as Error)?.message || "Logo illisible.", "error");
+    }
+  }
 
   // --- Aperçu du plan (debounce) ---
   const planInput = useMemo(
@@ -170,14 +195,14 @@ export default function DashboardPage() {
       campaignId: projectChoice !== "auto" && projectChoice !== "new" ? projectChoice : null,
       style: auto ? null : style,
       platform: auto ? null : platform,
-      clipCount: auto ? null : clipCount,
+      clipCount: null,
       minDur: auto ? null : DURATIONS[durationIdx].min,
       maxDur: auto ? null : DURATIONS[durationIdx].max,
       language: auto ? null : language,
       hasFiles: attachments.length > 0,
       attachToCampaign: projectChoice !== "auto" && projectChoice !== "new",
     }),
-    [prompt, auto, projectChoice, style, platform, clipCount, durationIdx, language, attachments.length],
+    [prompt, auto, projectChoice, style, platform, durationIdx, language, attachments.length],
   );
 
   useEffect(() => {
@@ -204,7 +229,7 @@ export default function DashboardPage() {
               campaignName: undefined,
               createName: name || p.create.name,
               create: { ...p.create, name: name || p.create.name },
-              summary: `Nouveau projet « ${name || p.create.name} » · ${p.clipCount} clip${p.clipCount > 1 ? "s" : ""} ${p.platformLabel} · style ${p.styleName} · ${p.durationLabel}`,
+              summary: `Nouveau projet « ${name || p.create.name} » · ${p.platformLabel} · style ${p.styleName} · ${p.durationLabel}`,
             };
           } else if (projectChoice !== "auto") {
             const c = campaigns.find((x) => x.id === projectChoice);
@@ -216,7 +241,7 @@ export default function DashboardPage() {
                 campaignName: c.name,
                 createName: undefined,
                 candidates: p.candidates,
-                summary: `Campagne « ${c.name} » · ${p.clipCount} clip${p.clipCount > 1 ? "s" : ""} ${p.platformLabel} · style ${p.styleName} · ${p.durationLabel}`,
+                summary: `Campagne « ${c.name} » · ${p.platformLabel} · style ${p.styleName} · ${p.durationLabel}`,
               };
             }
           }
@@ -237,6 +262,8 @@ export default function DashboardPage() {
     const files = attachmentsRef.current;
     const videos = files.filter((a) => a.kind === "video");
     const urlMatch = promptText.match(/https?:\/\/[^\s]+/i);
+    const logoAtt = files.find((a) => a.id === logoFileIdRef.current && a.kind === "photo");
+    const logoName = logoAtt ? sanitizeFileName(logoAtt.file.name) : "";
     setError("");
     setChooser(null);
     setPrompt("");
@@ -256,9 +283,8 @@ export default function DashboardPage() {
     }
     const notes = [promptText ? `Demande : ${promptText}` : "", ...briefBlocks].filter(Boolean).join("\n\n").slice(0, 6000);
 
-    // Lien seul, sans vidéo et sans campagne existante : projet rapide depuis une URL.
-    const wantsExisting = choice.mode === "existing" && choice.campaignId;
-    if (!videos.length && urlMatch && !wantsExisting) {
+    // Lien seul (sans vidéo jointe) : projet rapide depuis l'URL, même si des campagnes existent.
+    if (!videos.length && urlMatch) {
       setPrep({ title: "Clipio prépare votre projet", message: "Enregistrement du lien vidéo…", pct: 30, files: [] });
       try {
         const title = (choice.mode === "create" && choice.createName ? choice.createName : "").trim().slice(0, 100);
@@ -308,6 +334,7 @@ export default function DashboardPage() {
         const created = await api.campaigns.create({
           name,
           notes,
+          ...(logoName ? { logo: logoName } : {}),
           strict: true,
           voiceover: false,
           engine: "remotion",
@@ -338,6 +365,7 @@ export default function DashboardPage() {
         const merged = [prevNotes, notes].filter(Boolean).join("\n\n").slice(0, 6000);
         await api.campaigns.update(campaignId, {
           notes: merged,
+          ...(logoName ? { logo: logoName } : {}),
           strict: true,
           voiceover: false,
           style: basePlan.style,
@@ -354,10 +382,10 @@ export default function DashboardPage() {
         throw new ApiError("Ce projet ne contient aucune vidéo. Ajoute au moins une vidéo pour créer les clips.", 400);
       }
 
-      // 3. Envoi des vidéos (raw/) et photos/briefs (refs/).
+      // 3. Envoi des vidéos, photos (logo) et audios dans raw/ ; briefs dans refs/.
       let sent = 0;
       for (const a of files) {
-        const folder = a.kind === "video" ? "raw" : "refs";
+        const folder = a.kind === "video" || a.kind === "photo" || a.kind === "audio" ? "raw" : "refs";
         const basePct = 18 + (sent / Math.max(1, files.length)) * 64;
         const span = 64 / Math.max(1, files.length);
         setPrep((p) => (p ? { ...p, message: `Envoi de ${a.file.name}…`, pct: basePct } : p));
@@ -377,11 +405,19 @@ export default function DashboardPage() {
 
       // 4. Lancement du rendu.
       setPrep((p) => (p ? { ...p, message: `Lancement du montage pour « ${campaignName} »…`, pct: 90 } : p));
-      const gen = await api.campaigns.generate(campaignId);
+      const gen = await api.campaigns.generate(campaignId, {
+        style: basePlan.style,
+        platform: basePlan.platform,
+        language: basePlan.language,
+        minDur: basePlan.minDur,
+        maxDur: basePlan.maxDur,
+        engine: "remotion",
+      });
       setAttachments((prev) => {
         for (const a of prev) if (a.preview) URL.revokeObjectURL(a.preview);
         return [];
       });
+      setLogoFileId(null);
       setPrep((p) => (p ? { ...p, message: "Session lancée ! Ouverture du suivi…", pct: 100 } : p));
       navigate(`/studio/session/${gen.generation.id}`);
     } catch (e) {
@@ -442,6 +478,11 @@ export default function DashboardPage() {
         await runPipeline(text, p, { mode: "create", createName: p.createName || p.create.name });
         return true;
       }
+      // Lien vidéo collé sans fichier joint : on lance directement la vidéo (pas de sélecteur de projet).
+      if (hasUrl && !videos.length) {
+        await runPipeline(text, p, { mode: "create", createName: p.createName || p.create.name });
+        return true;
+      }
       // Plusieurs campagnes possibles et aucune n'est nommée : Clipio demande laquelle.
       setChooser({ plan: p, text });
       setChooserName(p.create.name);
@@ -464,35 +505,6 @@ export default function DashboardPage() {
     if (chip === "Agent") setClipioOpen(true);
   }
 
-  async function saveCookies() {
-    if (!ytText.trim() || ytBusy) return;
-    setYtBusy(true);
-    try {
-      const s = await api.settings.put({ ytCookiesText: ytText.trim() });
-      setSettings(s);
-      setYtText("");
-      toast("Cookies YouTube enregistrés", "success");
-      setShowYt(false);
-    } catch (e) {
-      toast(errMessage(e), "error");
-    } finally {
-      setYtBusy(false);
-    }
-  }
-
-  async function clearCookies() {
-    setYtBusy(true);
-    try {
-      const s = await api.settings.put({ clearYtCookies: true });
-      setSettings(s);
-      toast("Cookies YouTube supprimés", "success");
-    } catch (e) {
-      toast(errMessage(e), "error");
-    } finally {
-      setYtBusy(false);
-    }
-  }
-
   const videoCount = attachments.filter((a) => a.kind === "video").length;
   const dur = DURATIONS[durationIdx];
   const currentStyle = STYLES.find((s) => s.id === style);
@@ -503,10 +515,21 @@ export default function DashboardPage() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept="video/*,image/*,.txt,.md,.pdf,.doc,.docx"
+        accept="video/*,image/*,audio/*,.txt,.md,.markdown,.pdf,.doc,.docx,.rtf,.odt"
         className="home-file-input"
         onChange={(e) => {
           if (e.target.files) addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={logoInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+        className="home-file-input"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void addLogoAttachment(f);
           e.target.value = "";
         }}
       />
@@ -546,7 +569,7 @@ export default function DashboardPage() {
               "Le mode Auto me laisse choisir style, format et rythme.",
             ]}
             actions={[
-              { label: "Écrire mon prompt", hint: "Ex. « crée 5 clips viraux pour ces vidéos »", onClick: () => setFocusKey((k) => k + 1), icon: <Sparkles size={15} /> },
+              { label: "Écrire mon prompt", hint: "Ex. « crée des clips viraux pour ces vidéos »", onClick: () => setFocusKey((k) => k + 1), icon: <Sparkles size={15} /> },
               { label: "Voir la bibliothèque", hint: "Tous les clips rangés par projet", href: "/studio/library", icon: <Film size={15} /> },
             ]}
             prompt="Crée des clips viraux pour ces vidéos."
@@ -561,7 +584,7 @@ export default function DashboardPage() {
             setPrompt(v);
             if (error) setError("");
           }}
-          placeholder="Ex. « crée des clips viraux pour ces vidéos » ou « fais 3 clips style podcast pour le projet Interview »…"
+          placeholder="Ex. « crée des clips viraux pour ces vidéos » ou « style podcast pour le projet Interview »…"
           chips={["Agent", "Auto"]}
           activeChips={auto ? ["Agent", "Auto"] : ["Agent"]}
           onChipClick={onChipClick}
@@ -582,7 +605,7 @@ export default function DashboardPage() {
                   <img src={a.preview} alt="" className="home-file-thumb" />
                 ) : (
                   <span className="home-file-icon">
-                    {a.kind === "video" ? <Film size={16} /> : a.kind === "photo" ? <ImageIcon size={16} /> : <FileText size={16} />}
+                    {a.kind === "video" ? <Film size={16} /> : a.kind === "photo" ? <ImageIcon size={16} /> : a.kind === "audio" ? <Icon name="bolt" size={16} /> : <FileText size={16} />}
                   </span>
                 )}
                 <span className="home-file-meta">
@@ -591,6 +614,16 @@ export default function DashboardPage() {
                     {kindLabel(a.kind)} · {humanSize(a.file.size)}
                   </small>
                 </span>
+                {a.kind === "photo" && (
+                  <button
+                    type="button"
+                    className={`home-file-logo ${logoFileId === a.id ? "on" : ""}`}
+                    title="Définir cette image comme logo (filigrane)"
+                    onClick={() => void markAsLogo(a)}
+                  >
+                    {logoFileId === a.id ? "Logo ✓" : "Logo"}
+                  </button>
+                )}
                 <button type="button" className="home-file-x" aria-label={`Retirer ${a.file.name}`} onClick={() => removeAttachment(a.id)}>
                   <X size={14} />
                 </button>
@@ -600,6 +633,9 @@ export default function DashboardPage() {
               <button type="button" onClick={() => fileInputRef.current?.click()}>
                 <Plus size={14} /> Ajouter
               </button>
+              <button type="button" onClick={() => logoInputRef.current?.click()} title="Déposer une image logo (PNG, JPG, WEBP)">
+                <ImageIcon size={14} /> Logo
+              </button>
             </li>
           </ul>
         )}
@@ -607,53 +643,9 @@ export default function DashboardPage() {
         <div className="home-composer-foot">
           <span>
             {videoCount > 0 ? `${videoCount} vidéo${videoCount > 1 ? "s" : ""} prête${videoCount > 1 ? "s" : ""}` : "Autant de vidéos que tu veux"} · photos et briefs
-            bienvenus · {limits.maxUploadMb} Mo max par vidéo
+            bienvenus · colle un lien YouTube, TikTok ou Instagram pour créer les clips directement
           </span>
-          <button type="button" className="home-link-btn" onClick={() => setShowYt((v) => !v)}>
-            {settings?.hasYtCookies ? "Cookies YouTube ✓" : "Cookies YouTube"}
-          </button>
         </div>
-
-        {showYt && (
-          <div className="home-yt">
-            <label htmlFor="home-yt-text" className="home-yt-label">
-              Collez le contenu de votre fichier <code>cookies.txt</code> (format Netscape) pour les liens YouTube bloqués dans le cloud.
-            </label>
-            <div className="home-yt-row">
-              <input
-                type="file"
-                accept=".txt"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (f) setYtText(await f.text());
-                  e.target.value = "";
-                }}
-              />
-            </div>
-            <textarea
-              id="home-yt-text"
-              rows={3}
-              value={ytText}
-              onChange={(e) => setYtText(e.target.value)}
-              placeholder="# Netscape HTTP Cookie File…"
-            />
-            <div className="home-yt-actions">
-              <button type="button" className="btn btn-primary btn-sm" disabled={!ytText.trim() || ytBusy} onClick={saveCookies}>
-                {ytBusy ? "Enregistrement…" : "Enregistrer les cookies"}
-              </button>
-              {settings?.hasYtCookies && (
-                <button type="button" className="btn btn-ghost btn-sm" disabled={ytBusy} onClick={clearCookies}>
-                  Supprimer
-                </button>
-              )}
-              <span className="home-yt-status">
-                {settings?.hasYtCookies
-                  ? `Cookies actifs${settings.ytCookiesUpdatedAt ? ` · maj ${new Date(settings.ytCookiesUpdatedAt).toLocaleDateString("fr-FR")}` : ""}`
-                  : "Aucun cookie enregistré"}
-              </span>
-            </div>
-          </div>
-        )}
 
         {plan && prompt.trim().length > 2 && (
           <div className="home-plan" data-loading={planLoading ? "true" : "false"} aria-live="polite">
@@ -680,8 +672,7 @@ export default function DashboardPage() {
         {auto ? (
           <div className="home-auto-note">
             <span>
-              <b>Mode auto :</b> Clipio choisit le projet, le style, la plateforme, le nombre de clips et la durée selon
-              ta demande.
+              <b>Mode auto :</b> Clipio choisit le projet, le style, la plateforme et la durée selon ta demande.
             </span>
             <button type="button" className="home-link-btn" onClick={() => setAuto(false)}>
               Régler manuellement
@@ -746,16 +737,6 @@ export default function DashboardPage() {
               </div>
             </div>
             <div className="home-settings-row">
-              <span className="home-settings-label">Nombre de clips</span>
-              <div className="home-pills">
-                {[3, 5, 8, 10].map((n) => (
-                  <button key={n} type="button" className={`home-pill ${clipCount === n ? "on" : ""}`} onClick={() => setClipCount(n)}>
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="home-settings-row">
               <span className="home-settings-label">Durée des clips</span>
               <div className="home-pills">
                 {DURATIONS.map((d, i) => (
@@ -763,7 +744,7 @@ export default function DashboardPage() {
                     {d.label}
                   </button>
                 ))}
-                <span className="home-settings-muted">max {limits.maxSourceMin} min de vidéo source</span>
+                <span className="home-settings-muted">max {maxSourceMin} min de vidéo source</span>
               </div>
             </div>
             <div className="home-settings-row">
@@ -789,7 +770,7 @@ export default function DashboardPage() {
               </div>
             </div>
             <p className="home-settings-preview">
-              {currentStyle?.name} · {PLATFORMS.find((p) => p.id === platform)?.label} · {clipCount} clips · {dur.label} · rendu 4K (2160×3840)
+              {currentStyle?.name} · {PLATFORMS.find((p) => p.id === platform)?.label} · tous les passages viraux · {dur.label} · rendu 4K (2160×3840)
             </p>
           </div>
         )}

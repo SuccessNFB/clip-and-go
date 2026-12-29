@@ -25,14 +25,13 @@ clone_or_update() {
 clone_or_update https://github.com/zhouxiaoka/autoclip.git autoclip
 clone_or_update https://github.com/heygen-com/hyperframes.git hyperframes
 clone_or_update https://github.com/remotion-dev/remotion.git remotion
-clone_or_update https://github.com/gitroomhq/postiz-app.git postiz-app
 clone_or_update https://github.com/heygen-com/hyperframes-cloudflare-template.git hyperframes-cloudflare-template
 
 echo
 echo "Outils installés dans ./vendor :"
-for d in autoclip hyperframes remotion postiz-app hyperframes-cloudflare-template; do
+for d in autoclip hyperframes remotion hyperframes-cloudflare-template; do
   printf '  %-34s %s\n' "$d" "$(git -C "vendor/$d" log -1 --format='%h %cd' --date=short 2>/dev/null || echo '?')"
 done
 echo
-echo "Rappel : le rendu tourne dans la sandbox Vercel clipio-render ; la publication passe par Postiz."
+echo "Rappel : le rendu tourne dans la sandbox Vercel clipio-render ; les clips sont publiés dans les releases GitHub."
 echo "Le moteur de rendu utilise les paquets npm de runner/ (dont remotion, @remotion/bundler et @remotion/renderer)."
