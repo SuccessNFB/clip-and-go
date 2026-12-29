@@ -1,4 +1,6 @@
 import type {
+  AgentPlan,
+  AgentPlanInput,
   Campaign,
   CampaignBriefInput,
   CampaignDetail,
@@ -127,6 +129,15 @@ export const api = {
         `/api/projects/${encodeURIComponent(id)}/upload/complete`,
         { method: "POST", json: {} },
       ),
+    recopy: (id: string, body: { clipId?: string; seed?: number } = {}) =>
+      request<{ ok: boolean; clips: Clip[]; updated: number }>(`/api/projects/${encodeURIComponent(id)}/recopy`, {
+        method: "POST",
+        json: body,
+      }),
+  },
+
+  agent: {
+    plan: (input: AgentPlanInput) => request<{ plan: AgentPlan }>("/api/agent/plan", { method: "POST", json: input }),
   },
 
   clips: {

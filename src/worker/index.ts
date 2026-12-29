@@ -1,8 +1,11 @@
-// CLIP & GO by SuccessNFB — Worker Cloudflare (API + orchestration).
-// Le rendu vidéo est exécuté dans le cloud par GitHub Actions (RUNNER_SECRET, runner/worker.mjs).
+// CLIP & GO by SuccessNFB — API (Hono) déployée en fonction Vercel (api/index.ts).
+// Le rendu vidéo est exécuté dans le cloud par une sandbox Vercel (sandboxRunner.ts, runner/worker.mjs).
 
 import { Hono } from "hono";
 import type {
+  AgentPlanInput,
+  Campaign,
+  CampaignStatus,
   Clip,
   ClipScores,
   ClipWithProject,
@@ -23,14 +26,17 @@ import {
   type AiBinding,
   type AnalyzedClip,
 } from "./ai";
+import { buildAgentPlan } from "./agent";
+import { recopyClip } from "./copy";
 import type { Bindings, Row } from "./env";
 import { withNeon } from "./neon";
 import { registerCampaignRoutes } from "./campaigns";
-import { base64ToBytes, bytesToBase64, triggerRunner, type TriggerResult } from "./github";
+import { base64ToBytes, bytesToBase64 } from "./github";
+import { stopSandbox, triggerRunner, type TriggerResult } from "./sandboxRunner";
 import { ACTIVE_STATUSES } from "./constants";
 import { engineState } from "./engine";
 import { deleteSetting, getSettings, setSetting } from "./settings";
-import { requeueStaleProjects, runWatchdog } from "./watchdog";
+import { maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
 import {
   checkPassword,
@@ -199,7 +205,12 @@ async function authed(c: { req: { raw: Request }; env: Bindings }): Promise<bool
 
 app.use("/api/*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
-  if (path.startsWith("/api/runner/") || path.startsWith("/api/auth/") || path === "/api/public/status") {
+  if (
+    path.startsWith("/api/runner/") ||
+    path.startsWith("/api/auth/") ||
+    path.startsWith("/api/cron/") ||
+    path === "/api/public/status"
+  ) {
     await next();
     return;
   }
@@ -214,6 +225,7 @@ app.use("/api/*", async (c, next) => {
 // ---------------------------------------------------------------------------
 
 app.get("/api/public/status", async (c) => {
+  await maybeWatchdog(c.env);
   const engine = engineState(await getSettings(c.env));
   const counts = await c.env.DB.prepare(
     "SELECT (SELECT COUNT(*) FROM projects) AS projects, (SELECT COUNT(*) FROM clips WHERE video_url IS NOT NULL) AS clips",
@@ -223,6 +235,15 @@ app.get("/api/public/status", async (c) => {
     runnerOnline: engine.runnerOnline,
     stats: { projects: Number(counts?.projects ?? 0), clips: Number(counts?.clips ?? 0) },
   });
+});
+
+// Cron Vercel quotidien (filet de sécurité) : même logique que le watchdog paresseux.
+app.get("/api/cron/watchdog", async (c) => {
+  const secret = c.env.CRON_SECRET;
+  const auth = c.req.header("authorization") || "";
+  const vercelCron = Boolean(c.req.header("x-vercel-cron"));
+  if (secret && auth !== `Bearer ${secret}` && !vercelCron) return error("Non autorisé.", 401);
+  return json(await runWatchdog(c.env));
 });
 
 app.post("/api/auth/login", async (c) => {
@@ -364,6 +385,7 @@ app.post("/api/projects", async (c) => {
 
 app.get("/api/projects/:id", async (c) => {
   const id = c.req.param("id");
+  await maybeWatchdog(c.env);
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Projet introuvable.", 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
@@ -377,6 +399,59 @@ app.get("/api/projects/:id", async (c) => {
       ? { chunkSize: chunkBytes, chunks: Number(row.chunk_count ?? 0), chunkUrl: `/api/projects/${id}/upload` }
       : null,
   });
+});
+
+// Agent Clipio : transforme le prompt de l'Accueil en plan d'exécution (campagne, style, format…).
+app.post("/api/agent/plan", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const { results } = await c.env.DB.prepare("SELECT * FROM campaigns ORDER BY created_at DESC LIMIT 60").all<Row>();
+  const campaigns: Campaign[] = (results || []).map((r) => ({
+    id: String(r.id),
+    slug: String(r.slug),
+    name: String(r.name ?? ""),
+    status: (["draft", "generating", "done", "error"].includes(String(r.status)) ? String(r.status) : "draft") as CampaignStatus,
+    error: r.error ? String(r.error) : null,
+    generationId: r.generation_id ? String(r.generation_id) : null,
+    folder: `campaigns/${String(r.slug)}`,
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+  }));
+  const plan = buildAgentPlan(body as AgentPlanInput, campaigns);
+  return json({ plan });
+});
+
+// Agent Clipio : refait le copy (titre, accroche, description, légende, hashtags) des clips d'un projet.
+app.post("/api/projects/:id/recopy", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
+  if (!row) return error("Projet introuvable.", 404);
+  const body = (await c.req.json().catch(() => ({}))) as { clipId?: string; seed?: number | string };
+  const project = mapProject(row);
+  const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
+  const clips = (results || []).map(mapClip);
+  if (!clips.length) return error("Aucun clip à réécrire pour ce projet.", 409);
+  const seedNum = Number(body.seed);
+  const seed = Number.isFinite(seedNum) ? Math.floor(seedNum) : Math.floor(nowMs() / 1000);
+  const stmts: D1Prepared[] = [];
+  const updated: Clip[] = [];
+  clips.forEach((clip, i) => {
+    if (body.clipId && clip.id !== body.clipId) return;
+    const copy = recopyClip({ clip, project, round: seed + i });
+    stmts.push(
+      c.env.DB.prepare("UPDATE clips SET title = ?, hook = ?, description = ?, caption = ?, hashtags = ? WHERE id = ?").bind(
+        copy.title,
+        copy.hook,
+        copy.description,
+        copy.caption,
+        JSON.stringify(copy.hashtags),
+        clip.id,
+      ),
+    );
+    updated.push({ ...clip, ...copy });
+  });
+  if (!stmts.length) return error("Clip introuvable dans ce projet.", 404);
+  await c.env.DB.batch(stmts);
+  return json({ ok: true, clips: updated, updated: updated.length });
 });
 
 app.delete("/api/projects/:id", async (c) => {
@@ -715,6 +790,7 @@ app.get("/api/posts", async (c) => {
 
 app.get("/api/status", async (c) => {
   const env = c.env;
+  await maybeWatchdog(env);
   const s = await getSettings(env);
   const counts = await env.DB.prepare(
     `SELECT (SELECT COUNT(*) FROM projects) AS projects,
@@ -759,7 +835,7 @@ app.post("/api/dispatch", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// Runner interne (Bearer RUNNER_SECRET) — moteur cloud GitHub Actions uniquement
+// Runner interne (Bearer RUNNER_SECRET) — moteur cloud : sandbox Vercel
 // ---------------------------------------------------------------------------
 
 app.use("/api/runner/*", async (c, next) => {
@@ -789,7 +865,7 @@ async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<
   return brief && typeof brief === "object" ? brief : null;
 }
 
-// Cookies YouTube enregistrés depuis le studio (onglet Créer) : lus uniquement par le runner cloud.
+// Cookies YouTube enregistrés depuis le studio (Accueil) : lus uniquement par le runner cloud.
 app.get("/api/runner/yt-cookies", async (c) => {
   const s = await getSettings(c.env);
   return json({ ytCookiesB64: s.yt_cookies_b64 || "" });
@@ -797,7 +873,7 @@ app.get("/api/runner/yt-cookies", async (c) => {
 
 app.get("/api/runner/ping", async (c) => {
   const now = nowMs();
-  // Heartbeat du moteur cloud (GitHub Actions) : le watchdog sait qu'un run est vivant.
+  // Heartbeat du moteur cloud (sandbox Vercel) : le watchdog sait qu'un worker est vivant.
   await setSetting(c.env, "cloud_runner_last_seen", String(now));
   await setSetting(c.env, "runner_last_seen", String(now));
   await setSetting(c.env, "runner_mode", "cloud");
@@ -805,8 +881,19 @@ app.get("/api/runner/ping", async (c) => {
   return json({ ok: true, now, mode: "cloud", queued: Number(counts?.n ?? 0) });
 });
 
-// Passage manuel du watchdog (même logique que le Cron Trigger Cloudflare toutes les 5 min).
+// Passage manuel du watchdog (même logique que le cron Vercel et le watchdog paresseux).
 app.post("/api/runner/watchdog", async (c) => json(await runWatchdog(c.env)));
+
+// Fin de file côté worker : heartbeat remis à zéro, puis sandbox stoppée (snapshot automatique).
+app.post("/api/runner/sleep", async (c) => {
+  await setSetting(c.env, "cloud_runner_last_seen", "0").catch(() => undefined);
+  const stop = stopSandbox(c.env, c.env.RENDER_SANDBOX_NAME || undefined).catch(() => false);
+  const stopped = await Promise.race([
+    stop,
+    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 8000)),
+  ]);
+  return json({ ok: true, stopped });
+});
 
 app.post("/api/runner/claim", async (c) => {
   const env = c.env;
@@ -912,11 +999,15 @@ app.post("/api/runner/projects/:id/tts", async (c) => {
   const lang = str(body.lang, "fr").slice(0, 2).toLowerCase();
   const model = lang === "es" ? "@cf/deepgram/aura-2-es" : lang === "en" ? "@cf/deepgram/aura-2-en" : null;
   if (!model) return error(`Voix-off IA indisponible pour la langue « ${lang} » (anglais et espagnol uniquement).`, 422);
+  const aiBinding = c.env.AI;
+  if (!aiBinding) {
+    return error("Voix-off IA indisponible : aucun modèle cloud n'est configuré (utilisez la voix originale du clip).", 503);
+  }
   let out: unknown;
   try {
     // returnRawResponse : le binding renvoie une Response (corps MP3) au lieu d'un objet vide.
     const inputs = lang === "es" ? { text } : { text, speaker: "luna" };
-    const aiRun = c.env.AI.run.bind(c.env.AI) as (
+    const aiRun = aiBinding.run.bind(aiBinding) as (
       m: string,
       i: Record<string, unknown>,
       o?: { returnRawResponse?: boolean },
@@ -1248,7 +1339,8 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
 app.notFound(async (c) => {
   const path = new URL(c.req.url).pathname;
   if (path.startsWith("/api/")) return error("Route introuvable.", 404);
-  return c.env.ASSETS.fetch(c.req.raw);
+  if (c.env.ASSETS) return c.env.ASSETS.fetch(c.req.raw);
+  return error("Route introuvable.", 404);
 });
 
 app.onError((err, c) => {
@@ -1263,8 +1355,9 @@ export default {
   // NEON_DATABASE_URL est configuré ; sinon les bindings D1/KV restent un secours.
   fetch: (request: Request, env: Bindings, ctx: unknown) => app.fetch(request, withNeon(env), ctx as never),
   scheduled: (_event: unknown, env: Bindings, ctx: { waitUntil(promise: Promise<unknown>): void }) => {
+    // Conservé pour les tests et un éventuel déploiement hors Vercel (sur Vercel : /api/cron/watchdog).
     ctx.waitUntil(
-      runWatchdog(withNeon(env)).catch((e) => {
+      maybeWatchdog(withNeon(env), 0).catch((e) => {
         console.error("watchdog error", e);
       }),
     );

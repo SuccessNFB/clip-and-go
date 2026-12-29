@@ -1,0 +1,769 @@
+/* ==========================================================================
+   Clipio — mascotte et compagnon du studio CLIP & GO
+   Le blob reprend à l'identique les keyframes AIMascot fournis
+   (ai-mascot-blob / ai-mascot-blink). Le popover est l'adaptation du
+   composant AskAI sans Tailwind ni Radix : pur CSS, thème crème / terre cuite.
+   Toutes les classes sont préfixées clipio-.
+   ========================================================================== */
+
+/* --------------------------------------------------------------------------
+   Mascotte
+   -------------------------------------------------------------------------- */
+
+.clipio-mascot {
+  --clipio-eye: #fff7ef;
+  --clipio-rot: -7deg;
+  --clipio-scale: 1;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  background: var(--terra, #d8673a);
+  color: var(--clipio-eye);
+  transform: rotate(var(--clipio-rot)) scale(var(--clipio-scale));
+  transition:
+    transform 440ms cubic-bezier(0.22, 1.5, 0.5, 1),
+    box-shadow 0.25s ease;
+  animation: ai-mascot-blob 9s ease-in-out infinite;
+  will-change: border-radius, transform;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.clipio-mascot[data-size="default"] {
+  width: 40px;
+  height: 40px;
+  box-shadow: 0 8px 18px -10px rgba(59, 33, 22, 0.55);
+}
+
+.clipio-mascot[data-size="compact"] {
+  width: 28px;
+  height: 28px;
+  box-shadow: none;
+}
+
+.clipio-mascot[data-brand="true"] {
+  width: 22px;
+  height: 22px;
+  box-shadow: none;
+}
+
+/* État éveillé : rotation +6°, grossit un peu (comme data-[awake=true]). */
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-awake="true"] {
+  --clipio-rot: 6deg;
+  --clipio-scale: 1.05;
+}
+
+/* Humeurs : légères variations de rotation / échelle, sans casser `awake`. */
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-awake="false"][data-mood="happy"] {
+  --clipio-rot: 3deg;
+  --clipio-scale: 1.04;
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-awake="false"][data-mood="thinking"] {
+  --clipio-rot: -11deg;
+  --clipio-scale: 0.98;
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-awake="false"][data-mood="working"] {
+  --clipio-rot: 0deg;
+  --clipio-scale: 1.02;
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-awake="false"][data-mood="done"] {
+  --clipio-rot: 8deg;
+  --clipio-scale: 1.06;
+}
+
+/* Anneau qui pulse pendant le travail (mood="working"). */
+.clipio-mascot::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  border: 2px solid rgba(216, 103, 58, 0.55);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-mood="working"]::before {
+  animation: clipio-mascot-ring 1.6s ease-out infinite;
+}
+
+/* Yeux */
+.clipio-mascot-eyes {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: transform 300ms ease;
+}
+
+.clipio-mascot[data-size="compact"] .clipio-mascot-eyes {
+  gap: 5px;
+}
+
+.clipio-mascot[data-brand="true"] .clipio-mascot-eyes {
+  gap: 4px;
+}
+
+.clipio-mascot-eye {
+  display: block;
+  border-radius: 5px;
+  background: currentColor;
+  animation: ai-mascot-blink 6.5s infinite;
+}
+
+.clipio-mascot[data-size="default"] .clipio-mascot-eye {
+  width: 4px;
+  height: 10px;
+}
+
+.clipio-mascot[data-size="compact"] .clipio-mascot-eye {
+  width: 3px;
+  height: 7px;
+}
+
+.clipio-mascot[data-brand="true"] .clipio-mascot-eye {
+  width: 2.5px;
+  height: 5px;
+}
+
+/* Regard : uniquement la taille par défaut (comme le composant d'origine). */
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-gaze="idle"] .clipio-mascot-eyes {
+  transform: translate(1px, -1px);
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-gaze="up"] .clipio-mascot-eyes {
+  transform: translate(1px, -4px);
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-gaze="down"] .clipio-mascot-eyes {
+  transform: translate(1px, 4px);
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-gaze="left"] .clipio-mascot-eyes {
+  transform: translate(-4px, -1px);
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-gaze="right"] .clipio-mascot-eyes {
+  transform: translate(4px, -1px);
+}
+
+/* Petite bouche : visible seulement quand Clipio parle. */
+.clipio-mascot-mouth {
+  display: none;
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"]) .clipio-mascot-mouth {
+  display: block;
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  width: 10px;
+  height: 3px;
+  margin-left: -5px;
+  border-radius: 999px;
+  background: var(--clipio-eye);
+  opacity: 0;
+  transform: scaleY(0.4);
+  transform-origin: center;
+  pointer-events: none;
+}
+
+.clipio-mascot[data-size="default"]:not([data-brand="true"])[data-talking="true"] .clipio-mascot-mouth {
+  opacity: 1;
+  animation: clipio-mascot-talk 0.42s ease-in-out infinite alternate;
+}
+
+/* Étincelle des humeurs expressives. */
+.clipio-mascot-spark {
+  display: none;
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 11px;
+  height: 11px;
+  background: #ffcb45;
+  clip-path: polygon(50% 0%, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0% 50%, 39% 39%);
+  filter: drop-shadow(0 2px 4px rgba(59, 33, 22, 0.28));
+  pointer-events: none;
+}
+
+.clipio-mascot[data-mood="happy"] .clipio-mascot-spark,
+.clipio-mascot[data-mood="done"] .clipio-mascot-spark,
+.clipio-mascot[data-mood="thinking"] .clipio-mascot-spark {
+  display: block;
+  animation: clipio-mascot-spark 1.8s ease-in-out infinite;
+}
+
+.clipio-mascot[data-brand="true"] .clipio-mascot-spark,
+.clipio-mascot[data-brand="true"] .clipio-mascot-mouth {
+  display: none;
+}
+
+/* Keyframes d'origine, reprises à l'identique. */
+@keyframes ai-mascot-blob {
+  0%, 100% { border-radius: 58% 42% 55% 45% / 52% 58% 42% 48%; }
+  33% { border-radius: 45% 55% 48% 52% / 58% 44% 56% 42%; }
+  66% { border-radius: 52% 48% 42% 58% / 45% 52% 48% 55%; }
+}
+
+@keyframes ai-mascot-blink {
+  0%, 42%, 46%, 100% { transform: scaleY(1); }
+  44% { transform: scaleY(0.12); }
+}
+
+@keyframes clipio-mascot-talk {
+  0% { transform: scaleY(0.35) scaleX(0.85); }
+  100% { transform: scaleY(1.15) scaleX(1.05); }
+}
+
+@keyframes clipio-mascot-ring {
+  0% { opacity: 0.7; transform: scale(0.86); }
+  70% { opacity: 0; transform: scale(1.28); }
+  100% { opacity: 0; transform: scale(1.28); }
+}
+
+@keyframes clipio-mascot-spark {
+  0%, 100% { opacity: 0.45; transform: scale(0.72) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.12) rotate(18deg); }
+}
+
+/* --------------------------------------------------------------------------
+   Compagnon : déclencheur, infobulle, popover
+   -------------------------------------------------------------------------- */
+
+.clipio-ask {
+  position: relative;
+  display: inline-flex;
+  vertical-align: middle;
+  font-family: inherit;
+}
+
+.clipio-ask-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  height: 56px;
+  margin: 0;
+  padding: 0 12px 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(236, 227, 215, 0.55);
+  color: var(--ink, #2a1a12);
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease,
+    background 0.2s ease,
+    color 0.2s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.clipio-ask-trigger[data-size="compact"] {
+  height: 44px;
+  gap: 12px;
+  padding: 0 9px 0 14px;
+  border-radius: 13px;
+  font-size: 14px;
+}
+
+.clipio-ask-trigger[data-blob="true"] {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  gap: 0;
+  border-radius: 999px;
+  background: rgba(255, 253, 249, 0.55);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  backdrop-filter: blur(16px) saturate(1.5);
+  box-shadow: 0 1px 2px rgba(42, 26, 18, 0.1);
+}
+
+.clipio-ask-trigger[data-blob="true"][data-size="compact"] {
+  width: 40px;
+  height: 40px;
+}
+
+.clipio-ask-trigger:hover {
+  transform: translateY(-2px);
+}
+
+.clipio-ask-trigger[data-blob="false"]:hover {
+  background: rgba(236, 227, 215, 0.92);
+  box-shadow: 0 12px 26px -16px rgba(42, 26, 18, 0.4);
+}
+
+.clipio-ask-trigger[data-blob="true"]:hover {
+  box-shadow: 0 12px 26px -14px rgba(42, 26, 18, 0.4);
+}
+
+.clipio-ask-trigger:active {
+  transform: translateY(0) scale(0.97);
+}
+
+.clipio-ask-trigger:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px #f6f0e7,
+    0 0 0 4px rgba(216, 103, 58, 0.55);
+}
+
+.clipio-ask-label {
+  display: inline-block;
+}
+
+.clipio-ask-mascot {
+  display: inline-flex;
+  transition: transform 0.2s ease;
+}
+
+.clipio-ask-trigger:hover .clipio-ask-mascot,
+.clipio-ask-trigger[aria-expanded="true"] .clipio-ask-mascot {
+  transform: translateY(-2px);
+}
+
+.clipio-ask-trigger:active .clipio-ask-mascot {
+  transform: translateY(0);
+}
+
+/* Infobulle */
+.clipio-ask-tooltip {
+  position: absolute;
+  z-index: 85;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: 240px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--ink, #2a1a12);
+  color: #fff7ef;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: center;
+  pointer-events: none;
+  box-shadow: 0 10px 26px -10px rgba(42, 26, 18, 0.5);
+  animation: clipio-tip-in 0.14s ease-out both;
+}
+
+.clipio-ask-tooltip[data-side="top"] {
+  bottom: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.clipio-ask-tooltip[data-side="bottom"] {
+  top: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.clipio-ask-tooltip[data-side="left"] {
+  right: calc(100% + 12px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.clipio-ask-tooltip[data-side="right"] {
+  left: calc(100% + 12px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.clipio-ask-tooltip::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: inherit;
+  transform: rotate(45deg);
+}
+
+.clipio-ask-tooltip[data-side="top"]::after {
+  top: calc(100% - 5px);
+  left: 50%;
+  margin-left: -4px;
+}
+
+.clipio-ask-tooltip[data-side="bottom"]::after {
+  bottom: calc(100% - 5px);
+  left: 50%;
+  margin-left: -4px;
+}
+
+.clipio-ask-tooltip[data-side="left"]::after {
+  left: calc(100% - 5px);
+  top: 50%;
+  margin-top: -4px;
+}
+
+.clipio-ask-tooltip[data-side="right"]::after {
+  right: calc(100% - 5px);
+  top: 50%;
+  margin-top: -4px;
+}
+
+@keyframes clipio-tip-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Popover */
+.clipio-ask-popover {
+  --clipio-tx: 0;
+  --clipio-ty: 0;
+  position: absolute;
+  z-index: 80;
+  width: 340px;
+  max-width: min(340px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+}
+
+.clipio-ask-popover[data-side="bottom"] {
+  top: calc(100% + 16px);
+}
+
+.clipio-ask-popover[data-side="top"] {
+  bottom: calc(100% + 16px);
+}
+
+.clipio-ask-popover[data-side="left"] {
+  right: calc(100% + 16px);
+}
+
+.clipio-ask-popover[data-side="right"] {
+  left: calc(100% + 16px);
+}
+
+/* Alignement horizontal quand le popover est au-dessus / en dessous. */
+.clipio-ask-popover[data-side="top"][data-align="start"],
+.clipio-ask-popover[data-side="bottom"][data-align="start"] {
+  left: 0;
+}
+
+.clipio-ask-popover[data-side="top"][data-align="center"],
+.clipio-ask-popover[data-side="bottom"][data-align="center"] {
+  left: 50%;
+  --clipio-tx: -50%;
+}
+
+.clipio-ask-popover[data-side="top"][data-align="end"],
+.clipio-ask-popover[data-side="bottom"][data-align="end"] {
+  right: 0;
+}
+
+/* Alignement vertical quand le popover est à gauche / à droite. */
+.clipio-ask-popover[data-side="left"][data-align="start"],
+.clipio-ask-popover[data-side="right"][data-align="start"] {
+  top: 0;
+}
+
+.clipio-ask-popover[data-side="left"][data-align="center"],
+.clipio-ask-popover[data-side="right"][data-align="center"] {
+  top: 50%;
+  --clipio-ty: -50%;
+}
+
+.clipio-ask-popover[data-side="left"][data-align="end"],
+.clipio-ask-popover[data-side="right"][data-align="end"] {
+  bottom: 0;
+}
+
+.clipio-ask-popover[data-side="top"],
+.clipio-ask-popover[data-side="bottom"] {
+  transform: translateX(var(--clipio-tx));
+}
+
+.clipio-ask-popover[data-side="left"],
+.clipio-ask-popover[data-side="right"] {
+  transform: translateY(var(--clipio-ty));
+}
+
+.clipio-ask-card {
+  --clipio-pop-from: translateY(6px);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 20px 20px 16px;
+  border-radius: 25px;
+  background: rgba(255, 253, 249, 0.88);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  backdrop-filter: blur(22px) saturate(1.6);
+  color: var(--ink, #2a1a12);
+  text-align: left;
+  box-shadow:
+    0 30px 70px -26px rgba(42, 26, 18, 0.5),
+    0 2px 8px rgba(42, 26, 18, 0.08),
+    inset 0 0 0 1px rgba(42, 26, 18, 0.08);
+  transform-origin: center;
+  animation: clipio-pop-in 0.16s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.clipio-ask-popover[data-side="bottom"] .clipio-ask-card {
+  --clipio-pop-from: translateY(-8px);
+}
+
+.clipio-ask-popover[data-side="top"] .clipio-ask-card {
+  --clipio-pop-from: translateY(8px);
+}
+
+.clipio-ask-popover[data-side="left"] .clipio-ask-card {
+  --clipio-pop-from: translateX(8px);
+}
+
+.clipio-ask-popover[data-side="right"] .clipio-ask-card {
+  --clipio-pop-from: translateX(-8px);
+}
+
+@keyframes clipio-pop-in {
+  from {
+    opacity: 0;
+    transform: var(--clipio-pop-from, translateY(6px)) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.clipio-ask-title {
+  margin: 0;
+  color: var(--ink, #2a1a12);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+.clipio-ask-desc {
+  margin: 6px 0 0;
+  color: var(--ink-2, #5b4a3f);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Conseils / étapes */
+.clipio-ask-tips {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.clipio-ask-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(236, 227, 215, 0.55);
+  color: var(--ink, #2a1a12);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.clipio-ask-tip-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--terra, #d8673a);
+}
+
+/* Actions */
+.clipio-ask-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.clipio-ask-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(42, 26, 18, 0.08);
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.62);
+  color: var(--ink, #2a1a12);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    transform 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.clipio-ask-action:hover {
+  background: #fffdf9;
+  border-color: rgba(216, 103, 58, 0.4);
+  box-shadow: 0 6px 14px -8px rgba(42, 26, 18, 0.3);
+  transform: translateY(-1px);
+}
+
+.clipio-ask-action:active {
+  transform: translateY(0) scale(0.99);
+}
+
+.clipio-ask-action:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px #fffdf9,
+    0 0 0 4px rgba(216, 103, 58, 0.5);
+}
+
+.clipio-ask-action-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: rgba(216, 103, 58, 0.12);
+  color: var(--terra, #d8673a);
+}
+
+.clipio-ask-action-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.clipio-ask-action-label {
+  display: block;
+}
+
+.clipio-ask-action-hint {
+  display: block;
+  color: var(--ink-2, #5b4a3f);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.35;
+}
+
+/* Copier le prompt */
+.clipio-ask-copy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 38px;
+  margin-top: 10px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--ink-2, #5b4a3f);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease;
+}
+
+.clipio-ask-copy:hover {
+  background: rgba(236, 227, 215, 0.7);
+  color: var(--ink, #2a1a12);
+}
+
+.clipio-ask-copy:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(216, 103, 58, 0.45);
+}
+
+.clipio-ask-copy svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.clipio-ask-fallback {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 10px;
+  padding: 8px;
+  border: 1px solid rgba(42, 26, 18, 0.14);
+  border-radius: 10px;
+  background: #fffdf9;
+  color: var(--ink, #2a1a12);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  outline: none;
+  resize: vertical;
+}
+
+.clipio-ask-fallback:focus {
+  border-color: rgba(216, 103, 58, 0.6);
+  box-shadow: 0 0 0 2px rgba(216, 103, 58, 0.2);
+}
+
+/* Petits écrans */
+@media (max-width: 520px) {
+  .clipio-ask-card {
+    padding: 16px 16px 12px;
+    border-radius: 22px;
+  }
+
+  .clipio-ask-popover {
+    width: 320px;
+  }
+}
+
+/* Mouvement réduit */
+@media (prefers-reduced-motion: reduce) {
+  .clipio-mascot,
+  .clipio-mascot::before,
+  .clipio-mascot-eye,
+  .clipio-mascot-mouth,
+  .clipio-mascot-spark,
+  .clipio-ask-card,
+  .clipio-ask-tooltip {
+    animation: none !important;
+  }
+
+  .clipio-mascot,
+  .clipio-mascot-eyes,
+  .clipio-ask-mascot,
+  .clipio-ask-trigger {
+    transition: none !important;
+  }
+}

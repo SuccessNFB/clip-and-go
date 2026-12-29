@@ -1,29 +1,31 @@
-// Watchdog des projets bloqués — filet de sécurité fiable du moteur de rendu cloud.
+// Watchdog des projets bloqués — filet de sécurité du moteur de rendu cloud (sandbox Vercel).
 //
-// Déclenché par le Cron Trigger Cloudflare (wrangler.jsonc : toutes les 5 minutes), il :
-// 1. reprend les projets actifs dont le runner cloud a disparu (verrou expiré, ou heartbeat
-//    absent depuis plus de 3 min) : remis en file, ou en erreur après 3 interruptions ;
-// 2. réveille le workflow GitHub Actions quand des projets attendent :
-//    - aucun projet actif : workflow_dispatch s'il n'y a pas déjà un run actif ;
-//    - runner vivant mais bloqué (projet repris, ou en file depuis plus de 90 s sans verrou
-//      vivant) : annulation du run bloqué puis relance.
+// Déclenché de trois façons :
+// - paresseusement à chaque consultation de l'état d'un projet (/api/projects/:id, /api/status),
+//   au plus une fois par minute (maybeWatchdog) ;
+// - par le cron Vercel quotidien (/api/cron/watchdog) ;
+// - manuellement via POST /api/runner/watchdog (protégé par RUNNER_SECRET).
 //
-// Le runner cloud envoie un heartbeat (/api/runner/ping) toutes les 45 s : un long rendu
-// Remotion n'est donc jamais pris pour un blocage. La reprise a lieu au passage suivant du
-// watchdog (toutes les 5 min, léger retard possible) ; s'y ajoute le démarrage GitHub Actions
-// (2 à 4 min).
+// Il : 1. reprend les projets actifs dont le runner a disparu (verrou expiré ou heartbeat
+// absent depuis plus de 3 min) : remis en file, ou en erreur après 3 interruptions ;
+// 2. réveille la sandbox quand des projets attendent sans runner vivant ;
+// 3. si le runner est vivant (heartbeat frais) mais bloqué (projet repris ou file qui n'avance
+// plus), stoppe la sandbox puis la relance proprement.
 
 import type { Bindings, D1Prepared } from "./env";
 import { RUNNER_STATUSES } from "./constants";
 import { engineState } from "./engine";
-import { cancelActiveWorkflowRuns, triggerRunner, workflowRunnerActive } from "./github";
 import { purgeExpiredNeonKV } from "./neon";
+import { stopSandbox, triggerRunner } from "./sandboxRunner";
 import { getSettings, setSetting } from "./settings";
+import { nowMs } from "./util";
 
 export const MAX_AUTO_ATTEMPTS = 3;
 /** Un projet actif doit aussi être sans mise à jour depuis ce délai pour être repris. */
 const ACTIVE_STALE_MS = 2 * 60 * 1000;
 const FAILED_MSG = "Le moteur de rendu a été interrompu plusieurs fois. Relancez le projet.";
+const WATCHDOG_THROTTLE_MS = 60_000;
+const QUEUED_STALL_MS = 90_000;
 
 export interface WatchdogResult {
   at: number;
@@ -31,7 +33,9 @@ export interface WatchdogResult {
   failed: number;
   queued: number;
   runnerOnline: boolean;
+  /** Toujours null : plus aucun workflow GitHub Actions n'est utilisé (champ conservé pour compatibilité). */
   workflowActive: boolean | null;
+  stopped: boolean;
   dispatched: boolean;
   detail: string;
 }
@@ -99,7 +103,7 @@ export async function requeueStaleProjects(
   return { requeued, failed };
 }
 
-/** Passage du watchdog : reprise des projets bloqués puis réveil du moteur cloud si nécessaire. */
+/** Passage du watchdog : reprise des projets bloqués puis réveil de la sandbox Vercel si nécessaire. */
 export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): Promise<WatchdogResult> {
   const now = opts.now ?? Date.now();
   const engine = engineState(await getSettings(env), now);
@@ -122,44 +126,68 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
     oldest: number | null;
   }>();
   const queuedWaitingMs = queued > 0 ? now - Number(oldestRow?.oldest ?? now) : 0;
-  const runnerStalled = requeued > 0 || queuedWaitingMs >= 90_000;
+  const runnerStalled = requeued > 0 || queuedWaitingMs >= QUEUED_STALL_MS;
 
-  let workflowActive: boolean | null = null;
+  let stopped = false;
   let dispatched = false;
   let detail = "";
-  if (queued === 0) {
-    detail = "file vide";
+  if (queued === 0 && requeued === 0) {
+    // Aucun projet en file : un projet actif sous verrou vivant n'a besoin de personne.
+    detail = activeLive > 0 ? "projet actif (verrou vivant)" : "file vide";
   } else if (runnerOnline && (activeLive > 0 || !runnerStalled)) {
     detail = "runner actif";
   } else {
-    workflowActive = await workflowRunnerActive(env);
-    if (workflowActive === true && runnerStalled && activeLive === 0) {
-      // Runner vivant (heartbeat) mais projet repris : le job est bloqué → on annule le run et on relance.
-      const cancel = await cancelActiveWorkflowRuns(env);
-      if (!cancel.ok) {
-        detail = `run bloqué non annulé : ${cancel.detail || "erreur GitHub"}`;
-      } else {
-        const res = await triggerRunner(env, { force: true });
-        dispatched = res.ok;
-        detail = res.ok ? "run bloqué annulé, workflow relancé" : res.detail || "échec du déclenchement";
-      }
-    } else if (workflowActive === true) {
-      detail = "workflow déjà en cours";
-    } else {
-      const res = await triggerRunner(env, { force: true });
-      dispatched = res.ok;
-      detail = res.ok ? "workflow réveillé" : res.detail || "échec du déclenchement";
+    if (runnerOnline) {
+      // Heartbeat frais mais file bloquée ou projet repris : la sandbox est figée → on la stoppe
+      // (snapshot) puis on relance un worker neuf.
+      await stopSandbox(env);
+      await setSetting(env, "cloud_runner_last_seen", "0").catch(() => undefined);
+      stopped = true;
     }
+    const res = await triggerRunner(env, { force: true });
+    dispatched = res.ok;
+    detail = res.ok
+      ? stopped
+        ? "runner bloqué relancé dans une sandbox neuve"
+        : "moteur Vercel réveillé"
+      : res.detail || "échec du déclenchement";
   }
 
-  const result: WatchdogResult = { at: now, requeued, failed, queued, runnerOnline, workflowActive, dispatched, detail };
+  const result: WatchdogResult = {
+    at: now,
+    requeued,
+    failed,
+    queued,
+    runnerOnline,
+    workflowActive: null,
+    stopped,
+    dispatched,
+    detail,
+  };
   await purgeExpiredNeonKV(env, now).catch((e) => console.error("purge kv_store error", e));
   await setSetting(env, "watchdog_last_run", String(now));
   await setSetting(
     env,
     "watchdog_last_status",
-    JSON.stringify({ requeued, failed, queued, runnerOnline, dispatched, detail }),
+    JSON.stringify({ requeued, failed, queued, runnerOnline, stopped, dispatched, detail }),
   );
   if (dispatched) await setSetting(env, "watchdog_last_dispatch", String(now));
   return result;
+}
+
+/**
+ * Watchdog paresseux : appelé à chaque consultation de l'état d'un projet, il ne s'exécute
+ * qu'une fois par minute (lecture du dernier passage). Toutes les erreurs sont avalées.
+ */
+export async function maybeWatchdog(env: Bindings, minIntervalMs = WATCHDOG_THROTTLE_MS): Promise<WatchdogResult | null> {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'watchdog_last_run'").first<{ value: string }>();
+    const last = Number(row?.value || 0);
+    const now = nowMs();
+    if (last > 0 && now - last < minIntervalMs) return null;
+    return await runWatchdog(env, { now });
+  } catch (e) {
+    console.error("maybeWatchdog", e);
+    return null;
+  }
 }

@@ -14,25 +14,25 @@ export type StyleId =
   | "comic";
 export type EngineId = "remotion" | "hyperframes" | "ffmpeg";
 
-/** Moteurs de rendu : Remotion (habillage motion design 4K, défaut), HyperFrames, FFmpeg. */
+/** Moteurs de rendu : tous exportent au minimum en 2160×3840 (4K vertical). */
 export const ENGINES_META: { id: EngineId; name: string; short: string; desc: string }[] = [
   {
     id: "remotion",
     name: "Remotion Motion 4K",
     short: "Remotion 4K",
-    desc: "Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque), rendu en 2160×3840 puis réduit en 1080×1920. Recommandé.",
+    desc: "Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque), rendu et exporté en 2160×3840 (4K vertical). Recommandé.",
   },
   {
     id: "hyperframes",
     name: "Signature HyperFrames",
     short: "HyperFrames",
-    desc: "Habillage HTML/CSS/GSAP rendu par Chromium. L'ancien moteur signature, conservé.",
+    desc: "Habillage HTML/CSS/GSAP rendu par Chromium puis suréchantillonné en 2160×3840 (4K vertical).",
   },
   {
     id: "ffmpeg",
     name: "Rapide FFmpeg",
     short: "FFmpeg",
-    desc: "Incrustation ASS directe par FFmpeg, plus léger. Idéal pour tester.",
+    desc: "Incrustation ASS directe par FFmpeg sur une base 2160×3840 (4K vertical), plus léger.",
   },
 ];
 
@@ -321,12 +321,13 @@ export interface StatusInfo {
     online: boolean;
     lastSeen: number | null;
     mode?: "cloud";
-    /** Run cloud (GitHub Actions) joignable dans les 3 dernières minutes. */
+    /** Runner cloud (sandbox Vercel) joignable dans les 3 dernières minutes. */
     cloudOnline?: boolean;
   };
   postiz: { configured: boolean; base: string; channels: PostizIntegration[] };
+  /** Dépôt GitHub utilisé uniquement comme stockage des clips (releases publiques). */
   github: { dispatchConfigured: boolean; repo: string };
-  /** Watchdog Cloudflare (Cron Trigger toutes les 5 min) : dernier passage et dernière reprise. */
+  /** Watchdog du moteur cloud : dernier passage et dernière reprise. */
   watchdog?: {
     lastRun: number | null;
     lastDispatch: number | null;
@@ -479,3 +480,60 @@ export const DURATIONS: { id: string; label: string; min: number; max: number }[
   { id: "long", label: "30 – 60 s", min: 30, max: 60 },
   { id: "xl", label: "45 – 75 s", min: 45, max: 75 },
 ];
+
+// ---------------------------------------------------------------------------
+// Agent Clipio : plan d'exécution issu du prompt (Accueil) et de la session
+// ---------------------------------------------------------------------------
+
+export interface AgentPlanInput {
+  prompt?: string;
+  /** Campagne présélectionnée dans l'interface (facultative). */
+  campaignId?: string | null;
+  style?: StyleId | string | null;
+  platform?: PlatformId | string | null;
+  clipCount?: number | null;
+  minDur?: number | null;
+  maxDur?: number | null;
+  language?: string | null;
+  /** Mode automatique : Clipio choisit tout depuis le prompt. */
+  auto?: boolean;
+  /** Des fichiers sont joints à la demande (vidéos, photos, brief). */
+  hasFiles?: boolean;
+  /** Rattacher à la campagne présélectionnée si un seul projet existe. */
+  attachToCampaign?: boolean;
+}
+
+export interface AgentPlan {
+  action: "existing" | "create" | "choose";
+  campaignId?: string;
+  campaignName?: string;
+  /** Nom proposé quand action = "create". */
+  createName?: string;
+  candidates?: { id: string; name: string; status: CampaignStatus }[];
+  create: {
+    name: string;
+    style: StyleId;
+    platform: PlatformId;
+    clipCount: number;
+    minDur: number;
+    maxDur: number;
+    language: string;
+    strict: boolean;
+  };
+  style: StyleId;
+  platform: PlatformId;
+  clipCount: number;
+  minDur: number;
+  maxDur: number;
+  language: string;
+  auto: boolean;
+  strict: boolean;
+  engine: EngineId;
+  styleName?: string;
+  platformLabel?: string;
+  durationLabel?: string;
+  /** Résumé lisible du plan, affiché par Clipio. */
+  summary: string;
+  /** Étapes de la session animée. */
+  steps: string[];
+}

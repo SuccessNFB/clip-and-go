@@ -3,18 +3,13 @@ import { Link, NavLink, Outlet } from "react-router-dom";
 import { api } from "../lib/api";
 import { Icon, Logo } from "../lib/ui";
 import type { StatusInfo } from "../shared/types";
+import { ClipioMascot } from "../components/ClipioMascot";
 
 const NAV = [
   { to: "/studio", label: "Accueil", icon: "home", end: true },
-  { to: "/studio/create", label: "Créer", icon: "sparkles" },
-  { to: "/studio/campaigns", label: "Projets", icon: "layers" },
-  { to: "/studio/projects", label: "Rendus", icon: "folder" },
   { to: "/studio/library", label: "Bibliothèque", icon: "film" },
+  { to: "/studio/campaigns", label: "Projets", icon: "layers" },
 ];
-
-// Barre mobile : cinq entrées lisibles. L'accueil (tableau de bord) reste accessible par le logo
-// en haut à gauche.
-const MOBILE_NAV = NAV.filter((n) => n.to !== "/studio");
 
 export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
   const [status, setStatus] = useState<StatusInfo | null>(null);
@@ -35,7 +30,7 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
   return (
     <div className="studio">
       <aside className="side">
-        <Link to="/" className="side-logo" title="Retour à l'accueil">
+        <Link to="/studio" className="side-logo" title="Accueil du studio">
           <Logo />
         </Link>
         <nav className="side-nav" aria-label="Navigation du studio">
@@ -52,18 +47,17 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
           ))}
         </nav>
         <div className="side-foot">
-          <div className="engine-card">
-            <div className="engine-row">
-              <span className={`dot ${cloudOnline ? "on" : ""}`} />
-              <b>Moteur cloud</b>
-            </div>
-            <span className="engine-state">{cloudOnline ? "En ligne" : "Démarrage à la demande"}</span>
-            <small>
-              {cloudOnline
-                ? "Rendu dans le cloud (GitHub Actions), prêt à créer vos clips."
-                : "Réveillé automatiquement dès qu'un projet est prêt (2 à 4 min)."}
-            </small>
+          <div className="side-engine" title="Le rendu se fait dans le cloud Vercel, à la demande.">
+            <span className={`dot ${cloudOnline ? "on" : ""}`} />
+            <span>{cloudOnline ? "Rendu cloud actif" : "Rendu cloud prêt"}</span>
           </div>
+          <Link to="/studio" className="side-clipio" title="Clipio, votre agent de clipping">
+            <ClipioMascot size="compact" awake={cloudOnline} mood={cloudOnline ? "working" : "idle"} />
+            <span className="side-clipio-text">
+              <b>Clipio</b>
+              <small>{cloudOnline ? "Monte vos clips…" : "Prêt à clipper"}</small>
+            </span>
+          </Link>
           <button className="side-logout" onClick={onLogout}>
             <Icon name="logout" size={17} /> Déconnexion
           </button>
@@ -72,11 +66,11 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
 
       <div className="studio-main">
         <header className="studio-top">
-          <Link to="/studio" className="studio-top-logo" aria-label="Tableau de bord">
+          <Link to="/studio" className="studio-top-logo" aria-label="Accueil du studio">
             <Logo />
           </Link>
-          <Link to="/studio/create" className="btn btn-primary btn-sm">
-            <Icon name="plus" size={15} /> Nouveau
+          <Link to="/studio" className="btn btn-primary btn-sm">
+            <Icon name="plus" size={15} /> Nouveau clip
           </Link>
         </header>
         <main className="studio-content">
@@ -85,7 +79,7 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
       </div>
 
       <nav className="mobile-nav" aria-label="Navigation mobile">
-        {MOBILE_NAV.map((n) => (
+        {NAV.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `mob-link ${isActive ? "active" : ""}`}>
             <Icon name={n.icon} size={20} />
             <span>{n.label}</span>

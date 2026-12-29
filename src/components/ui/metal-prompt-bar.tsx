@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * Spectrum UI — MetalPromptBar
+ * Spectrum UI — MetalPromptBar (adapté CLIP & GO)
  *
  * An AI prompt bar whose send button wears a live liquid-metal ring painted by
  * `metal-fx` (Jakub Antalík, MIT, https://metal.jakubantalik.com). The chips
@@ -9,11 +9,6 @@
  * pick up a soft mirrored glint of the ring — the composer from the metal-fx
  * showcase, wired for React state: auto-growing textarea, Enter to send,
  * Shift+Enter for newlines, and a disabled send state while empty.
- *
- * Dependencies: metal-fx, lucide-react
- *
- * @example
- * <MetalPromptBar onSubmit={(text) => ask(text)} />
  */
 
 import * as React from "react";
@@ -29,6 +24,8 @@ export interface MetalPromptBarProps {
   placeholder?: string;
   /** Pills shown bottom-left; each one reflects the metal ring in dark mode. Default ["Agent", "Auto"] */
   chips?: string[];
+  /** Pills rendues actives (aria-pressed, style plein). */
+  activeChips?: string[];
   /** Metal palette for the send ring. Default "chromatic" */
   preset?: MetalFxPreset;
   /** "auto" follows a `.dark`/`.light` class on <html>, then the OS. Default "auto" */
@@ -37,13 +34,23 @@ export interface MetalPromptBarProps {
    * Fires with the trimmed text on Enter or the send button.
    * Return `false` to reject the text and keep it in the field; otherwise the field clears.
    */
-  onSubmit?: (text: string) => boolean | void;
+  onSubmit?: (text: string) => boolean | void | Promise<boolean | void>;
   /** Fires on every keystroke with the current text (utile pour effacer une erreur) */
   onChange?: (text: string) => void;
   /** Fires when a chip is clicked */
   onChipClick?: (chip: string) => void;
   /** Fires when the paperclip button is clicked (optional) */
   onAttach?: () => void;
+  /** Nombre de fichiers joints (affiché en pastille sur le trombone). */
+  attachCount?: number;
+  /** Texte d'aide à droite (défaut « Entrée pour envoyer »). */
+  hint?: string;
+  /** Mode contrôlé : valeur du champ (si fournie, le parent pilote le texte). */
+  value?: string;
+  /** Change de valeur pour donner le focus au champ (ex. clic sur une suggestion). */
+  focusKey?: number;
+  /** Désactive l'envoi (préparation en cours). */
+  disabled?: boolean;
   /** Marks the field as invalid (aria-invalid) */
   invalid?: boolean;
   /** Id of the element that describes the error (aria-describedby) */
@@ -56,26 +63,53 @@ export interface MetalPromptBarProps {
 export function MetalPromptBar({
   placeholder = "Build anything…",
   chips = ["Agent", "Auto"],
+  activeChips = [],
   preset = "chromatic",
   theme = "auto",
   onSubmit,
   onChange,
   onChipClick,
   onAttach,
+  attachCount = 0,
+  hint,
+  value,
+  focusKey = 0,
+  disabled = false,
   invalid = false,
   describedBy,
   maxRows = 6,
   className,
 }: MetalPromptBarProps) {
   const resolved = useSurfaceTheme(theme);
-  const [text, setText] = React.useState("");
+  const [innerText, setInnerText] = React.useState("");
+  const controlled = value !== undefined;
+  const text = controlled ? value : innerText;
+  const setText = React.useCallback(
+    (next: string) => {
+      if (controlled) onChange?.(next);
+      else setInnerText(next);
+    },
+    [controlled, onChange],
+  );
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
   // Stable refs per chip so MetalFx can paint reflections onto them
   const chipRefs = React.useMemo(
     () => chips.map(() => React.createRef<HTMLButtonElement>()),
     [chips],
   );
-  const canSend = text.trim().length > 0;
+  const [sending, setSending] = React.useState(false);
+  const canSend = text.trim().length > 0 && !disabled && !sending;
+
+  React.useEffect(() => {
+    if (focusKey > 0 && textareaRef.current) {
+      textareaRef.current.focus();
+      resize(textareaRef.current);
+    }
+  }, [focusKey]);
+
+  React.useEffect(() => {
+    if (controlled && textareaRef.current) resize(textareaRef.current);
+  }, [controlled, text]);
 
   const resize = (el: HTMLTextAreaElement) => {
     el.style.height = "0px";
@@ -85,17 +119,28 @@ export function MetalPromptBar({
 
   const submit = () => {
     if (!canSend) return;
-    const accepted = onSubmit?.(text.trim());
-    if (accepted === false) {
-      textareaRef.current?.focus();
+    const finish = (accepted: boolean | void) => {
+      if (accepted === false) {
+        textareaRef.current?.focus();
+        return;
+      }
+      setText("");
+      const el = textareaRef.current;
+      if (el) resize(el);
+    };
+    const result = onSubmit?.(text.trim());
+    if (result && typeof (result as Promise<boolean | void>).then === "function") {
+      setSending(true);
+      void (result as Promise<boolean | void>).then(
+        (accepted) => {
+          setSending(false);
+          finish(accepted);
+        },
+        () => setSending(false),
+      );
       return;
     }
-    setText("");
-    const el = textareaRef.current;
-    if (el) {
-      el.value = "";
-      resize(el);
-    }
+    finish(result as boolean | void);
   };
 
   return (
@@ -108,10 +153,10 @@ export function MetalPromptBar({
         aria-label="Zone de saisie"
         aria-invalid={invalid || undefined}
         aria-describedby={describedBy}
+        disabled={disabled}
         onChange={(event) => {
-          const value = event.target.value;
-          setText(value);
-          onChange?.(value);
+          const next = event.target.value;
+          setText(next);
           resize(event.target);
         }}
         onKeyDown={(event) => {
@@ -125,24 +170,30 @@ export function MetalPromptBar({
       <div className="mpb-row">
         <button
           type="button"
-          aria-label="Joindre une vidéo"
-          className="mpb-icon-btn"
+          aria-label="Joindre des vidéos, photos ou briefs"
+          title="Joindre des vidéos, photos ou briefs"
+          className="mpb-icon-btn mpb-attach"
           onClick={() => onAttach?.()}
         >
           <Paperclip size={16} strokeWidth={2} />
+          {attachCount > 0 && <span className="mpb-attach-count">{attachCount}</span>}
         </button>
-        {chips.map((chip, index) => (
-          <button
-            key={chip}
-            ref={chipRefs[index]}
-            type="button"
-            onClick={() => onChipClick?.(chip)}
-            className="mpb-chip"
-          >
-            {chip}
-          </button>
-        ))}
-        <span className="mpb-hint">Enter to send</span>
+        {chips.map((chip, index) => {
+          const active = activeChips.includes(chip);
+          return (
+            <button
+              key={chip}
+              ref={chipRefs[index]}
+              type="button"
+              onClick={() => onChipClick?.(chip)}
+              className={cn("mpb-chip", active && "is-active")}
+              aria-pressed={active}
+            >
+              {chip}
+            </button>
+          );
+        })}
+        <span className="mpb-hint">{hint ?? "Entrée pour envoyer"}</span>
         <MetalFx
           variant="circle"
           preset={preset}

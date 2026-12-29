@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { engineLabel, type Clip, type ClipWithProject } from "../shared/types";
 import { api, ApiError } from "../lib/api";
 import { Icon, Modal, ScoreBadge, Spinner, copyText, formatDate, formatDuration, useToast } from "../lib/ui";
+import VideoPlayer from "./ui/video-player";
 
 function ScoreBar({ label, value }: { label: string; value?: number }) {
   const v = Math.max(0, Math.min(100, Math.round(value ?? 0)));
@@ -118,7 +119,7 @@ export default function ClipModal({
       <div className="clip-modal">
         <div className="cm-player">
           {clip.videoUrl ? (
-            <video className="cm-video" src={clip.videoUrl} poster={clip.coverUrl || undefined} controls playsInline preload="metadata" />
+            <VideoPlayer src={clip.videoUrl} poster={clip.coverUrl || undefined} compact className="vp-clip" />
           ) : (
             <div className="cm-novid">
               <Spinner size={22} />

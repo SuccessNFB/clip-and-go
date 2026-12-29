@@ -1,10 +1,10 @@
-// Rendu d'un clip : base 1080x1920 (FFmpeg) + habillage :
-// - Remotion (motion design sur mesure, rendu 4K supersamplé → 1080x1920) — moteur recommandé ;
-// - HyperFrames (HTML/CSS/GSAP) — moteur Signature historique ;
+// Rendu d'un clip en 4K vertical minimum (2160×3840) : base FFmpeg 4K + habillage :
+// - Remotion (motion design sur mesure, images 4K composées sans redescendre) — moteur recommandé ;
+// - HyperFrames (HTML/CSS/GSAP, rendu 1080×1920 puis suréchantillonné lanczos en 2160×3840) ;
 // - secours FFmpeg/ASS. Utilisé par runner/worker.mjs et test-local.mjs.
 
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { run } from "./proc.mjs";
@@ -15,6 +15,11 @@ export { run };
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const RUNNER_DIR = path.resolve(__dirname, "..");
 const HF_BIN = path.join(RUNNER_DIR, "node_modules", ".bin", "hyperframes");
+
+/** Format de sortie des clips : 4K vertical (2160×3840) minimum. */
+export const OUT_W = 2160;
+export const OUT_H = 3840;
+const OUT_FPS = 30;
 
 export const STYLE_TOKENS = {
   neon: {
@@ -351,24 +356,26 @@ export async function probe(file) {
 }
 
 // ---------------------------------------------------------------------------
-// Découpage + recadrage 1080x1920
+// Découpage + recadrage 4K vertical (2160×3840)
 // ---------------------------------------------------------------------------
 
 export async function prepareBaseClip({ source, meta, start, end, out, log = () => {} }) {
   const duration = Math.max(1, end - start);
   const ratio = meta.width / meta.height;
   const layout = ratio < 0.85 ? "cover" : "blur";
+  const W = OUT_W;
+  const H = OUT_H;
+  const FG_H = 2480; // hauteur du cadre source en mode fond flouté (ratio 4K)
 
   let filter;
   if (layout === "cover") {
-    filter =
-      "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,fps=30,setsar=1,format=yuv420p[v]";
+    filter = `[0:v]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${OUT_FPS},setsar=1,format=yuv420p[v]`;
   } else {
     filter =
-      "[0:v]split=2[bgsrc][fgsrc];" +
-      "[bgsrc]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=30:2,eq=brightness=-0.2:saturation=0.92[bgt];" +
-      "[fgsrc]scale=1080:1240:force_original_aspect_ratio=decrease:force_divisible_by=2[fgt];" +
-      "[bgt][fgt]overlay=x=(W-w)/2:y=(H-h)/2-60,fps=30,setsar=1,format=yuv420p[v]";
+      `[0:v]split=2[bgsrc][fgsrc];` +
+      `[bgsrc]scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},boxblur=60:2,eq=brightness=-0.2:saturation=0.92[bgt];` +
+      `[fgsrc]scale=${W}:${FG_H}:force_original_aspect_ratio=decrease:force_divisible_by=2[fgt];` +
+      `[bgt][fgt]overlay=x=(W-w)/2:y=(H-h)/2-120,fps=${OUT_FPS},setsar=1,format=yuv420p[v]`;
   }
 
   const args = [
@@ -393,13 +400,13 @@ export async function prepareBaseClip({ source, meta, start, end, out, log = () 
     "-preset",
     "veryfast",
     "-crf",
-    "20",
+    "18",
     "-pix_fmt",
     "yuv420p",
     "-c:a",
     "aac",
     "-b:a",
-    "160k",
+    "192k",
     "-ar",
     "48000",
     "-ac",
@@ -412,9 +419,9 @@ export async function prepareBaseClip({ source, meta, start, end, out, log = () 
     "+faststart",
     out,
   ];
-  log(`base clip ${start.toFixed(2)}→${end.toFixed(2)} (${layout})`);
+  log(`base clip 4K ${start.toFixed(2)}→${end.toFixed(2)} (${layout}, ${W}×${H})`);
   await run("ffmpeg", args);
-  return { layout, duration };
+  return { layout, duration, width: W, height: H };
 }
 
 export async function extractCover(clipPath, out, duration) {
@@ -982,12 +989,41 @@ ${events.join("\n")}
 export async function renderWithFfmpeg({ base, out, ass, tmpDir, log = () => {} }) {
   const assPath = path.join(tmpDir, "subs.ass");
   await writeFile(assPath, ass, "utf8");
+  // La base est en 2160×3840 : libass met le script ASS (PlayRes 1080×1920) à l'échelle 4K.
   await run(
     "ffmpeg",
-    ["-y", "-hide_banner", "-loglevel", "error", "-i", base, "-vf", "ass=subs.ass", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", out],
+    ["-y", "-hide_banner", "-loglevel", "error", "-i", base, "-vf", "ass=subs.ass", "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", out],
     { cwd: tmpDir },
   );
-  log("ffmpeg/ass ok");
+  log(`ffmpeg/ass ${OUT_W}×${OUT_H} ok`);
+}
+
+/** Suréchantillonne un rendu (ex. HyperFrames 1080×1920) en 4K vertical lanczos. */
+async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => {} } = {}) {
+  await run("ffmpeg", [
+    "-y",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-i",
+    input,
+    "-vf",
+    `scale=${OUT_W}:${OUT_H}:flags=lanczos,setsar=1,format=yuv420p`,
+    "-c:v",
+    "libx264",
+    "-preset",
+    preset,
+    "-crf",
+    String(crf),
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "copy",
+    "-movflags",
+    "+faststart",
+    out,
+  ]);
+  log(`suréchantillonnage ${OUT_W}×${OUT_H} (lanczos) ok`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1029,7 +1065,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
 
   if (engine === "remotion") {
     // Habillage motion design Remotion : images PNG transparentes rendues en 2160×3840
-    // (scale 2 = 4K graphique), réduites en 1080×1920 (lanczos) puis composées sur la vidéo de base.
+    // (scale 2 = 4K graphique) puis composées sur la base 4K, sans redescendre.
     try {
       const res = await renderOverlayWithRemotion({
         base: baseUsed,
@@ -1078,8 +1114,13 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         layout,
       });
       await writeFile(path.join(compDir, "index.html"), html, "utf8");
-      await renderWithHyperframes({ compDir, out: finalOut, log, quality });
-      if (!existsSync(finalOut)) throw new Error("HyperFrames n'a pas produit de fichier de sortie");
+      // La composition HyperFrames rend en 1080×1920 : on suréchantillonne en 2160×3840.
+      const hfRaw = path.join(workDir, `hf-${idx}.mp4`);
+      await renderWithHyperframes({ compDir, out: hfRaw, log, quality });
+      if (!existsSync(hfRaw)) throw new Error("HyperFrames n'a pas produit de fichier de sortie");
+      await upscaleTo4k(hfRaw, finalOut, { log });
+      await rm(hfRaw, { force: true }).catch(() => {});
+      if (!existsSync(finalOut)) throw new Error("Suréchantillonnage 4K de HyperFrames impossible");
       rendered = true;
     } catch (e) {
       lastError = e;

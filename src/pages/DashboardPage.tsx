@@ -1,983 +1,945 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
-import { api } from "../lib/api";
-import { Icon, STATUS_LABELS, formatDuration, timeAgo } from "../lib/ui";
-import {
-  ACTIVE_CLIP_STATUSES,
-  PLATFORMS,
-  STYLES,
-  engineShort,
-  type Campaign,
-  type ClipWithProject,
-  type PlatformId,
-  type Project,
-  type StatusInfo,
-  type StyleId,
-} from "../shared/types";
-import "../dashboard.css";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { api, ApiError, uploadCampaignFile, type SettingsResponse } from "../lib/api";
+import { useToast } from "../lib/ui";
+import type { AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
+import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
+import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
+import { ClipioMascot } from "../components/ClipioMascot";
+import { ClipioCompanion } from "../components/ClipioCompanion";
+import { Check, Copy, FileText, Film, Image as ImageIcon, Plus, Sparkles, X } from "lucide-react";
 
-// Chargée à la demande : metal-fx (~120 Ko) ne part pas dans le bundle de la landing.
-const MetalPromptBar = React.lazy(() =>
-  import("../components/ui/metal-prompt-bar").then((mod) => ({ default: mod.MetalPromptBar })),
-);
+type AttachKind = "video" | "photo" | "brief" | "file";
 
-// ---------------------------------------------------------------------------
-// Tableau de bord CLIP & GO — page d'accueil du studio, dans la direction
-// éditoriale de la landing page (crème, terre cuite, verre dépoli).
-// Référence de structure : maquette « AI Assistant » (rail, barre haute,
-// modes, composer, raccourcis, activité récente) — revisitée avec de vraies
-// données du studio, des parcours réels et une mise en page fluide.
-// ---------------------------------------------------------------------------
+interface Attachment {
+  id: string;
+  file: File;
+  kind: AttachKind;
+  preview?: string;
+}
 
-type StyleVars = React.CSSProperties & Record<`--${string}`, string | number>;
-type Mode = "assistant" | "overview";
-type Tone = "ok" | "run" | "err" | "muted" | "warn";
+interface PrepState {
+  title: string;
+  message: string;
+  pct: number;
+  files: { key: string; name: string; kind: AttachKind; pct: number }[];
+}
 
-const NAV = [
-  { to: "/studio", label: "Accueil", icon: "home", end: true },
-  { to: "/studio/create", label: "Créer", icon: "sparkles" },
-  { to: "/studio/campaigns", label: "Projets", icon: "layers" },
-  { to: "/studio/projects", label: "Rendus", icon: "folder" },
-  { to: "/studio/library", label: "Bibliothèque", icon: "film" },
+const SUGGESTIONS = [
+  "Crée 5 clips viraux pour ces vidéos",
+  "Fais 3 clips de 30 à 60 s en style podcast",
+  "Tire les meilleurs moments pour le projet Interview",
+  "Clips TikTok style néon, 20 à 45 secondes",
 ];
 
-const PLATFORM_SHORT: Record<string, string> = { tiktok: "TikTok", reels: "Reels", shorts: "Shorts" };
+const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi|mts|3gp)$/i;
+const PHOTO_EXT = /\.(jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i;
+const BRIEF_EXT = /\.(txt|md|markdown|pdf|doc|docx|rtf|odt)$/i;
 
-function LogoMark() {
-  return (
-    <svg viewBox="0 0 40 40" aria-hidden="true">
-      <rect width="40" height="40" rx="13" fill="#3b2116" />
-      <path d="M15.8 12.3 28.6 20l-12.8 7.7V12.3Z" fill="#f6f0e7" />
-      <circle cx="31.2" cy="9" r="4" fill="#d8673a" stroke="#f6f0e7" strokeWidth="1.4" />
-    </svg>
-  );
+function kindOf(file: File): AttachKind {
+  const type = file.type || "";
+  if (type.startsWith("video/") || VIDEO_EXT.test(file.name)) return "video";
+  if (type.startsWith("image/") || PHOTO_EXT.test(file.name)) return "photo";
+  if (type.startsWith("text/") || BRIEF_EXT.test(file.name)) return "brief";
+  return "file";
 }
 
-// Tuile de style aux couleurs de la landing (crème, encre brune, terre cuite) :
-// remplace l'ancienne pastille noire/lime du studio.
-function StyleTile({ size = 30 }: { size?: number }) {
-  return (
-    <span className="db-sw" style={{ width: size, height: size }} aria-hidden="true">
-      <span className="db-sw-aa">Aa</span>
-      <span className="db-sw-dot" />
-    </span>
-  );
+function kindLabel(kind: AttachKind): string {
+  if (kind === "video") return "Vidéo";
+  if (kind === "photo") return "Photo";
+  if (kind === "brief") return "Brief";
+  return "Fichier";
 }
 
-function projectTone(p: Project): { tone: Tone; label: string } {
-  if (p.status === "done") return { tone: "ok", label: "Prêts à publier" };
-  if (p.status === "error") return { tone: "err", label: "Erreur" };
-  return { tone: "run", label: p.stage || STATUS_LABELS[p.status] || "En cours" };
+function humanSize(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} Go`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} Ko`;
+  return `${bytes} o`;
 }
 
-function campaignTone(c: Campaign): { tone: Tone; label: string } {
-  if (c.status === "done") return { tone: "ok", label: "Terminée" };
-  if (c.status === "error") return { tone: "err", label: "Erreur" };
-  if (c.status === "generating") return { tone: "run", label: "Génération" };
-  return { tone: "muted", label: "Brouillon" };
+function errMessage(e: unknown): string {
+  return e instanceof ApiError ? e.message : (e as Error)?.message || "Une erreur est survenue.";
 }
 
-function engineInfo(status: StatusInfo | null, failed = false): { tone: Tone; label: string; detail: string } {
-  if (!status) {
-    return failed
-      ? { tone: "muted", label: "Moteur indisponible", detail: "Impossible de lire l'état du moteur pour le moment." }
-      : { tone: "muted", label: "Moteur…", detail: "" };
-  }
-  return status.runner.online
-    ? { tone: "ok", label: "Moteur cloud en ligne", detail: "Rendu dans le cloud (GitHub Actions), prêt à créer vos clips." }
-    : { tone: "muted", label: "Moteur cloud en veille", detail: "Réveillé automatiquement dès qu'un projet est prêt (2 à 4 min)." };
-}
-
-function todayLabel(): string {
-  const now = new Date();
-  const raw = new Intl.DateTimeFormat("fr-FR", { weekday: "long", day: "numeric", month: "long" }).format(now);
-  return raw.charAt(0).toUpperCase() + raw.slice(1);
-}
-
-function greetingLabel(): string {
-  const h = new Date().getHours();
-  return h >= 18 || h < 5 ? "Bonsoir" : "Bonjour";
-}
-
-function SkeletonRows({ n = 3 }: { n?: number }) {
-  return (
-    <div aria-hidden="true">
-      {Array.from({ length: n }).map((_, i) => (
-        <div key={i} className="db-skel" />
-      ))}
-    </div>
-  );
-}
-
-function NoResult({ query, onClear }: { query: string; onClear: () => void }) {
-  return (
-    <div className="db-empty">
-      <span className="db-empty-ico"><Icon name="search" size={20} /></span>
-      <b>Aucun résultat pour « {query.trim()} »</b>
-      <p>Essayez un autre mot-clé ou effacez la recherche.</p>
-      <button type="button" className="db-empty-btn" onClick={onClear}>Effacer la recherche</button>
-    </div>
-  );
-}
-
-function EmptyBlock({
-  icon,
-  title,
-  text,
-  to,
-  cta,
-}: {
-  icon: string;
-  title: string;
-  text: string;
-  to: string;
-  cta: string;
-}) {
-  return (
-    <div className="db-empty">
-      <span className="db-empty-ico"><Icon name={icon} size={20} /></span>
-      <b>{title}</b>
-      <p>{text}</p>
-      <Link to={to} className="db-empty-link">
-        <Icon name="plus" size={14} /> {cta}
-      </Link>
-    </div>
-  );
-}
-
-function ErrorBlock({ label, onRetry }: { label: string; onRetry: () => void }) {
-  return (
-    <div className="db-empty">
-      <span className="db-empty-ico"><Icon name="alert" size={20} /></span>
-      <b>{label}</b>
-      <p>Vérifiez votre connexion puis réessayez.</p>
-      <button type="button" className="db-empty-btn" onClick={onRetry}>Réessayer</button>
-    </div>
-  );
-}
-
-function ProjectRows({ items, loading, failed, query, onClear, onRetry }: { items: Project[]; loading: boolean; failed: boolean; query: string; onClear: () => void; onRetry: () => void }) {
-  if (loading) return <SkeletonRows n={3} />;
-  if (failed && items.length === 0) return <ErrorBlock label="Impossible de charger les projets" onRetry={onRetry} />;
-  if (items.length === 0) {
-    if (query.trim()) return <NoResult query={query} onClear={onClear} />;
-    return (
-      <EmptyBlock
-        icon="folder"
-        title="Aucun projet pour le moment"
-        text="Collez un lien vidéo pour générer vos premiers clips."
-        to="/studio/create"
-        cta="Créer mon premier clip"
-      />
-    );
-  }
-  return (
-    <ul className="db-list">
-      {items.map((p) => {
-        const st = projectTone(p);
-        const active = ACTIVE_CLIP_STATUSES.includes(p.status);
-        return (
-          <li key={p.id}>
-            <Link to={`/studio/projects/${p.id}`} className="db-row">
-              <StyleTile size={38} />
-              <span className="db-row-main">
-                <span className="db-row-title">{p.title}</span>
-                <span className="db-row-meta">
-                  {PLATFORM_SHORT[p.platform] || p.platform} · {p.clipsCount ?? 0}/{p.clipCount} clips · {engineShort(p.engine)} · {timeAgo(p.createdAt)}
-                </span>
-                {active && (
-                  <span className="db-row-progress" aria-hidden="true">
-                    <i style={{ width: `${Math.max(4, Math.min(100, p.progress))}%` }} />
-                  </span>
-                )}
-              </span>
-              <span className="db-row-side">
-                <span className={`db-status db-status-${st.tone}`}><i aria-hidden="true" />{st.label}</span>
-                {active && <b className="db-row-pct">{p.progress}%</b>}
-              </span>
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-function ClipRows({ items, loading, failed, query, onClear, onRetry }: { items: ClipWithProject[]; loading: boolean; failed: boolean; query: string; onClear: () => void; onRetry: () => void }) {
-  if (loading) return <SkeletonRows n={3} />;
-  if (failed && items.length === 0) return <ErrorBlock label="Impossible de charger les clips" onRetry={onRetry} />;
-  if (items.length === 0) {
-    if (query.trim()) return <NoResult query={query} onClear={onClear} />;
-    return (
-      <EmptyBlock
-        icon="film"
-        title="Aucun clip rendu pour l'instant"
-        text="Vos clips apparaîtront ici dès la fin d'un rendu."
-        to="/studio/create"
-        cta="Lancer un clip"
-      />
-    );
-  }
-  return (
-    <ul className="db-list">
-      {items.map((c) => {
-        const sec = c.durationSec || Math.max(0, Math.round(c.endSec - c.startSec));
-        return (
-          <li key={c.id}>
-            <Link to="/studio/library" className="db-row">
-              <span className="db-thumb db-thumb-ph" aria-hidden="true"><Icon name="play" size={14} /></span>
-              <span className="db-row-main">
-                <span className="db-row-title">{c.title}</span>
-                <span className="db-row-meta">
-                  {c.projectTitle || "Clip"} · {formatDuration(sec)} · {timeAgo(c.createdAt)}
-                </span>
-              </span>
-              <span className="db-row-side">
-                <span className="db-score" title="Score hook-first">
-                  <Icon name="bolt" size={12} /> {c.score}
-                </span>
-              </span>
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-function CampaignRows({ items, loading, failed, query, onClear, onRetry }: { items: Campaign[]; loading: boolean; failed: boolean; query: string; onClear: () => void; onRetry: () => void }) {
-  if (loading) return <SkeletonRows n={3} />;
-  if (failed && items.length === 0) return <ErrorBlock label="Impossible de charger les projets" onRetry={onRetry} />;
-  if (items.length === 0) {
-    if (query.trim()) return <NoResult query={query} onClear={onClear} />;
-    return (
-      <EmptyBlock
-        icon="layers"
-        title="Aucun projet pour le moment"
-        text="Rangez vos vidéos et votre brief dans un projet : un clic crée les clips."
-        to="/studio/campaigns/new"
-        cta="Créer un projet"
-      />
-    );
-  }
-  return (
-    <ul className="db-list">
-      {items.map((c) => {
-        const st = campaignTone(c);
-        return (
-          <li key={c.id}>
-            <Link to={`/studio/campaigns/${c.id}`} className="db-row">
-              <span className="db-thumb db-thumb-ph" aria-hidden="true"><Icon name="layers" size={15} /></span>
-              <span className="db-row-main">
-                <span className="db-row-title">{c.name}</span>
-                <span className="db-row-meta">
-                  {typeof c.rawVideos === "number" ? `${c.rawVideos} rush${c.rawVideos > 1 ? "s" : ""} · ` : ""}
-                  {timeAgo(c.updatedAt)}
-                </span>
-              </span>
-              <span className="db-row-side">
-                <span className={`db-status db-status-${st.tone}`}><i aria-hidden="true" />{st.label}</span>
-              </span>
-            </Link>
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
-
-export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
+export default function DashboardPage() {
   const navigate = useNavigate();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const toast = useToast();
 
-  const [status, setStatus] = useState<StatusInfo | null>(null);
-  const [projects, setProjects] = useState<Project[] | null>(null);
-  const [clips, setClips] = useState<ClipWithProject[] | null>(null);
-  const [campaigns, setCampaigns] = useState<Campaign[] | null>(null);
-  const [loadError, setLoadError] = useState("");
-  const [failed, setFailed] = useState({ status: false, projects: false, clips: false, campaigns: false });
-  const [reloadKey, setReloadKey] = useState(0);
+  const [prompt, setPrompt] = useState("");
+  const [auto, setAuto] = useState(true);
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [focusKey, setFocusKey] = useState(0);
+  const [campaigns, setCampaigns] = useState<Campaign[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const [limits, setLimits] = useState({ maxUploadMb: 400, maxSourceMin: 45 });
 
-  const [mode, setMode] = useState<Mode>("assistant");
-  const [query, setQuery] = useState("");
-  const [drawerOpen, setDrawerOpen] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
-
-  // Barre de prompt MetalPromptBar : le texte (lien vidéo) + les réglages sont transmis à la page de création.
+  // Réglages manuels (utilisés quand le mode auto est désactivé)
+  const [projectChoice, setProjectChoice] = useState<string>("auto");
+  const [newProjectName, setNewProjectName] = useState("");
   const [style, setStyle] = useState<StyleId>("neon");
   const [platform, setPlatform] = useState<PlatformId>("tiktok");
-  const [formError, setFormError] = useState("");
-  const [promptNotice, setPromptNotice] = useState("");
+  const [clipCount, setClipCount] = useState(5);
+  const [durationIdx, setDurationIdx] = useState(1);
+  const [language, setLanguage] = useState("auto");
+  const [options, setOptions] = useState({ captions: true, hook: true, progress: true, watermark: true });
 
-  // Le message de confirmation des puces s'efface seul.
-  useEffect(() => {
-    if (!promptNotice) return;
-    const timer = window.setTimeout(() => setPromptNotice(""), 2800);
-    return () => window.clearTimeout(timer);
-  }, [promptNotice]);
+  // Agent Clipio
+  const [plan, setPlan] = useState<AgentPlan | null>(null);
+  const [planLoading, setPlanLoading] = useState(false);
+  const [clipioOpen, setClipioOpen] = useState(false);
+  const [chooser, setChooser] = useState<{ plan: AgentPlan; text: string } | null>(null);
+  const [chooserName, setChooserName] = useState("");
+  const [prep, setPrep] = useState<PrepState | null>(null);
+  const [error, setError] = useState("");
 
-  // Fond clair de la landing : on bascule le thème global pendant l'affichage.
-  useEffect(() => {
-    const html = document.documentElement;
-    html.classList.add("db-html");
-    document.body.classList.add("db-body");
-    const theme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    const prevTheme = theme?.content;
-    if (theme) theme.content = "#f6f0e7";
-    const prevTitle = document.title;
-    document.title = "Tableau de bord — CLIP & GO by SuccessNFB";
-    return () => {
-      html.classList.remove("db-html");
-      document.body.classList.remove("db-body");
-      if (theme && prevTheme !== undefined) theme.content = prevTheme;
-      document.title = prevTitle;
-    };
-  }, []);
+  // Cookies YouTube
+  const [showYt, setShowYt] = useState(false);
+  const [ytText, setYtText] = useState("");
+  const [ytBusy, setYtBusy] = useState(false);
 
-  // Données réelles du studio : statut du moteur, rendus, clips, projets.
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentsRef = useRef<Attachment[]>([]);
+  attachmentsRef.current = attachments;
+
   useEffect(() => {
     let alive = true;
-    const load = async () => {
-      const [st, pj, cl, cp] = await Promise.allSettled([
-        api.status(),
-        api.projects.list(),
-        api.clips.list(),
-        api.campaigns.list(),
-      ]);
-      if (!alive) return;
-      const nextFailed = {
-        status: st.status !== "fulfilled",
-        projects: pj.status !== "fulfilled",
-        clips: cl.status !== "fulfilled",
-        campaigns: cp.status !== "fulfilled",
-      };
-      if (st.status === "fulfilled") setStatus(st.value);
-      if (pj.status === "fulfilled") setProjects(pj.value.projects);
-      else setProjects((prev) => prev ?? []);
-      if (cl.status === "fulfilled") setClips(cl.value.clips);
-      else setClips((prev) => prev ?? []);
-      if (cp.status === "fulfilled") setCampaigns(cp.value.campaigns);
-      else setCampaigns((prev) => prev ?? []);
-      setFailed(nextFailed);
-      const failures = Object.values(nextFailed).filter(Boolean).length;
-      setLoadError(
-        failures === 0
-          ? ""
-          : failures === 4
-            ? "Impossible de charger vos données pour le moment. Vérifiez votre connexion puis réessayez."
-            : "Une partie de vos données n'a pas pu être rechargée. Le reste du tableau de bord reste à jour.",
-      );
-    };
-    void load();
-    const t = window.setInterval(() => void load(), 12000);
+    api.campaigns.list().then((r) => alive && setCampaigns(r.campaigns)).catch(() => undefined);
+    api.projects.list().then((r) => alive && setProjects(r.projects)).catch(() => undefined);
+    api.settings.get().then((s) => alive && setSettings(s)).catch(() => undefined);
+    api.status().then((s) => alive && setLimits({ maxUploadMb: s.limits.maxUploadMb, maxSourceMin: s.limits.maxSourceMin })).catch(() => undefined);
     return () => {
       alive = false;
-      window.clearInterval(t);
     };
-  }, [reloadKey]);
-
-  const retry = useCallback(() => {
-    setStatus(null);
-    setProjects(null);
-    setClips(null);
-    setCampaigns(null);
-    setFailed({ status: false, projects: false, clips: false, campaigns: false });
-    setLoadError("");
-    setReloadKey((k) => k + 1);
   }, []);
 
-  // Menu mobile : Échap, verrou de défilement, contenu de fond inerte, focus
-  // dans le tiroir et fermeture automatique au retour en desktop.
-  useLayoutEffect(() => {
-    if (!drawerOpen) return;
-    const root = rootRef.current;
-    if (!root) return;
-    const drawer = root.querySelector<HTMLElement>(".db-drawer");
-    const burger = root.querySelector<HTMLButtonElement>(".db-burger");
-    const stage = root.querySelector<HTMLElement>(".db-stage");
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    if (stage) (stage as HTMLElement & { inert: boolean }).inert = true;
-    // React restaure le focus d'avant le commit à la fin de celui-ci : on diffère
-    // donc le focus d'une microtâche pour qu'il soit bien appliqué au tiroir.
-    let active = true;
-    queueMicrotask(() => {
-      if (active) drawer?.querySelector<HTMLElement>("a, button")?.focus();
-    });
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setDrawerOpen(false);
-    };
-    const desktop = window.matchMedia("(min-width: 861px)");
-    const onDesktop = () => {
-      if (desktop.matches) setDrawerOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    desktop.addEventListener("change", onDesktop);
-    return () => {
-      active = false;
-      document.body.style.overflow = prevOverflow;
-      if (stage) (stage as HTMLElement & { inert: boolean }).inert = false;
-      // Même raison : le focus revient au bouton menu après la restauration de React.
-      queueMicrotask(() => burger?.focus());
-      window.removeEventListener("keydown", onKey);
-      desktop.removeEventListener("change", onDesktop);
-    };
-  }, [drawerOpen]);
-
-  // Menu du compte : fermeture au clic extérieur et avec Échap.
   useEffect(() => {
-    if (!accountOpen) return;
-    const onDown = (e: MouseEvent) => {
-      const wrap = rootRef.current?.querySelector(".db-account-wrap");
-      if (wrap && !wrap.contains(e.target as Node)) setAccountOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setAccountOpen(false);
-        rootRef.current?.querySelector<HTMLButtonElement>(".db-account")?.focus();
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
+      for (const a of attachmentsRef.current) if (a.preview) URL.revokeObjectURL(a.preview);
     };
-  }, [accountOpen]);
+  }, []);
 
-  const sortedProjects = useMemo(
-    () => [...(projects ?? [])].sort((a, b) => b.createdAt - a.createdAt),
+  const latestProject = useMemo(() => projects.find((p) => p.sourceType === "campaign") || projects[0] || null, [projects]);
+  const activeProject = useMemo(
+    () => projects.find((p) => ["uploading", "queued", "claimed", "downloading", "transcribing", "analyzing", "rendering"].includes(p.status)),
     [projects],
   );
-  const sortedClips = useMemo(() => [...(clips ?? [])].sort((a, b) => b.createdAt - a.createdAt), [clips]);
-  const sortedCampaigns = useMemo(
-    () => [...(campaigns ?? [])].sort((a, b) => b.updatedAt - a.updatedAt),
-    [campaigns],
+
+  // --- Pièces jointes ---
+  const addFiles = useCallback(
+    (list: FileList | File[]) => {
+      const files = Array.from(list);
+      if (!files.length) return;
+      setError("");
+      const next: Attachment[] = [];
+      let skipped = 0;
+      for (const file of files) {
+        const kind = kindOf(file);
+        if (kind === "video" && file.size > limits.maxUploadMb * 1024 * 1024) {
+          skipped++;
+          continue;
+        }
+        if (file.size === 0) {
+          skipped++;
+          continue;
+        }
+        const preview = kind === "video" || kind === "photo" ? URL.createObjectURL(file) : undefined;
+        next.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, file, kind, preview });
+      }
+      if (skipped) toast(`${skipped} fichier(s) ignoré(s) (vide ou supérieur à ${limits.maxUploadMb} Mo).`, "error");
+      setAttachments((prev) => [...prev, ...next]);
+      setFocusKey((k) => k + 1);
+    },
+    [limits.maxUploadMb, toast],
   );
 
-  const q = query.trim().toLowerCase();
-  const match = useCallback(
-    (...fields: (string | null | undefined)[]) => !q || fields.some((f) => (f || "").toLowerCase().includes(q)),
-    [q],
-  );
-  const fProjects = useMemo(
-    () => sortedProjects.filter((p) => match(p.title, p.style, PLATFORM_SHORT[p.platform])),
-    [sortedProjects, match],
-  );
-  const fClips = useMemo(() => sortedClips.filter((c) => match(c.title, c.projectTitle)), [sortedClips, match]);
-  const fCampaigns = useMemo(() => sortedCampaigns.filter((c) => match(c.name)), [sortedCampaigns, match]);
+  const removeAttachment = (id: string) => {
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.preview) URL.revokeObjectURL(target.preview);
+      return prev.filter((a) => a.id !== id);
+    });
+  };
 
-  const dist = useMemo(() => {
-    const list = projects ?? [];
-    return {
-      total: list.length,
-      done: list.filter((p) => p.status === "done").length,
-      active: list.filter((p) => ACTIVE_CLIP_STATUSES.includes(p.status)).length,
-      error: list.filter((p) => p.status === "error").length,
+  // --- Aperçu du plan (debounce) ---
+  const planInput = useMemo(
+    () => ({
+      prompt: prompt.trim(),
+      auto,
+      campaignId: projectChoice !== "auto" && projectChoice !== "new" ? projectChoice : null,
+      style: auto ? null : style,
+      platform: auto ? null : platform,
+      clipCount: auto ? null : clipCount,
+      minDur: auto ? null : DURATIONS[durationIdx].min,
+      maxDur: auto ? null : DURATIONS[durationIdx].max,
+      language: auto ? null : language,
+      hasFiles: attachments.length > 0,
+      attachToCampaign: projectChoice !== "auto" && projectChoice !== "new",
+    }),
+    [prompt, auto, projectChoice, style, platform, clipCount, durationIdx, language, attachments.length],
+  );
+
+  useEffect(() => {
+    const text = planInput.prompt;
+    if (!text && !planInput.hasFiles) {
+      setPlan(null);
+      return;
+    }
+    let alive = true;
+    setPlanLoading(true);
+    const t = window.setTimeout(() => {
+      api.agent
+        .plan(planInput)
+        .then((r) => {
+          if (!alive) return;
+          let p = r.plan;
+          // Sélection manuelle d'un projet : elle prime sur la détection par nom.
+          if (projectChoice === "new") {
+            const name = newProjectName.trim();
+            p = {
+              ...p,
+              action: "create",
+              campaignId: undefined,
+              campaignName: undefined,
+              createName: name || p.create.name,
+              create: { ...p.create, name: name || p.create.name },
+              summary: `Nouveau projet « ${name || p.create.name} » · ${p.clipCount} clip${p.clipCount > 1 ? "s" : ""} ${p.platformLabel} · style ${p.styleName} · ${p.durationLabel}`,
+            };
+          } else if (projectChoice !== "auto") {
+            const c = campaigns.find((x) => x.id === projectChoice);
+            if (c) {
+              p = {
+                ...p,
+                action: "existing",
+                campaignId: c.id,
+                campaignName: c.name,
+                createName: undefined,
+                candidates: p.candidates,
+                summary: `Campagne « ${c.name} » · ${p.clipCount} clip${p.clipCount > 1 ? "s" : ""} ${p.platformLabel} · style ${p.styleName} · ${p.durationLabel}`,
+              };
+            }
+          }
+          setPlan(p);
+        })
+        .catch(() => alive && setPlan(null))
+        .finally(() => alive && setPlanLoading(false));
+    }, 380);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
     };
-  }, [projects]);
+  }, [planInput, projectChoice, newProjectName, campaigns]);
 
-  const styleCounts = useMemo(
-    () => STYLES.map((s) => ({ ...s, n: (projects ?? []).filter((p) => p.style === s.id).length })),
-    [projects],
-  );
-  const styleMax = Math.max(1, ...styleCounts.map((s) => s.n));
+  // --- Pipeline de session ---
+  async function runPipeline(text: string, basePlan: AgentPlan, choice: { campaignId?: string; createName?: string; mode: "existing" | "create" }) {
+    const promptText = text.trim();
+    const files = attachmentsRef.current;
+    const videos = files.filter((a) => a.kind === "video");
+    const urlMatch = promptText.match(/https?:\/\/[^\s]+/i);
+    setError("");
+    setChooser(null);
+    setPrompt("");
+    setClipioOpen(false);
 
-  const engine = engineInfo(status, failed.status);
-  const isLoading = projects === null || clips === null || campaigns === null;
+    // Briefs texte joints : leur contenu est ajouté au brief de la campagne.
+    const briefBlocks: string[] = [];
+    for (const a of files) {
+      if (a.kind === "brief" && /\.(txt|md|markdown)$/i.test(a.file.name)) {
+        try {
+          const content = (await a.file.text()).trim();
+          if (content) briefBlocks.push(`Brief joint (${a.file.name}) :\n${content.slice(0, 3500)}`);
+        } catch {
+          // fichier illisible : ignoré
+        }
+      }
+    }
+    const notes = [promptText ? `Demande : ${promptText}` : "", ...briefBlocks].filter(Boolean).join("\n\n").slice(0, 6000);
 
-  // Retourne false si le texte n'est pas un lien : la barre garde alors la saisie.
-  function launchPrompt(text: string): boolean {
-    const value = text.trim();
-    if (!/^https?:\/\/\S+$/i.test(value)) {
-      setFormError("Collez un lien vidéo complet, qui commence par https://");
-      setPromptNotice("");
+    // Lien seul, sans vidéo et sans campagne existante : projet rapide depuis une URL.
+    const wantsExisting = choice.mode === "existing" && choice.campaignId;
+    if (!videos.length && urlMatch && !wantsExisting) {
+      setPrep({ title: "Clipio prépare votre projet", message: "Enregistrement du lien vidéo…", pct: 30, files: [] });
+      try {
+        const title = (choice.mode === "create" && choice.createName ? choice.createName : "").trim().slice(0, 100);
+        const res = await api.projects.create({
+          title: title || undefined,
+          sourceType: "url",
+          sourceUrl: urlMatch[0],
+          platform: basePlan.platform,
+          style: basePlan.style,
+          language: basePlan.language,
+          clipCount: basePlan.clipCount,
+          minDur: basePlan.minDur,
+          maxDur: basePlan.maxDur,
+          engine: "remotion",
+          options: { ...options, captions: true, hook: true },
+        });
+        setPrep(null);
+        navigate(`/studio/session/${res.project.id}`);
+      } catch (e) {
+        setPrep(null);
+        setPrompt(promptText);
+        setError(errMessage(e));
+        toast(errMessage(e), "error");
+      }
+      return;
+    }
+
+    const prepFiles = files.map((a) => ({ key: a.id, name: a.file.name, kind: a.kind, pct: 0 }));
+    setPrep({ title: "Clipio prépare votre session", message: "Lecture du brief et du projet…", pct: 6, files: prepFiles });
+
+    try {
+      // 1. Résolution de la campagne cible.
+      let campaignId = "";
+      let campaignName = "";
+      let hadVideos = false;
+      if (choice.mode === "existing" && choice.campaignId) {
+        campaignId = choice.campaignId;
+        const detail = await api.campaigns.get(campaignId);
+        campaignName = detail.campaign.name;
+        hadVideos = detail.files.some((f) => f.folder === "raw" && f.kind === "video");
+      } else {
+        const name = (choice.createName || basePlan.create.name || "Nouveau projet").trim().slice(0, 90);
+        if (!videos.length) {
+          throw new ApiError("Ajoute au moins une vidéo (ou indique un lien vidéo) pour créer les clips.", 400);
+        }
+        setPrep((p) => (p ? { ...p, message: `Création du projet « ${name} »…`, pct: 12 } : p));
+        const created = await api.campaigns.create({
+          name,
+          notes,
+          strict: true,
+          voiceover: false,
+          engine: "remotion",
+          style: basePlan.style,
+          platform: basePlan.platform,
+          language: basePlan.language,
+          clipCount: basePlan.clipCount,
+          minDur: basePlan.minDur,
+          maxDur: basePlan.maxDur,
+          cutSilences: true,
+          sfx: true,
+        });
+        campaignId = created.campaign.id;
+        campaignName = created.campaign.name;
+      }
+
+      // 2. Brief et réglages de la campagne mis à jour avec le plan de Clipio.
+      if (choice.mode === "existing") {
+        setPrep((p) => (p ? { ...p, message: "Mise à jour du brief…", pct: 16 } : p));
+        let prevNotes = "";
+        try {
+          const detail = await api.campaigns.get(campaignId);
+          prevNotes = detail.campaign.brief?.notes || "";
+        } catch {
+          // brief illisible : on écrase avec la nouvelle demande
+        }
+        const merged = [prevNotes, notes].filter(Boolean).join("\n\n").slice(0, 6000);
+        await api.campaigns.update(campaignId, {
+          notes: merged,
+          strict: true,
+          voiceover: false,
+          style: basePlan.style,
+          platform: basePlan.platform,
+          clipCount: basePlan.clipCount,
+          minDur: basePlan.minDur,
+          maxDur: basePlan.maxDur,
+          language: basePlan.language,
+        });
+      }
+
+      if (!hadVideos && !videos.length) {
+        throw new ApiError("Ce projet ne contient aucune vidéo. Ajoute au moins une vidéo pour créer les clips.", 400);
+      }
+
+      // 3. Envoi des vidéos (raw/) et photos/briefs (refs/).
+      let sent = 0;
+      for (const a of files) {
+        const folder = a.kind === "video" ? "raw" : "refs";
+        const basePct = 18 + (sent / Math.max(1, files.length)) * 64;
+        const span = 64 / Math.max(1, files.length);
+        setPrep((p) => (p ? { ...p, message: `Envoi de ${a.file.name}…`, pct: basePct } : p));
+        await uploadCampaignFile(campaignId, folder, a.file, (pct) => {
+          setPrep((p) =>
+            p
+              ? {
+                  ...p,
+                  pct: basePct + (pct / 100) * span,
+                  files: p.files.map((f) => (f.key === a.id ? { ...f, pct } : f)),
+                }
+              : p,
+          );
+        });
+        sent++;
+      }
+
+      // 4. Lancement du rendu.
+      setPrep((p) => (p ? { ...p, message: `Lancement du montage pour « ${campaignName} »…`, pct: 90 } : p));
+      const gen = await api.campaigns.generate(campaignId);
+      setAttachments((prev) => {
+        for (const a of prev) if (a.preview) URL.revokeObjectURL(a.preview);
+        return [];
+      });
+      setPrep((p) => (p ? { ...p, message: "Session lancée ! Ouverture du suivi…", pct: 100 } : p));
+      navigate(`/studio/session/${gen.generation.id}`);
+    } catch (e) {
+      setPrep(null);
+      setPrompt(promptText);
+      setError(errMessage(e));
+      toast(errMessage(e), "error");
+    }
+  }
+
+  async function handleSubmit(text: string): Promise<boolean> {
+    if (prep) return false;
+    setError("");
+    const files = attachmentsRef.current;
+    const videos = files.filter((a) => a.kind === "video");
+    const hasUrl = /https?:\/\/[^\s]+/i.test(text);
+    const manualExisting = projectChoice !== "auto" && projectChoice !== "new" ? campaigns.find((c) => c.id === projectChoice) : null;
+    if (!videos.length && !hasUrl && !manualExisting) {
+      const msg = "Ajoute au moins une vidéo, un lien vidéo, ou choisis un projet qui contient déjà des vidéos.";
+      setError(msg);
+      toast(msg, "error");
       return false;
     }
-    setFormError("");
-    setPromptNotice("");
-    const params = new URLSearchParams();
-    params.set("url", value);
-    params.set("style", style);
-    params.set("platform", platform);
-    navigate(`/studio/create?${params.toString()}`);
-    return true;
-  }
 
-  function onPromptChip(chip: string) {
-    setFormError("");
-    if (chip === "Agent") {
-      setStyle("neon");
-      setPlatform("tiktok");
-      setPromptNotice("Mode Agent sélectionné : style Néon, format TikTok.");
-    } else if (chip === "Auto") {
-      setStyle("terracotta");
-      setPlatform("tiktok");
-      setPromptNotice("Mode Auto sélectionné : style Terracotta, format TikTok.");
-    } else if (chip === "Tools") {
-      navigate("/studio/create?tab=upload");
+    setPlanLoading(true);
+    try {
+      const res = await api.agent.plan({
+        ...planInput,
+        prompt: text,
+        hasFiles: files.length > 0,
+      });
+      let p = res.plan;
+      if (projectChoice === "new") {
+        const name = newProjectName.trim() || p.create.name;
+        p = { ...p, action: "create", createName: name, create: { ...p.create, name }, campaignId: undefined, campaignName: undefined };
+        await runPipeline(text, p, { mode: "create", createName: name });
+        return true;
+      }
+      if (projectChoice !== "auto") {
+        const c = campaigns.find((x) => x.id === projectChoice);
+        if (c) {
+          await runPipeline(text, p, { mode: "existing", campaignId: c.id });
+          return true;
+        }
+      }
+      if (p.action === "existing" && p.campaignId) {
+        const target = campaigns.find((c) => c.id === p.campaignId);
+        if (target && target.status === "generating") {
+          const msg = "Une génération est déjà en cours pour ce projet. Attends la fin ou choisis-en un autre.";
+          setError(msg);
+          toast(msg, "error");
+          return false;
+        }
+        await runPipeline(text, p, { mode: "existing", campaignId: p.campaignId });
+        return true;
+      }
+      if (p.action === "create") {
+        await runPipeline(text, p, { mode: "create", createName: p.createName || p.create.name });
+        return true;
+      }
+      // Plusieurs campagnes possibles et aucune n'est nommée : Clipio demande laquelle.
+      setChooser({ plan: p, text });
+      setChooserName(p.create.name);
+      return true;
+    } catch (e) {
+      setError(errMessage(e));
+      toast(errMessage(e), "error");
+      return false;
+    } finally {
+      setPlanLoading(false);
     }
   }
 
-  function onTabKey(e: React.KeyboardEvent) {
-    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") return;
-    e.preventDefault();
-    const next: Mode = e.key === "Home" ? "assistant" : e.key === "End" ? "overview" : mode === "assistant" ? "overview" : "assistant";
-    setMode(next);
-    tabRefs.current[next]?.focus();
+  function onChipClick(chip: string) {
+    if (chip === "Auto") {
+      setAuto((v) => !v);
+      setError("");
+      return;
+    }
+    if (chip === "Agent") setClipioOpen(true);
   }
 
-  const tabBtn = (id: Mode, label: string) => (
-    <button
-      ref={(el) => {
-        tabRefs.current[id] = el;
-      }}
-      type="button"
-      role="tab"
-      id={`db-tab-${id}`}
-      aria-selected={mode === id}
-      aria-controls={mode === id ? `db-panel-${id}` : undefined}
-      tabIndex={mode === id ? 0 : -1}
-      className={`db-mode${mode === id ? " is-on" : ""}`}
-      onClick={() => setMode(id)}
-    >
-      {label}
-    </button>
-  );
+  async function saveCookies() {
+    if (!ytText.trim() || ytBusy) return;
+    setYtBusy(true);
+    try {
+      const s = await api.settings.put({ ytCookiesText: ytText.trim() });
+      setSettings(s);
+      setYtText("");
+      toast("Cookies YouTube enregistrés", "success");
+      setShowYt(false);
+    } catch (e) {
+      toast(errMessage(e), "error");
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
+  async function clearCookies() {
+    setYtBusy(true);
+    try {
+      const s = await api.settings.put({ clearYtCookies: true });
+      setSettings(s);
+      toast("Cookies YouTube supprimés", "success");
+    } catch (e) {
+      toast(errMessage(e), "error");
+    } finally {
+      setYtBusy(false);
+    }
+  }
+
+  const videoCount = attachments.filter((a) => a.kind === "video").length;
+  const dur = DURATIONS[durationIdx];
+  const currentStyle = STYLES.find((s) => s.id === style);
 
   return (
-    <div ref={rootRef} className={`db${drawerOpen ? " db-drawer-open" : ""}`}>
-      <div className="db-glow" aria-hidden="true" />
+    <div className="home">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="video/*,image/*,.txt,.md,.pdf,.doc,.docx"
+        className="home-file-input"
+        onChange={(e) => {
+          if (e.target.files) addFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
 
-      {/* ================= Rail (desktop) ================= */}
-      <aside className="db-rail">
-        <Link to="/" className="db-rail-logo" aria-label="CLIP & GO — retour au site" title="Retour au site">
-          <LogoMark />
-        </Link>
-        <nav className="db-rail-nav" aria-label="Navigation du studio">
-          {NAV.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.end}
-              className={({ isActive }) => `db-rtile${isActive ? " is-active" : ""}`}
-              aria-label={n.label}
-            >
-              <Icon name={n.icon} size={19} />
-              <span className="db-tip" aria-hidden="true">{n.label}</span>
-            </NavLink>
-          ))}
-        </nav>
-        <div className="db-rail-foot">
-          <button type="button" className="db-rtile db-rtile-out" onClick={onLogout} aria-label="Se déconnecter">
-            <Icon name="logout" size={19} />
-            <span className="db-tip" aria-hidden="true">Se déconnecter</span>
+      <header className="home-hero">
+        <div className="home-hero-copy">
+          <span className="home-kicker">Studio · Accueil</span>
+          <h1 className="home-title">
+            Que veux-tu <em>clipper</em> aujourd'hui ?
+          </h1>
+          <p className="home-sub">
+            Dépose tes vidéos, écris ton idée : <b>Clipio</b> lit le brief, regarde les vidéos, choisit les meilleurs
+            moments et monte des clips en <b>4K</b> prêts à publier.
+          </p>
+        </div>
+        <div className="home-hero-side">
+          <div className="home-clipio-bubble" data-busy={prep ? "true" : "false"}>
+            <ClipioMascot awake={clipioOpen || Boolean(prep)} talking={clipioOpen} mood={prep ? "working" : plan ? "happy" : "idle"} />
+            <div>
+              <b>{prep ? "Je travaille…" : plan ? "J'ai compris !" : "Salut, moi c'est Clipio"}</b>
+              <span>{prep ? prep.message : plan ? plan.summary : "Ton agent de clipping. Décris ce que tu veux."}</span>
+            </div>
+          </div>
+          <ClipioCompanion
+            label="Demander à Clipio"
+            size="compact"
+            side="bottom"
+            align="end"
+            open={clipioOpen}
+            onOpenChange={setClipioOpen}
+            title="Salut, moi c'est Clipio 👋"
+            description="Ton agent de clipping. Je lis ton brief, je regarde les vidéos et je fabrique les clips."
+            tips={[
+              "Dépose autant de vidéos que tu veux, des photos et tes briefs.",
+              "Dis-moi le nom du projet : « pour le projet Interview ».",
+              "Pas de projet nommé ? J'en crée un nouveau tout seul.",
+              "Le mode Auto me laisse choisir style, format et rythme.",
+            ]}
+            actions={[
+              { label: "Écrire mon prompt", hint: "Ex. « crée 5 clips viraux pour ces vidéos »", onClick: () => setFocusKey((k) => k + 1), icon: <Sparkles size={15} /> },
+              { label: "Voir la bibliothèque", hint: "Tous les clips rangés par projet", href: "/studio/library", icon: <Film size={15} /> },
+            ]}
+            prompt="Crée des clips viraux pour ces vidéos."
+          />
+        </div>
+      </header>
+
+      <section className="home-composer" aria-label="Demande de clips">
+        <MetalPromptBar
+          value={prompt}
+          onChange={(v) => {
+            setPrompt(v);
+            if (error) setError("");
+          }}
+          placeholder="Ex. « crée des clips viraux pour ces vidéos » ou « fais 3 clips style podcast pour le projet Interview »…"
+          chips={["Agent", "Auto"]}
+          activeChips={auto ? ["Agent", "Auto"] : ["Agent"]}
+          onChipClick={onChipClick}
+          onAttach={() => fileInputRef.current?.click()}
+          attachCount={attachments.length}
+          focusKey={focusKey}
+          disabled={Boolean(prep)}
+          hint={auto ? "Mode auto · Entrée pour envoyer" : "Entrée pour envoyer"}
+          onSubmit={handleSubmit}
+          theme="dark"
+        />
+
+        {attachments.length > 0 && (
+          <ul className="home-files" aria-label="Fichiers joints">
+            {attachments.map((a) => (
+              <li key={a.id} className={`home-file home-file-${a.kind}`}>
+                {a.kind === "photo" && a.preview ? (
+                  <img src={a.preview} alt="" className="home-file-thumb" />
+                ) : (
+                  <span className="home-file-icon">
+                    {a.kind === "video" ? <Film size={16} /> : a.kind === "photo" ? <ImageIcon size={16} /> : <FileText size={16} />}
+                  </span>
+                )}
+                <span className="home-file-meta">
+                  <b title={a.file.name}>{a.file.name}</b>
+                  <small>
+                    {kindLabel(a.kind)} · {humanSize(a.file.size)}
+                  </small>
+                </span>
+                <button type="button" className="home-file-x" aria-label={`Retirer ${a.file.name}`} onClick={() => removeAttachment(a.id)}>
+                  <X size={14} />
+                </button>
+              </li>
+            ))}
+            <li className="home-files-add">
+              <button type="button" onClick={() => fileInputRef.current?.click()}>
+                <Plus size={14} /> Ajouter
+              </button>
+            </li>
+          </ul>
+        )}
+
+        <div className="home-composer-foot">
+          <span>
+            {videoCount > 0 ? `${videoCount} vidéo${videoCount > 1 ? "s" : ""} prête${videoCount > 1 ? "s" : ""}` : "Autant de vidéos que tu veux"} · photos et briefs
+            bienvenus · {limits.maxUploadMb} Mo max par vidéo
+          </span>
+          <button type="button" className="home-link-btn" onClick={() => setShowYt((v) => !v)}>
+            {settings?.hasYtCookies ? "Cookies YouTube ✓" : "Cookies YouTube"}
           </button>
         </div>
-      </aside>
 
-      <div className="db-stage">
-        {/* ================= Barre haute ================= */}
-        <header className="db-top">
-          <div className="db-top-row">
-            <Link to="/studio" className="db-top-logo" aria-label="CLIP & GO — tableau de bord">
-              <LogoMark />
-            </Link>
-            <nav className="db-crumbs" aria-label="Fil d'Ariane">
-              <span className="db-crumb db-crumb-first">Studio</span>
-              <span className="db-crumb-sep" aria-hidden="true"><Icon name="chevron" size={12} /></span>
-              <span className="db-crumb-cur" aria-current="page">Tableau de bord</span>
-            </nav>
-            <div className="db-top-tools">
-              <label className="db-search">
-                <Icon name="search" size={15} />
-                <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Rechercher un projet, un clip…"
-                  aria-label="Rechercher un rendu, un clip ou un projet"
-                />
-              </label>
-              <div className="db-account-wrap">
-                <button
-                  type="button"
-                  className="db-account"
-                  aria-label="Compte et options"
-                  aria-haspopup="menu"
-                  aria-expanded={accountOpen}
-                  aria-controls="db-account-menu"
-                  onClick={() => setAccountOpen((v) => !v)}
-                >
-                  <span className="db-avatar" aria-hidden="true">CG</span>
-                  <Icon name="chevron" size={13} />
-                </button>
-                {accountOpen && (
-                  <div className="db-account-menu" id="db-account-menu">
-                    <Link to="/" className="db-account-item" onClick={() => setAccountOpen(false)}>
-                      <Icon name="globe" size={16} /> Retour au site
-                    </Link>
-                    <button
-                      type="button"
-                      className="db-account-item db-account-out"
-                      onClick={() => {
-                        setAccountOpen(false);
-                        onLogout();
-                      }}
-                    >
-                      <Icon name="logout" size={16} /> Se déconnecter
-                    </button>
-                  </div>
-                )}
-              </div>
+        {showYt && (
+          <div className="home-yt">
+            <label htmlFor="home-yt-text" className="home-yt-label">
+              Collez le contenu de votre fichier <code>cookies.txt</code> (format Netscape) pour les liens YouTube bloqués dans le cloud.
+            </label>
+            <div className="home-yt-row">
+              <input
+                type="file"
+                accept=".txt"
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  if (f) setYtText(await f.text());
+                  e.target.value = "";
+                }}
+              />
             </div>
-            <button
-              type="button"
-              className="db-burger"
-              aria-label={drawerOpen ? "Fermer le menu" : "Ouvrir le menu"}
-              aria-expanded={drawerOpen}
-              aria-controls="db-drawer"
-              onClick={() => setDrawerOpen((v) => !v)}
-            >
-              <i /><i /><i />
+            <textarea
+              id="home-yt-text"
+              rows={3}
+              value={ytText}
+              onChange={(e) => setYtText(e.target.value)}
+              placeholder="# Netscape HTTP Cookie File…"
+            />
+            <div className="home-yt-actions">
+              <button type="button" className="btn btn-primary btn-sm" disabled={!ytText.trim() || ytBusy} onClick={saveCookies}>
+                {ytBusy ? "Enregistrement…" : "Enregistrer les cookies"}
+              </button>
+              {settings?.hasYtCookies && (
+                <button type="button" className="btn btn-ghost btn-sm" disabled={ytBusy} onClick={clearCookies}>
+                  Supprimer
+                </button>
+              )}
+              <span className="home-yt-status">
+                {settings?.hasYtCookies
+                  ? `Cookies actifs${settings.ytCookiesUpdatedAt ? ` · maj ${new Date(settings.ytCookiesUpdatedAt).toLocaleDateString("fr-FR")}` : ""}`
+                  : "Aucun cookie enregistré"}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {plan && prompt.trim().length > 2 && (
+          <div className="home-plan" data-loading={planLoading ? "true" : "false"} aria-live="polite">
+            <span className="home-plan-icon">
+              <Sparkles size={15} />
+            </span>
+            <div className="home-plan-text">
+              <b>Clipio prévoit :</b> {plan.summary}
+              {plan.action === "choose" && <span> · Choisis le projet au lancement.</span>}
+              {plan.action === "existing" && plan.campaignId && campaigns.find((c) => c.id === plan.campaignId)?.status === "generating" && (
+                <span className="home-plan-warn"> · Génération en cours sur ce projet</span>
+              )}
+            </div>
+            {plan.auto && <span className="home-plan-tag">Auto</span>}
+          </div>
+        )}
+
+        {error && (
+          <p className="home-error" role="alert">
+            {error}
+          </p>
+        )}
+
+        {auto ? (
+          <div className="home-auto-note">
+            <span>
+              <b>Mode auto :</b> Clipio choisit le projet, le style, la plateforme, le nombre de clips et la durée selon
+              ta demande.
+            </span>
+            <button type="button" className="home-link-btn" onClick={() => setAuto(false)}>
+              Régler manuellement
             </button>
           </div>
-        </header>
-
-        <main className="db-main">
-          {/* ================= Modes + état du moteur ================= */}
-          <div className="db-bar db-anim" style={{ "--i": 0 } as StyleVars}>
-            <div className="db-modes" role="tablist" aria-label="Mode d'affichage" onKeyDown={onTabKey}>
-              {tabBtn("assistant", "Assistant")}
-              {tabBtn("overview", "Vue d'ensemble")}
+        ) : (
+          <div className="home-settings">
+            <div className="home-settings-head">
+              <b>Réglages manuels</b>
+              <button type="button" className="home-link-btn" onClick={() => setAuto(true)}>
+                Repasser en mode auto
+              </button>
             </div>
-            <div className={`db-engine db-engine-${engine.tone}`} role="status" aria-live="polite">
-              <i className="db-dot" aria-hidden="true" />
-              {engine.label}
+            <div className="home-settings-grid">
+              <label className="home-field">
+                <span>Projet</span>
+                <select value={projectChoice} onChange={(e) => setProjectChoice(e.target.value)}>
+                  <option value="auto">Auto (d'après le prompt)</option>
+                  {campaigns.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.status === "generating" ? "· en cours" : ""}
+                    </option>
+                  ))}
+                  <option value="new">➕ Nouveau projet…</option>
+                </select>
+              </label>
+              {projectChoice === "new" && (
+                <label className="home-field">
+                  <span>Nom du nouveau projet</span>
+                  <input value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} placeholder="Ex. Interview de Julie" maxLength={90} />
+                </label>
+              )}
+              <label className="home-field">
+                <span>Style</span>
+                <select value={style} onChange={(e) => setStyle(e.target.value as StyleId)}>
+                  {STYLES.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="home-field">
+                <span>Langue</span>
+                <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+                  <option value="auto">Détection auto</option>
+                  <option value="fr">Français</option>
+                  <option value="en">Anglais</option>
+                  <option value="es">Espagnol</option>
+                </select>
+              </label>
             </div>
-          </div>
 
-          {loadError && (
-            <div className="db-alert" role="alert">
-              <Icon name="alert" size={16} />
-              <span>{loadError}</span>
-              <button type="button" className="db-alert-btn" onClick={retry}>Réessayer</button>
-            </div>
-          )}
-
-          {mode === "assistant" ? (
-            <div key="assistant" id="db-panel-assistant" role="tabpanel" aria-labelledby="db-tab-assistant" className="db-assistant">
-              <section className="db-hero" aria-label="Assistant de clipping">
-                <div className="db-orb-wrap db-anim-orb" aria-hidden="true">
-                  <span className="db-orbit" />
-                  <div className="db-orb">
-                    <span className="db-orb-logo"><LogoMark /></span>
-                  </div>
-                </div>
-
-                <p className="db-greet db-anim" style={{ "--base": "120ms" } as StyleVars}>
-                  {greetingLabel()} · {todayLabel()}
-                </p>
-
-                <h1 className="db-title">
-                  <span className="db-line">
-                    <span className="db-w" style={{ "--i": 0 } as StyleVars}>Le</span>{" "}
-                    <span className="db-w" style={{ "--i": 1 } as StyleVars}>clipping,</span>
-                  </span>
-                  <span className="db-line">
-                    <span className="db-w" style={{ "--i": 2 } as StyleVars}>redessiné.</span>
-                  </span>
-                </h1>
-
-                <p className="db-sub db-anim" style={{ "--base": "480ms" } as StyleVars}>
-                  Collez une vidéo, choisissez un style : vos clips courts, sous-titrés et prêts à publier arrivent ici.
-                </p>
-
-                <div className="db-metal-prompt db-anim" style={{ "--base": "560ms" } as StyleVars}>
-                  <React.Suspense fallback={<div className="db-metal-prompt-skeleton" aria-hidden="true" />}>
-                    <MetalPromptBar
-                      theme="dark"
-                      placeholder="Build anything…"
-                      chips={["Agent", "Auto", "Tools"]}
-                      preset="chromatic"
-                      onSubmit={launchPrompt}
-                      onChange={() => {
-                        if (formError) setFormError("");
-                        if (promptNotice) setPromptNotice("");
-                      }}
-                      onChipClick={onPromptChip}
-                      onAttach={() => navigate("/studio/create?tab=upload")}
-                      invalid={!!formError}
-                      describedBy={formError ? "db-form-err" : undefined}
-                    />
-                  </React.Suspense>
-                  {promptNotice && (
-                    <p className="db-prompt-note" role="status">{promptNotice}</p>
-                  )}
-                  {formError && (
-                    <p className="db-form-err" id="db-form-err" role="alert">{formError}</p>
-                  )}
-                </div>
-
-                <section className="db-quick" aria-label="Raccourcis">
-                  <Link to="/studio/create" className="db-card db-anim" style={{ "--i": 3 } as StyleVars}>
-                    <div className="db-card-head">
-                      <span className="db-card-ico db-ico-terra"><Icon name="sparkles" size={19} /></span>
-                      <span className="db-card-title">Créer des clips</span>
-                    </div>
-                    <div className="db-card-foot">
-                      <span>Un lien, un style, c'est parti</span>
-                      <span className="db-card-arrow" aria-hidden="true"><Icon name="arrow" size={14} /></span>
-                    </div>
-                  </Link>
-                  <Link to="/studio/campaigns/new" className="db-card db-anim" style={{ "--i": 4 } as StyleVars}>
-                    <div className="db-card-head">
-                      <span className="db-card-ico db-ico-brown"><Icon name="layers" size={19} /></span>
-                      <span className="db-card-title">Créer un projet</span>
-                    </div>
-                    <div className="db-card-foot">
-                      <span>Vidéos, brief → clips</span>
-                      <span className="db-card-arrow" aria-hidden="true"><Icon name="arrow" size={14} /></span>
-                    </div>
-                  </Link>
-                  <Link to="/studio/library" className="db-card db-anim" style={{ "--i": 5 } as StyleVars}>
-                    <div className="db-card-head">
-                      <span className="db-card-ico db-ico-sky"><Icon name="film" size={19} /></span>
-                      <span className="db-card-title">Bibliothèque</span>
-                    </div>
-                    <div className="db-card-foot">
-                      <span>Téléchargez vos clips MP4</span>
-                      <span className="db-card-arrow" aria-hidden="true"><Icon name="arrow" size={14} /></span>
-                    </div>
-                  </Link>
-                </section>
-              </section>
-
-              <div className="db-recent">
-                <section className="db-panel db-anim" style={{ "--i": 6 } as StyleVars} aria-labelledby="db-h-projects">
-                  <div className="db-panel-head">
-                    <span className="db-panel-ico"><Icon name="folder" size={16} /></span>
-                    <h2 id="db-h-projects">Derniers rendus</h2>
-                    {q && <span className="db-count">{fProjects.length}</span>}
-                    <Link to="/studio/projects" className="db-more">Tout voir <Icon name="arrow" size={13} /></Link>
-                  </div>
-                  <ProjectRows items={fProjects.slice(0, 4)} loading={isLoading} failed={failed.projects} query={query} onClear={() => setQuery("")} onRetry={retry} />
-                </section>
-
-                <section className="db-panel db-anim" style={{ "--i": 7 } as StyleVars} aria-labelledby="db-h-clips">
-                  <div className="db-panel-head">
-                    <span className="db-panel-ico"><Icon name="film" size={16} /></span>
-                    <h2 id="db-h-clips">Derniers clips</h2>
-                    {q && <span className="db-count">{fClips.length}</span>}
-                    <Link to="/studio/library" className="db-more">Bibliothèque <Icon name="arrow" size={13} /></Link>
-                  </div>
-                  <ClipRows items={fClips.slice(0, 4)} loading={isLoading} failed={failed.clips} query={query} onClear={() => setQuery("")} onRetry={retry} />
-                </section>
-              </div>
-            </div>
-          ) : (
-            <div key="overview" id="db-panel-overview" role="tabpanel" aria-labelledby="db-tab-overview" className="db-overview">
-              <h1 className="db-sr">Vue d'ensemble du studio</h1>
-              <div className="db-stats">
-                {[
-                  {
-                    label: "Rendus",
-                    value: projects === null || failed.projects ? "—" : (status?.stats.projects ?? projects.length),
-                    link: "/studio/projects",
-                    foot: "Tous les rendus",
-                  },
-                  {
-                    label: "Clips",
-                    value: clips === null || failed.clips ? "—" : (status?.stats.clips ?? clips.length),
-                    link: "/studio/library",
-                    foot: "Bibliothèque",
-                  },
-                  {
-                    label: "Projets",
-                    value: campaigns === null || failed.campaigns ? "—" : campaigns.length,
-                    link: "/studio/campaigns",
-                    foot: "Vidéos, brief",
-                  },
-                ].map((s, i) => (
-                  <Link key={s.label} to={s.link} className="db-stat db-anim" style={{ "--i": i } as StyleVars}>
-                    <span className="db-stat-label">{s.label}</span>
-                    <span className="db-stat-value">{s.value}</span>
-                    <span className="db-stat-foot">{s.foot} <Icon name="arrow" size={12} /></span>
-                  </Link>
+            <div className="home-settings-row">
+              <span className="home-settings-label">Plateforme</span>
+              <div className="home-pills">
+                {PLATFORMS.map((p) => (
+                  <button key={p.id} type="button" className={`home-pill ${platform === p.id ? "on" : ""}`} onClick={() => setPlatform(p.id)}>
+                    {p.label}
+                  </button>
                 ))}
               </div>
-
-              <div className="db-ov-grid">
-                <section className="db-panel db-panel-pad db-anim" style={{ "--i": 4 } as StyleVars} aria-labelledby="db-h-dist">
-                  <div className="db-panel-head">
-                    <span className="db-panel-ico"><Icon name="layers" size={16} /></span>
-                    <h2 id="db-h-dist">Répartition des projets</h2>
-                  </div>
-                  {failed.projects ? (
-                    <p className="db-panel-empty">Répartition indisponible : les projets n'ont pas pu être chargés.</p>
-                  ) : dist.total === 0 ? (
-                    <p className="db-panel-empty">
-                      Lancez un premier projet : sa répartition par statut s'affichera ici.
-                    </p>
-                  ) : (
-                    <>
-                      <div
-                        className="db-dist-bar"
-                        role="img"
-                        aria-label={`${dist.done} prêts, ${dist.active} en cours, ${dist.error} en erreur`}
-                      >
-                        {dist.done > 0 && <i className="db-dist-done" style={{ width: `${(dist.done / dist.total) * 100}%` }} />}
-                        {dist.active > 0 && <i className="db-dist-run" style={{ width: `${(dist.active / dist.total) * 100}%` }} />}
-                        {dist.error > 0 && <i className="db-dist-err" style={{ width: `${(dist.error / dist.total) * 100}%` }} />}
-                      </div>
-                      <ul className="db-legend">
-                        <li><i className="db-dot db-dot-ok" aria-hidden="true" />Prêts à publier<b>{dist.done}</b></li>
-                        <li><i className="db-dot db-dot-run" aria-hidden="true" />En cours<b>{dist.active}</b></li>
-                        <li><i className="db-dot db-dot-err" aria-hidden="true" />En erreur<b>{dist.error}</b></li>
-                      </ul>
-                    </>
-                  )}
-                </section>
-
-                <section className="db-panel db-panel-pad db-anim" style={{ "--i": 5 } as StyleVars} aria-labelledby="db-h-styles">
-                  <div className="db-panel-head">
-                    <span className="db-panel-ico"><Icon name="sparkles" size={16} /></span>
-                    <h2 id="db-h-styles">Styles signature</h2>
-                  </div>
-                  {failed.projects ? (
-                    <p className="db-panel-empty">Styles indisponibles : les projets n'ont pas pu être chargés.</p>
-                  ) : (
-                    <ul className="db-style-list">
-                      {styleCounts.map((s) => (
-                        <li key={s.id}>
-                          <StyleTile size={30} />
-                          <span className="db-style-name">{s.name}</span>
-                          <span className="db-style-bar" aria-hidden="true">
-                            <i style={{ width: `${(s.n / styleMax) * 100}%` }} />
-                          </span>
-                          <b>{s.n}</b>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </section>
-
-                <section className="db-panel db-panel-pad db-anim" style={{ "--i": 6 } as StyleVars} aria-labelledby="db-h-engine">
-                  <div className="db-panel-head">
-                    <span className="db-panel-ico"><Icon name="zap" size={16} /></span>
-                    <h2 id="db-h-engine">Moteur de rendu</h2>
-                  </div>
-                  <div className={`db-engine-card db-engine-${engine.tone}`}>
-                    <span className="db-engine-dot" aria-hidden="true" />
-                    <div>
-                      <b>{engine.label}</b>
-                      <p>{engine.detail || "État du moteur en cours de chargement."}</p>
-                    </div>
-                  </div>
-                  {status && (
-                    <ul className="db-facts">
-                      <li>
-                        <span>Mode</span>
-                        <b>Cloud (GitHub Actions)</b>
-                      </li>
-                      <li>
-                        <span>Source acceptée</span>
-                        <b>{status.limits.maxUploadMb} Mo · {status.limits.maxSourceMin} min</b>
-                      </li>
-                      <li>
-                        <span>Dernière veille</span>
-                        <b>{status.watchdog?.lastRun ? timeAgo(status.watchdog.lastRun) : "—"}</b>
-                      </li>
-                    </ul>
-                  )}
-                </section>
-              </div>
-
-              <div className="db-recent">
-                <section className="db-panel db-anim" style={{ "--i": 7 } as StyleVars} aria-labelledby="db-h-recent-projects">
-                  <div className="db-panel-head">
-                    <span className="db-panel-ico"><Icon name="folder" size={16} /></span>
-                    <h2 id="db-h-recent-projects">Rendus récents</h2>
-                    {q && <span className="db-count">{fProjects.length}</span>}
-                    <Link to="/studio/projects" className="db-more">Tout voir <Icon name="arrow" size={13} /></Link>
-                  </div>
-                  <ProjectRows items={fProjects.slice(0, 5)} loading={isLoading} failed={failed.projects} query={query} onClear={() => setQuery("")} onRetry={retry} />
-                </section>
-
-                <section className="db-panel db-anim" style={{ "--i": 8 } as StyleVars} aria-labelledby="db-h-recent-campaigns">
-                  <div className="db-panel-head">
-                    <span className="db-panel-ico"><Icon name="layers" size={16} /></span>
-                    <h2 id="db-h-recent-campaigns">Projets récents</h2>
-                    {q && <span className="db-count">{fCampaigns.length}</span>}
-                    <Link to="/studio/campaigns" className="db-more">Tout voir <Icon name="arrow" size={13} /></Link>
-                  </div>
-                  <CampaignRows items={fCampaigns.slice(0, 5)} loading={isLoading} failed={failed.campaigns} query={query} onClear={() => setQuery("")} onRetry={retry} />
-                </section>
+            </div>
+            <div className="home-settings-row">
+              <span className="home-settings-label">Nombre de clips</span>
+              <div className="home-pills">
+                {[3, 5, 8, 10].map((n) => (
+                  <button key={n} type="button" className={`home-pill ${clipCount === n ? "on" : ""}`} onClick={() => setClipCount(n)}>
+                    {n}
+                  </button>
+                ))}
               </div>
             </div>
-          )}
-        </main>
-      </div>
-
-      {/* ================= Tiroir mobile ================= */}
-      <div className={`db-scrim${drawerOpen ? " is-on" : ""}`} aria-hidden="true" onClick={() => setDrawerOpen(false)} />
-      <aside
-        className="db-drawer"
-        id="db-drawer"
-        role="dialog"
-        aria-modal={drawerOpen ? true : undefined}
-        aria-label="Menu du studio"
-        aria-hidden={!drawerOpen}
-      >
-        <div className="db-drawer-head">
-          <Link to="/" className="db-drawer-brand" onClick={() => setDrawerOpen(false)}>
-            <LogoMark />
-            <span>
-              <b>CLIP &amp; GO</b>
-              <small>by SuccessNFB</small>
-            </span>
-          </Link>
-          <button type="button" className="db-drawer-close" aria-label="Fermer le menu" onClick={() => setDrawerOpen(false)}>
-            <Icon name="x" size={20} />
-          </button>
-        </div>
-        <nav className="db-drawer-nav" aria-label="Navigation du studio (menu)">
-          {NAV.map((n) => (
-            <NavLink
-              key={n.to}
-              to={n.to}
-              end={n.end}
-              onClick={() => setDrawerOpen(false)}
-              className={({ isActive }) => `db-drawer-link${isActive ? " is-active" : ""}`}
-            >
-              <Icon name={n.icon} size={19} />
-              <span>{n.label}</span>
-            </NavLink>
-          ))}
-        </nav>
-        <div className="db-drawer-foot">
-          <div className={`db-engine db-engine-${engine.tone}`}>
-            <i className="db-dot" aria-hidden="true" />
-            {engine.label}
+            <div className="home-settings-row">
+              <span className="home-settings-label">Durée des clips</span>
+              <div className="home-pills">
+                {DURATIONS.map((d, i) => (
+                  <button key={d.id} type="button" className={`home-pill ${durationIdx === i ? "on" : ""}`} onClick={() => setDurationIdx(i)}>
+                    {d.label}
+                  </button>
+                ))}
+                <span className="home-settings-muted">max {limits.maxSourceMin} min de vidéo source</span>
+              </div>
+            </div>
+            <div className="home-settings-row">
+              <span className="home-settings-label">Options</span>
+              <div className="home-checks">
+                {(
+                  [
+                    ["captions", "Sous-titres animés"],
+                    ["hook", "Accroche"],
+                    ["progress", "Barre de progression"],
+                    ["watermark", "Filigrane"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <label key={key} className="home-check">
+                    <input
+                      type="checkbox"
+                      checked={options[key]}
+                      onChange={(e) => setOptions((o) => ({ ...o, [key]: e.target.checked }))}
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+            <p className="home-settings-preview">
+              {currentStyle?.name} · {PLATFORMS.find((p) => p.id === platform)?.label} · {clipCount} clips · {dur.label} · rendu 4K (2160×3840)
+            </p>
           </div>
-          <Link to="/" className="db-drawer-link" onClick={() => setDrawerOpen(false)}>
-            <Icon name="globe" size={19} />
-            <span>Retour au site</span>
-          </Link>
-          <button
-            type="button"
-            className="db-drawer-link db-drawer-out"
-            onClick={() => {
-              setDrawerOpen(false);
-              onLogout();
-            }}
-          >
-            <Icon name="logout" size={19} />
-            <span>Se déconnecter</span>
-          </button>
+        )}
+
+        <div className="home-suggests">
+          <span>Idées :</span>
+          {SUGGESTIONS.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => {
+                setPrompt(s);
+                setFocusKey((k) => k + 1);
+              }}
+            >
+              {s}
+            </button>
+          ))}
         </div>
-      </aside>
+      </section>
+
+      {activeProject && (
+        <Link to={`/studio/session/${activeProject.id}`} className="home-active">
+          <span className="home-active-dot" />
+          <div>
+            <b>{activeProject.title}</b>
+            <small>
+              {activeProject.stage || "Rendu en cours"} · {Math.round(activeProject.progress)} %
+            </small>
+          </div>
+          <span className="home-active-cta">Suivre la session →</span>
+        </Link>
+      )}
+
+      <section className="home-cards" aria-label="Raccourcis">
+        <Link to="/studio/campaigns" className="home-card">
+          <span className="home-card-icon home-card-icon-brown">
+            <Film size={20} />
+          </span>
+          <b>Projets</b>
+          <p>Le tableau de bord de vos campagnes : clips, durée, progression, métriques.</p>
+          <span className="home-card-link">Ouvrir le dashboard →</span>
+        </Link>
+        <Link to="/studio/library" className="home-card">
+          <span className="home-card-icon home-card-icon-sky">
+            <ImageIcon size={20} />
+          </span>
+          <b>Bibliothèque</b>
+          <p>Vos clips rangés par campagne et par projet, prêts à visionner ou télécharger.</p>
+          <span className="home-card-link">Parcourir les clips →</span>
+        </Link>
+        <Link to="/studio/campaigns/new" className="home-card">
+          <span className="home-card-icon home-card-icon-terra">
+            <Plus size={20} />
+          </span>
+          <b>Nouveau projet</b>
+          <p>Montez une campagne avec vos vidéos, vos photos et votre brief, puis générez les clips.</p>
+          <span className="home-card-link">Créer un projet →</span>
+        </Link>
+        {latestProject && (
+          <Link to={`/studio/session/${latestProject.id}`} className="home-card">
+            <span className="home-card-icon home-card-icon-cream">
+              <Sparkles size={20} />
+            </span>
+            <b>Dernière session</b>
+            <p>
+              {latestProject.title} · {latestProject.clipsCount ?? 0} clip{(latestProject.clipsCount ?? 0) > 1 ? "s" : ""} ·{" "}
+              {latestProject.status === "done" ? "terminée" : latestProject.status === "error" ? "en erreur" : "en cours"}
+            </p>
+            <span className="home-card-link">Reprendre la session →</span>
+          </Link>
+        )}
+      </section>
+
+      {chooser && (
+        <div className="home-modal" role="dialog" aria-modal="true" aria-label="Choisir un projet">
+          <div className="home-modal-card">
+            <div className="home-modal-head">
+              <ClipioMascot awake talking mood="thinking" />
+              <div>
+                <b>Dans quel projet je range ces clips ?</b>
+                <span>{chooser.plan.summary}</span>
+              </div>
+              <button type="button" className="home-modal-x" aria-label="Fermer" onClick={() => setChooser(null)}>
+                <X size={18} />
+              </button>
+            </div>
+            <ul className="home-choose-list">
+              {chooser.plan.candidates?.map((c) => (
+                <li key={c.id}>
+                  <button
+                    type="button"
+                    disabled={c.status === "generating"}
+                    onClick={() => runPipeline(chooser.text, chooser.plan, { mode: "existing", campaignId: c.id })}
+                  >
+                    <span>
+                      <b>{c.name}</b>
+                      <small>
+                        {c.status === "generating" ? "Génération en cours" : c.status === "done" ? "Clips disponibles" : c.status === "error" ? "Dernière génération en erreur" : "Brouillon"}
+                      </small>
+                    </span>
+                    <span className="home-choose-go">Utiliser ce projet →</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="home-choose-new">
+              <span className="home-settings-label">Ou créer un nouveau projet</span>
+              <div className="home-choose-new-row">
+                <input value={chooserName} onChange={(e) => setChooserName(e.target.value)} maxLength={90} placeholder="Nom du projet" />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => runPipeline(chooser.text, chooser.plan, { mode: "create", createName: chooserName.trim() || chooser.plan.create.name })}
+                >
+                  Créer et lancer
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {prep && (
+        <div className="home-prep" role="dialog" aria-modal="true" aria-label="Préparation de la session">
+          <div className="home-prep-card">
+            <div className="home-prep-top">
+              <ClipioMascot awake talking mood="working" />
+              <div>
+                <b>{prep.title}</b>
+                <span>{prep.message}</span>
+              </div>
+              <span className="home-prep-pct">{Math.round(prep.pct)} %</span>
+            </div>
+            <div className="home-prep-bar" aria-hidden="true">
+              <i style={{ width: `${Math.max(4, Math.min(100, prep.pct))}%` }} />
+            </div>
+            {prep.files.length > 0 && (
+              <ul className="home-prep-files">
+                {prep.files.map((f) => (
+                  <li key={f.key}>
+                    <span>
+                      {f.kind === "video" ? <Film size={14} /> : <FileText size={14} />} {f.name}
+                    </span>
+                    <b>{f.pct >= 100 ? <Check size={14} /> : `${f.pct} %`}</b>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

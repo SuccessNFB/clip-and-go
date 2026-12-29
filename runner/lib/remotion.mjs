@@ -1,10 +1,10 @@
-// Habillage motion design Remotion — rendu transparent 4K puis composition FFmpeg.
+// Habillage motion design Remotion — rendu transparent 4K puis composition FFmpeg en 4K.
 //
 // 1. La composition « ClipOverlay » (runner/remotion/) dessine l'habillage seul :
 //    titre cinétique, sous-titres, motifs de marque, filigrane, progression.
 // 2. Remotion rend chaque image en PNG transparent (canal alpha) à 2160×3840
-//    (scale 2 = qualité graphique 4K), puis FFmpeg la réduit en 1080×1920 (lanczos)
-//    et la compose sur la vidéo de base : la vidéo source n'est jamais suréchantillonnée.
+//    (scale 2 = qualité graphique 4K), puis FFmpeg la compose sur la vidéo de base
+//    4K (2160×3840) sans redescendre : le clip final est exporté en 4K vertical.
 // 3. Le bundle Webpack est créé une seule fois par processus (réutilisé pour tous les clips).
 //
 // Variables : REMOTION_SCALE (défaut 2 → 2160×3840), REMOTION_CONCURRENCY (défaut auto).
@@ -84,7 +84,7 @@ export async function getRemotionBundle(log = () => {}) {
 /**
  * Rend l'habillage Remotion et le compose sur la vidéo de base (audio de base conservé tel quel).
  * @param {object} opts
- * @param {string} opts.base  vidéo de base 1080×1920 (avec audio)
+ * @param {string} opts.base  vidéo de base 2160×3840 (avec audio)
  * @param {string} opts.out   MP4 final
  * @param {number} opts.duration durée en secondes
  * @param {object} opts.props props de la composition ClipOverlay
@@ -129,7 +129,7 @@ export async function renderOverlayWithRemotion({ base, out, duration, props, fp
     const pad = String(Math.max(0, files.length - 1)).length;
     const pattern = path.join(framesDir, `overlay-%0${pad}d.png`);
     const dur = Math.max(0.2, Number(duration) || 1);
-    const filter = "[1:v]scale=1080:1920:flags=lanczos[ov];[0:v][ov]overlay=0:0:format=auto:shortest=1,format=yuv420p[v]";
+    const filter = "[1:v]scale=2160:3840:flags=lanczos[ov];[0:v][ov]overlay=0:0:format=auto:shortest=1,format=yuv420p[v]";
     await run(
       "ffmpeg",
       [
@@ -154,9 +154,9 @@ export async function renderOverlayWithRemotion({ base, out, duration, props, fp
         "-c:v",
         "libx264",
         "-preset",
-        "veryfast",
+        "fast",
         "-crf",
-        "20",
+        "18",
         "-pix_fmt",
         "yuv420p",
         "-c:a",
@@ -167,10 +167,10 @@ export async function renderOverlayWithRemotion({ base, out, duration, props, fp
         "+faststart",
         out,
       ],
-      { timeoutMs: 15 * 60 * 1000 },
+      { timeoutMs: 20 * 60 * 1000 },
     );
     log(
-      `habillage Remotion ${scale > 1 ? `${scale * 1080}×${scale * 1920} → 1080×1920` : "1080×1920"} : ${rendered.frameCount} images rendues en ${((tRender - t0) / 1000).toFixed(1)} s, composées en ${((Date.now() - tRender) / 1000).toFixed(1)} s (lanczos)`,
+      `habillage Remotion ${scale > 1 ? `${scale * 1080}×${scale * 1920}` : "1080×1920"} → 2160×3840 : ${rendered.frameCount} images rendues en ${((tRender - t0) / 1000).toFixed(1)} s, composées en ${((Date.now() - tRender) / 1000).toFixed(1)} s (lanczos, 4K)`,
     );
     return { frames: rendered.frameCount, scale };
   } finally {

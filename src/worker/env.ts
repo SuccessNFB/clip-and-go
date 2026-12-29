@@ -1,4 +1,6 @@
-// Types d'environnement Cloudflare partagés par le Worker et ses modules.
+// Types d'environnement partagés par l'API (Worker Hono) et ses modules.
+// En production, l'API tourne dans une fonction Vercel (api/index.ts) branchée sur Neon
+// et sur une sandbox de rendu Vercel ; les bindings D1/KV/AI/ASSETS restent un secours local.
 
 export interface D1Prepared {
   bind(...values: unknown[]): D1Prepared;
@@ -29,8 +31,9 @@ export interface AiBinding {
 export interface Bindings {
   DB: D1Database;
   UPLOADS: KVNamespace;
-  AI: AiBinding;
-  ASSETS: Fetcher;
+  /** Optionnel : plus aucun modèle Cloudflare n'est utilisé en production (Whisper local dans la sandbox). */
+  AI?: AiBinding;
+  ASSETS?: Fetcher;
   APP_NAME: string;
   APP_URL: string;
   GITHUB_REPO: string;
@@ -40,9 +43,14 @@ export interface Bindings {
   STUDIO_PASSWORD?: string;
   SESSION_SECRET?: string;
   RUNNER_SECRET?: string;
+  /** Jeton GitHub : suppression des releases de clips et publication des clips par la sandbox. */
   GITHUB_DISPATCH_TOKEN?: string;
-  /** Chaîne de connexion PostgreSQL Neon (secret Wrangler) : base + stockage des médias. */
+  /** Chaîne de connexion PostgreSQL Neon : base + stockage des médias. */
   NEON_DATABASE_URL?: string;
+  /** Nom de la sandbox Vercel persistante qui exécute runner/worker.mjs. */
+  RENDER_SANDBOX_NAME?: string;
+  /** Secret du cron Vercel quotidien (/api/cron/watchdog). */
+  CRON_SECRET?: string;
 }
 
 export type Row = Record<string, unknown>;

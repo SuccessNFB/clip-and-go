@@ -1,12 +1,14 @@
-// Vérification automatique du watchdog (filet de sécurité des projets bloqués).
+// Vérification automatique du watchdog (filet de sécurité des projets bloqués) et du moteur
+// de rendu cloud (sandbox Vercel simulée par un stub esbuild).
 // Lancement : npm run test:watchdog
-// Le handler scheduled() du Worker (Cron Trigger Cloudflare toutes les 5 min) est exercé avec
-// une base D1 simulée et un GitHub simulé :
-// - projet en file sans runner → workflow_dispatch ;
-// - runner en ligne ou workflow déjà actif → pas de double déclenchement ;
+// - projet en file sans runner → sandbox réveillée (getOrCreate + lancement du worker) ;
+// - runner en ligne ou projet actif sous verrou → pas de double déclenchement ;
 // - projet actif dont le runner a disparu (verrou expiré ou heartbeat absent) → remis en file ;
+// - runner vivant mais bloqué → sandbox stoppée puis relancée ;
 // - 3 interruptions → erreur (projet + campagne) sans boucle infinie ;
-// - route manuelle POST /api/runner/watchdog protégée par RUNNER_SECRET.
+// - panne de la sandbox → message explicite ;
+// - route manuelle POST /api/runner/watchdog protégée par RUNNER_SECRET ;
+// - /api/runner/sleep : heartbeat remis à zéro + sandbox stoppée.
 import { build } from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -27,7 +29,11 @@ async function check(name, fn) {
 }
 
 function makeState() {
-  return { projects: [], campaigns: [], settings: {}, dispatches: 0, cancels: 0, runsHttpStatus: 200, workflowRuns: [], runsCalls: 0 };
+  return { projects: [], campaigns: [], settings: {}, created: 0, stopped: 0, commands: [], fail: false };
+}
+
+function installStub(state) {
+  globalThis.__sbStub = state;
 }
 
 function project(id, over = {}) {
@@ -70,6 +76,9 @@ function makeEnv(state) {
         if (sql.includes("SELECT MIN(updated_at) AS oldest FROM projects WHERE status='queued'")) {
           const queued = state.projects.filter((p) => p.status === "queued");
           return { oldest: queued.length ? Math.min(...queued.map((p) => p.updated_at)) : null };
+        }
+        if (sql.includes("SELECT value FROM settings WHERE key = 'watchdog_last_run'")) {
+          return state.settings.watchdog_last_run ? { value: state.settings.watchdog_last_run } : null;
         }
         return null;
       },
@@ -131,37 +140,56 @@ function makeEnv(state) {
       },
     },
     KV: { get: async () => null, put: async () => {}, delete: async () => {} },
-    AI: { run: async () => { throw new Error("AI interdite dans le watchdog"); } },
   };
 }
 
-const realFetch = globalThis.fetch;
-function installFetch(state) {
-  globalThis.fetch = async (url, init = {}) => {
-    const u = String(url);
-    if (u.includes("/actions/workflows/render-worker.yml/runs")) {
-      state.runsCalls++;
-      if (state.runsHttpStatus !== 200) return new Response("erreur github", { status: state.runsHttpStatus });
-      return new Response(JSON.stringify({ workflow_runs: state.workflowRuns.map((status, i) => ({ id: 1000 + i, status })) }), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    if (/\/actions\/runs\/\d+\/cancel$/.test(u) && init.method === "POST") {
-      state.cancels++;
-      return new Response(null, { status: 202 });
-    }
-    if (u.includes("/actions/workflows/render-worker.yml/dispatches") && init.method === "POST") {
-      state.dispatches++;
-      return new Response(null, { status: 204 });
-    }
-    throw new Error(`fetch inattendu : ${u}`);
-  };
-}
+const sandboxStubPlugin = {
+  name: "sandbox-stub",
+  setup(b) {
+    b.onResolve({ filter: /^@vercel\/sandbox$/ }, () => ({ path: "sandbox-stub", namespace: "stub" }));
+    b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+      contents: `
+        export class Sandbox {
+          constructor(name) { this.name = name; }
+          static async getOrCreate(params) {
+            const st = globalThis.__sbStub;
+            if (st?.fail) throw new Error("panne sandbox simulée");
+            if (st) st.created++;
+            return new Sandbox(params?.name);
+          }
+          static async get(params) {
+            const st = globalThis.__sbStub;
+            if (st?.fail) throw new Error("panne sandbox simulée");
+            return new Sandbox(params?.name);
+          }
+          async runCommand(cmd) {
+            const st = globalThis.__sbStub;
+            if (st) st.commands.push({ name: this.name, cmd });
+            return { exitCode: 0, stdout: async () => "", stderr: async () => "" };
+          }
+          async extendTimeout() {}
+          async stop() {
+            const st = globalThis.__sbStub;
+            if (st) st.stopped++;
+          }
+        }
+      `,
+      loader: "js",
+    }));
+  },
+};
 
 const dir = await mkdtemp(path.join(tmpdir(), "cg-watchdog-"));
 const outfile = path.join(dir, "worker.mjs");
-await build({ entryPoints: [path.resolve("src/worker/index.ts")], bundle: true, format: "esm", platform: "node", outfile, logLevel: "error" });
+await build({
+  entryPoints: [path.resolve("src/worker/index.ts")],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  outfile,
+  logLevel: "error",
+  plugins: [sandboxStubPlugin],
+});
 const worker = (await import(pathToFileURL(outfile).href)).default;
 
 async function runScheduled(env) {
@@ -189,75 +217,56 @@ async function callWatchdog(env, bearer = "test-secret") {
 try {
   await check("file vide → aucun réveil, dernier passage enregistré", async () => {
     const state = makeState();
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
-    assert.equal(state.dispatches, 0);
-    assert.equal(state.runsCalls, 0);
+    assert.equal(state.created, 0);
+    assert.equal(state.commands.length, 0);
     assert.ok(Number(state.settings.watchdog_last_run) > 0);
     assert.equal(lastStatus(state).detail, "file vide");
   });
 
-  await check("projet en file sans runner → workflow réveillé (workflow_dispatch)", async () => {
+  await check("projet en file sans runner → sandbox Vercel réveillée", async () => {
     const state = makeState();
     state.projects.push(project("p1"));
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
-    assert.equal(state.dispatches, 1);
-    assert.equal(state.runsCalls, 1);
+    assert.equal(state.created, 1);
+    assert.equal(state.commands.length, 1);
+    assert.equal(state.commands[0].name, "clipio-render");
+    assert.match(state.commands[0].cmd.args[1], /runner\/worker\.mjs/);
+    assert.ok(Number(state.settings.sandbox_last_trigger) > 0);
     assert.ok(Number(state.settings.watchdog_last_dispatch) > 0);
     const st = lastStatus(state);
     assert.equal(st.dispatched, true);
-    assert.equal(st.detail, "workflow réveillé");
+    assert.equal(st.detail, "moteur Vercel réveillé");
     assert.equal(state.projects[0].status, "queued");
   });
 
-  await check("projet en file mais runner en ligne → pas de nouveau run", async () => {
+  await check("projet en file mais runner en ligne → pas de nouveau réveil", async () => {
     const state = makeState();
     state.projects.push(project("p1"));
     state.settings.cloud_runner_last_seen = String(Date.now() - 10_000);
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
-    assert.equal(state.dispatches, 0);
+    assert.equal(state.created, 0);
     assert.equal(lastStatus(state).detail, "runner actif");
   });
 
-  await check("projet en file mais workflow déjà actif → pas de double déclenchement", async () => {
-    const state = makeState();
-    state.projects.push(project("p1"));
-    state.workflowRuns = ["in_progress"];
-    installFetch(state);
-    const env = makeEnv(state);
-    await runScheduled(env);
-    assert.equal(state.dispatches, 0);
-    assert.equal(lastStatus(state).detail, "workflow déjà en cours");
-  });
-
-  await check("API GitHub runs en échec → le réveil est tenté quand même", async () => {
-    const state = makeState();
-    state.projects.push(project("p1"));
-    state.runsHttpStatus = 500;
-    installFetch(state);
-    const env = makeEnv(state);
-    await runScheduled(env);
-    assert.equal(state.dispatches, 1);
-    assert.equal(lastStatus(state).detail, "workflow réveillé");
-  });
-
-  await check("projet actif, verrou expiré, 1 tentative → remis en file, campagne « generating », workflow réveillé", async () => {
+  await check("projet actif, verrou expiré, 1 tentative → remis en file, campagne « generating », sandbox réveillée", async () => {
     const state = makeState();
     state.projects.push(project("p1", { status: "rendering", attempts: 1, campaign_id: "c1", lease_until: Date.now() - 1000 }));
     state.campaigns.push({ id: "c1", generation_id: "p1", status: "draft", error: "ancienne erreur" });
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
     assert.equal(state.projects[0].status, "queued");
     assert.equal(state.projects[0].stage, "Reprise après interruption");
     assert.equal(state.campaigns[0].status, "generating");
     assert.equal(state.campaigns[0].error, null);
-    assert.equal(state.dispatches, 1);
+    assert.equal(state.created, 1);
     assert.equal(lastStatus(state).requeued, 1);
   });
 
@@ -266,57 +275,55 @@ try {
     const now = Date.now();
     state.settings.cloud_runner_last_seen = String(now - 5 * 60 * 1000);
     state.projects.push(project("p1", { status: "transcribing", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 4 * 60 * 1000 }));
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
     assert.equal(state.projects[0].status, "queued");
-    assert.equal(state.dispatches, 1);
+    assert.equal(state.created, 1);
     assert.equal(lastStatus(state).requeued, 1);
   });
 
-  await check("runner vivant mais bloqué (verrou expiré, run GitHub actif) → run annulé puis relancé", async () => {
+  await check("runner vivant mais bloqué (verrou expiré) → sandbox stoppée puis relancée", async () => {
     const state = makeState();
     const now = Date.now();
-    state.settings.cloud_runner_last_seen = String(now - 10_000); // heartbeat frais : le processus vit
+    state.settings.cloud_runner_last_seen = String(now - 10_000);
     state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now - 1000, updated_at: now - 40 * 60 * 1000 }));
-    state.workflowRuns = ["in_progress"];
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
     assert.equal(state.projects[0].status, "queued");
-    assert.equal(state.cancels, 1);
-    assert.equal(state.dispatches, 1);
-    assert.equal(lastStatus(state).detail, "run bloqué annulé, workflow relancé");
+    assert.equal(state.stopped, 1);
+    assert.equal(state.created, 1);
+    assert.equal(lastStatus(state).detail, "runner bloqué relancé dans une sandbox neuve");
+    assert.equal(state.settings.cloud_runner_last_seen, "0", "l'ancien heartbeat est invalidé avant le réveil");
   });
 
-  await check("projet en file depuis plus de 90 s avec runner en ligne mais inactif → run annulé puis relancé", async () => {
+  await check("projet en file depuis plus de 90 s avec runner en ligne mais inactif → sandbox relancée", async () => {
     const state = makeState();
     const now = Date.now();
     state.settings.cloud_runner_last_seen = String(now - 10_000);
     state.projects.push(project("p1", { status: "queued", updated_at: now - 120_000 }));
-    state.workflowRuns = ["in_progress"];
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
-    assert.equal(state.cancels, 1);
-    assert.equal(state.dispatches, 1);
-    assert.equal(lastStatus(state).detail, "run bloqué annulé, workflow relancé");
+    assert.equal(state.stopped, 1);
+    assert.equal(state.created, 1);
+    assert.equal(lastStatus(state).detail, "runner bloqué relancé dans une sandbox neuve");
   });
 
-  await check("runner actif sur un autre projet sain → run en cours non annulé, aucun double départ", async () => {
+  await check("runner actif sur un autre projet sain → aucun stop, aucun nouveau départ", async () => {
     const state = makeState();
     const now = Date.now();
     state.settings.cloud_runner_last_seen = String(now - 10_000);
     state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 60_000 }));
     state.projects.push(project("p2", { status: "rendering", attempts: 1, lease_until: now - 1000, updated_at: now - 40 * 60 * 1000 }));
-    state.workflowRuns = ["in_progress"];
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
     assert.equal(state.projects[0].status, "rendering");
     assert.equal(state.projects[1].status, "queued");
-    assert.equal(state.cancels, 0);
-    assert.equal(state.dispatches, 0);
+    assert.equal(state.stopped, 0);
+    assert.equal(state.created, 0, "le runner vivant reprend le projet remis en file sans nouveau départ");
     assert.equal(lastStatus(state).detail, "runner actif");
   });
 
@@ -325,31 +332,43 @@ try {
     const now = Date.now();
     state.settings.cloud_runner_last_seen = String(now - 4 * 60 * 1000);
     state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 30_000 }));
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
     assert.equal(state.projects[0].status, "rendering");
-    assert.equal(state.dispatches, 0);
+    assert.equal(state.created, 0);
     assert.equal(lastStatus(state).requeued, 0);
+    assert.equal(lastStatus(state).detail, "projet actif (verrou vivant)");
   });
 
   await check("3 interruptions → projet et campagne en erreur, pas de boucle infinie", async () => {
     const state = makeState();
     state.projects.push(project("p1", { status: "rendering", attempts: 3, campaign_id: "c1", lease_until: Date.now() - 1000 }));
     state.campaigns.push({ id: "c1", generation_id: "p1", status: "generating", error: null });
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     await runScheduled(env);
     assert.equal(state.projects[0].status, "error");
     assert.match(state.projects[0].error, /interrompu plusieurs fois/);
     assert.equal(state.campaigns[0].status, "error");
-    assert.equal(state.dispatches, 0);
+    assert.equal(state.created, 0);
     assert.equal(lastStatus(state).failed, 1);
   });
 
-  await check("ping cloud : heartbeat cloud enregistré, mode cloud, jeton invalide refusé", async () => {
+  await check("panne de la sandbox → message explicite, projet laissé en file", async () => {
     const state = makeState();
-    installFetch(state);
+    state.projects.push(project("p1"));
+    state.fail = true;
+    installStub(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.projects[0].status, "queued");
+    assert.match(lastStatus(state).detail, /Sandbox Vercel/);
+  });
+
+  await check("ping cloud : heartbeat enregistré, mode cloud, jeton invalide refusé", async () => {
+    const state = makeState();
+    installStub(state);
     const env = makeEnv(state);
     const bad = await worker.fetch(
       new Request("https://example.test/api/runner/ping", { headers: { authorization: "Bearer mauvais" } }),
@@ -366,67 +385,60 @@ try {
     assert.equal(ok.status, 200);
     assert.equal(state.settings.runner_mode, "cloud");
     assert.ok(Number(state.settings.cloud_runner_last_seen) > 0);
-    assert.equal(state.settings.local_runner_enabled, undefined, "aucun réveil du moteur local");
   });
 
-  await check("ancien ping local (?mode=local) → reste en mode cloud (moteur local retiré)", async () => {
+  await check("/api/runner/sleep : heartbeat remis à zéro et sandbox stoppée", async () => {
     const state = makeState();
-    state.settings.local_runner_enabled = "1";
-    state.settings.runner_mode = "local";
-    installFetch(state);
+    state.settings.cloud_runner_last_seen = String(Date.now());
+    installStub(state);
     const env = makeEnv(state);
     const res = await worker.fetch(
-      new Request("https://example.test/api/runner/ping?mode=local", { headers: { authorization: "Bearer test-secret" } }),
+      new Request("https://example.test/api/runner/sleep", { method: "POST", headers: { authorization: "Bearer test-secret" } }),
       env,
       { waitUntil() {} },
     );
     assert.equal(res.status, 200);
-    assert.equal(state.settings.runner_mode, "cloud");
-    assert.ok(Number(state.settings.cloud_runner_last_seen) > 0);
-  });
-
-  await check("run cloud actif et heartbeat frais → watchdog ne double pas le déclenchement", async () => {
-    const state = makeState();
-    const now = Date.now();
-    state.settings.cloud_runner_last_seen = String(now - 10_000);
-    state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 4 * 60 * 1000 }));
-    state.projects.push(project("p2"));
-    installFetch(state);
-    const env = makeEnv(state);
-    await runScheduled(env);
-    assert.equal(state.runsCalls, 0);
-    assert.equal(state.dispatches, 0);
-    assert.equal(state.projects[0].status, "rendering", "projet cloud actif non repris");
-    assert.equal(lastStatus(state).detail, "runner actif");
-  });
-
-  await check("sans jeton GitHub → message explicite, aucun appel", async () => {
-    const state = makeState();
-    state.projects.push(project("p1"));
-    installFetch(state);
-    const env = { ...makeEnv(state), GITHUB_DISPATCH_TOKEN: "" };
-    await runScheduled(env);
-    assert.equal(state.runsCalls, 0);
-    assert.equal(state.dispatches, 0);
-    assert.equal(state.projects[0].status, "queued");
-    assert.match(lastStatus(state).detail, /Jeton GitHub non configuré/);
+    assert.equal(state.stopped, 1);
+    assert.equal(state.settings.cloud_runner_last_seen, "0");
+    const denied = await worker.fetch(
+      new Request("https://example.test/api/runner/sleep", { method: "POST", headers: { authorization: "Bearer autre" } }),
+      env,
+      { waitUntil() {} },
+    );
+    assert.equal(denied.status, 401);
   });
 
   await check("route POST /api/runner/watchdog : 401 sans jeton, 200 avec RUNNER_SECRET", async () => {
     const state = makeState();
     state.projects.push(project("p1"));
-    installFetch(state);
+    installStub(state);
     const env = makeEnv(state);
     const denied = await callWatchdog(env, "");
     assert.equal(denied.status, 401);
-    assert.equal(state.dispatches, 0);
+    assert.equal(state.created, 0);
     const ok = await callWatchdog(env, "test-secret");
     assert.equal(ok.status, 200, ok.text);
     assert.equal(ok.json.dispatched, true);
-    assert.equal(state.dispatches, 1);
+    assert.equal(state.created, 1);
+  });
+
+  await check("cron /api/cron/watchdog : protégé par CRON_SECRET quand il est configuré", async () => {
+    const state = makeState();
+    state.projects.push(project("p1"));
+    installStub(state);
+    const env = { ...makeEnv(state), CRON_SECRET: "cron-secret" };
+    const noAuth = await worker.fetch(new Request("https://example.test/api/cron/watchdog"), env, { waitUntil() {} });
+    assert.equal(noAuth.status, 401);
+    const auth = await worker.fetch(
+      new Request("https://example.test/api/cron/watchdog", { headers: { authorization: "Bearer cron-secret" } }),
+      env,
+      { waitUntil() {} },
+    );
+    assert.equal(auth.status, 200);
+    assert.equal(state.created, 1);
   });
 } finally {
-  globalThis.fetch = realFetch;
+  delete globalThis.__sbStub;
   await rm(dir, { recursive: true, force: true });
 }
 
@@ -434,4 +446,4 @@ if (failures.length) {
   console.error(`\n${failures.length} vérification(s) en échec : ${failures.join(" ; ")}`);
   process.exit(1);
 }
-console.log("\nWatchdog des projets bloqués : toutes les vérifications passent.");
+console.log("\nWatchdog des projets bloqués (sandbox Vercel) : toutes les vérifications passent.");

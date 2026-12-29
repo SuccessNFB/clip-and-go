@@ -13,3 +13,5 @@ vendor/
 /scratch/
 # Données de campagne : stockage privé Cloudflare (D1 + KV), jamais dans le dépôt public.
 /campaigns/
+.vercel
+.env*

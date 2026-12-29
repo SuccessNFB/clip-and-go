@@ -622,8 +622,8 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <W i={3} lt>aux clips prêts à publier</W>
                 </h2>
                 <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  Chaque clip sort en 1080×1920 : Remotion Motion 4K, HyperFrames ou FFmpeg, rendu automatiquement
-                  dans le cloud (GitHub Actions).
+                  Chaque clip sort en 2160×3840 (4K vertical) : Remotion Motion 4K, HyperFrames ou FFmpeg, rendu
+                  automatiquement dans le cloud Vercel.
                 </p>
               </div>
 
@@ -802,7 +802,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <h3>À propos</h3>
                   <p>
                     CLIP &amp; GO transforme les longues vidéos des créateurs et des studios en clips verticaux prêts à
-                    publier — open-source, sur Cloudflare Free et dans le cloud (GitHub Actions).
+                    publier — open-source, propulsé par Vercel Sandbox et Neon.
                   </p>
                   <div className="lp-socials">
                     <a

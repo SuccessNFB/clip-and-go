@@ -1,10 +1,11 @@
-// CLIP & GO by SuccessNFB — moteur de rendu cloud (GitHub Actions).
+// CLIP & GO by SuccessNFB — moteur de rendu cloud (sandbox Vercel).
 // Boucle : récupère un projet via l'API du Worker, télécharge la source,
-// transcrit via Workers AI, analyse via LLM (ou règles extractives en campagne
-// stricte), rend les clips avec Remotion (habillage 4K, défaut), HyperFrames ou
-// FFmpeg/ASS, publie les fichiers en GitHub Release et prévient le Worker.
+// transcrit avec Whisper local (faster-whisper, repli API), analyse via LLM
+// (ou règles extractives en campagne stricte), rend les clips en 4K minimum
+// (2160×3840 : Remotion par défaut, HyperFrames ou FFmpeg/ASS), publie les
+// fichiers en GitHub Release et prévient le Worker.
 
-import { createWriteStream } from "node:fs";
+import { createWriteStream, existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -38,7 +39,12 @@ const MAX_RUN_SECONDS = Number(process.env.MAX_RUN_SECONDS || 540);
 const IDLE_EXIT_SECONDS = Number(process.env.IDLE_EXIT_SECONDS || 60);
 const AUDIO_CHUNK_SEC = 420;
 const QUALITY = process.env.HYPERFRAMES_QUALITY || "looks";
-const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || "cloud")}`;
+const WORKER_ID = `${os.hostname()}-${String(process.env.VERCEL_SANDBOX_ID || process.env.GITHUB_RUN_ID || "cloud")}`;
+// Sortie propre : à la fin de la session, demande au Worker de mettre la sandbox en veille.
+const STOP_ON_EXIT = process.env.STOP_ON_EXIT === "1";
+// Transcription locale faster-whisper (sandbox) : script à côté de worker.mjs.
+const WHISPER_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "whisper_local.py");
+const WHISPER_VENV_PY = "/home/ubuntu/whisper-env/bin/python";
 
 // Cookies YouTube optionnels (secret GitHub YT_COOKIES_B64 = base64 d'un cookies.txt Netscape).
 // YouTube refuse les téléchargements anonymes depuis les IP de datacenter (anti-robot) :
@@ -222,7 +228,7 @@ async function downloadUrl(url, dir, projectId) {
     "--restrict-filenames",
     ...(cookies.path ? ["--cookies", cookies.path] : []),
     "-f",
-    "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b",
+    "bv*[height<=2160][ext=mp4]+ba[ext=m4a]/bv*[height<=2160][ext=mp4]+ba/b[height<=2160][ext=mp4]/bv*[height<=2160]+ba/b[height<=2160]/b",
     "--merge-output-format",
     "mp4",
     "-o",
@@ -328,29 +334,117 @@ async function extractAudioChunks(sourcePath, meta, dir, projectId) {
   return chunks;
 }
 
+function whisperPython() {
+  if (process.env.WHISPER_PY) return process.env.WHISPER_PY;
+  if (existsSync(WHISPER_VENV_PY)) return WHISPER_VENV_PY;
+  return "python3";
+}
+
+let whisperLocalChecked = null;
+/** Vérifie une seule fois que faster-whisper local est utilisable (modèle chargé). */
+async function localWhisperAvailable() {
+  if (process.env.WHISPER_LOCAL === "0") return false;
+  if (whisperLocalChecked !== null) return whisperLocalChecked;
+  if (!existsSync(WHISPER_SCRIPT)) {
+    whisperLocalChecked = false;
+    return false;
+  }
+  try {
+    const res = await run(whisperPython(), [WHISPER_SCRIPT, "--check"], { allowFail: true, timeoutMs: 180000 });
+    let data = null;
+    const lastLine = String(res.stdout || "").trim().split("\n").filter((l) => l.trim().startsWith("{")).pop();
+    try {
+      data = JSON.parse(lastLine || "null");
+    } catch {
+      data = null;
+    }
+    whisperLocalChecked = res.code === 0 && Boolean(data && data.ok);
+    if (!whisperLocalChecked) {
+      log(`Whisper local indisponible (code ${res.code}) → repli API transcription : ${String(res.stderr || res.stdout || "").trim().split("\n").slice(-2).join(" | ").slice(0, 200)}`);
+    }
+  } catch (e) {
+    whisperLocalChecked = false;
+    log(`Whisper local indisponible (${String(e.message).slice(0, 160)}) → repli API transcription`);
+  }
+  return whisperLocalChecked;
+}
+
+/** Dernier moteur de transcription utilisé par transcribeAll (« local » ou « api »). */
+let lastTranscriptEngine = "api";
+
+/** Transcrit un morceau audio avec faster-whisper local et décale les timestamps du chunk. */
+async function transcribeChunkLocal(chunk, language) {
+  const args = [WHISPER_SCRIPT, chunk.path];
+  if (language) args.push(String(language));
+  const res = await run(whisperPython(), args, { allowFail: true, timeoutMs: 20 * 60 * 1000 });
+  if (res.code !== 0) {
+    throw new Error(`whisper local code ${res.code} : ${String(res.stderr || res.stdout || "").trim().split("\n").slice(-2).join(" | ").slice(0, 240)}`);
+  }
+  const line = String(res.stdout || "").trim().split("\n").filter((l) => l.trim().startsWith("{")).pop();
+  let data = null;
+  try {
+    data = JSON.parse(line || "null");
+  } catch {
+    data = null;
+  }
+  if (!data || data.ok === false) throw new Error(String(data?.error || "réponse Whisper locale illisible").slice(0, 240));
+  const offset = Number(chunk.offset) || 0;
+  const words = [];
+  for (const w of data.words || []) {
+    if (!w) continue;
+    const text = String(w.w || "").trim();
+    const s = Number(w.s);
+    const e = Number(w.e);
+    if (!text || !Number.isFinite(s) || !Number.isFinite(e) || e <= s) continue;
+    words.push({ w: text, s: Number((s + offset).toFixed(3)), e: Number((e + offset).toFixed(3)) });
+  }
+  return words;
+}
+
 async function transcribeAll(project, chunks) {
   const allWords = [];
   let done = 0;
-  await mapLimit(chunks, 2, async (chunk) => {
-    const buf = await readFile(chunk.path);
-    const res = await api(`/api/runner/projects/${project.id}/transcribe?offset=${chunk.offset}`, {
-      method: "POST",
-      raw: true,
-      body: buf,
-      headers: { "content-type": "audio/mpeg" },
-    });
-    for (const w of res.words || []) {
-      if (w && w.w && Number.isFinite(w.s) && Number.isFinite(w.e)) allWords.push(w);
+  let useLocal = await localWhisperAvailable();
+  const language = project?.language || "auto";
+  if (useLocal) log(`transcription locale faster-whisper (modèle ${process.env.WHISPER_MODEL || "small"}, langue ${language}) sur ${chunks.length} morceau(x)`);
+  let localOk = 0;
+  let apiOk = 0;
+  await mapLimit(chunks, useLocal ? 1 : 2, async (chunk) => {
+    let words = null;
+    if (useLocal) {
+      try {
+        words = await transcribeChunkLocal(chunk, language);
+        localOk++;
+      } catch (e) {
+        log(`Whisper local en échec sur un morceau : ${String(e.message).slice(0, 200)} → repli API`);
+        useLocal = false;
+      }
     }
+    if (words === null) {
+      const buf = await readFile(chunk.path);
+      const res = await api(`/api/runner/projects/${project.id}/transcribe?offset=${chunk.offset}`, {
+        method: "POST",
+        raw: true,
+        body: buf,
+        headers: { "content-type": "audio/mpeg" },
+      });
+      words = [];
+      for (const w of res.words || []) {
+        if (w && w.w && Number.isFinite(w.s) && Number.isFinite(w.e)) words.push(w);
+      }
+      apiOk++;
+    }
+    for (const w of words) allWords.push(w);
     done++;
     await progress(
       project.id,
       "transcribing",
       18 + Math.round((done / chunks.length) * 22),
-      `Transcription ${done}/${chunks.length}${chunks.length > 1 ? " du plan de parole" : " de l’audio"}`,
+      `Transcription Whisper ${done}/${chunks.length}${chunks.length > 1 ? " du plan de parole" : " de l’audio"}`,
       1200,
     ).catch(() => {});
   });
+  lastTranscriptEngine = localOk > 0 && apiOk === 0 ? "local" : "api";
   allWords.sort((a, b) => a.s - b.s);
   const dedup = [];
   for (const w of allWords) {
@@ -548,8 +642,8 @@ async function processJob(project) {
         videoUrl: u.videoUrl,
         coverUrl: u.coverUrl,
         renderEngine: r.engine,
-        width: r.width || 1080,
-        height: r.height || 1920,
+        width: r.width || 2160,
+        height: r.height || 3840,
         durationSec: r.durationSec,
         sizeBytes: r.sizeBytes,
       };
@@ -713,15 +807,18 @@ async function processCampaignJob(project) {
         continue;
       }
 
-      await progress(id, "transcribing", 12 + Math.round((totalClips / Math.max(1, brief.clipCount)) * 24), `Transcription WhisperX • raw/${raw.name}`, 1800, meta.duration);
+      await progress(id, "transcribing", 12 + Math.round((totalClips / Math.max(1, brief.clipCount)) * 24), `Transcription Whisper • raw/${raw.name}`, 1800, meta.duration);
 
-      // 3. Sous-titres : WhisperX (alignement mot-à-mot sur l'audio source) ; repli Whisper Workers AI.
+      // 3. Sous-titres : WhisperX si disponible (hors sandbox locale), sinon Whisper local
+      // faster-whisper (sandbox), sinon repli API (Workers AI / Whisper).
       let transcriptSource = "whisperx";
-      let words = await transcribeWithWhisperX(raw.path, dir, brief.language, (m) => log(m));
+      let words = null;
+      const localOnly = process.env.WHISPER_LOCAL_ONLY === "1";
+      if (!localOnly) words = await transcribeWithWhisperX(raw.path, dir, brief.language, (m) => log(m));
       if (!words || words.length < 8) {
-        transcriptSource = "workers-ai";
         const audioChunks = await extractAudioChunks(raw.path, meta, dir, id);
         words = await transcribeAll(project, audioChunks);
+        transcriptSource = lastTranscriptEngine === "local" ? "whisper-local" : "workers-ai";
       }
       if (!words || words.length < 12) {
         lastError = new UserError(`Pas assez de parole détectée dans raw/${raw.name}.`);
@@ -867,8 +964,8 @@ async function processCampaignJob(project) {
         videoUrl: u.videoUrl,
         coverUrl: u.coverUrl,
         renderEngine: r.engine,
-        width: r.width || 1080,
-        height: r.height || 1920,
+        width: r.width || 2160,
+        height: r.height || 3840,
         durationSec: r.durationSec,
         sizeBytes: r.sizeBytes,
         title: r.title,
@@ -918,8 +1015,8 @@ async function processCampaignJob(project) {
           idx: r.idx,
           engine: r.engine,
           layout: r.layout || null,
-          width: r.width || 1080,
-          height: r.height || 1920,
+          width: r.width || 2160,
+          height: r.height || 3840,
           durationSec: r.durationSec,
         })),
       },
@@ -1015,6 +1112,19 @@ export async function startWorker() {
     clearInterval(heartbeat);
     workerState.running = false;
     workerState.activeProject = null;
+    if (STOP_ON_EXIT) {
+      // Sortie propre de la sandbox : signale la fin de session au Worker (mise en veille),
+      // sans bloquer plus de 5 s si l'API ne répond pas.
+      try {
+        await Promise.race([
+          api("/api/runner/sleep", { method: "POST", body: {}, allowFail: true }),
+          sleep(5000),
+        ]);
+        log("signal de mise en veille du moteur envoyé");
+      } catch (e) {
+        log("signal de mise en veille ignoré :", e.message);
+      }
+    }
   }
 }
 

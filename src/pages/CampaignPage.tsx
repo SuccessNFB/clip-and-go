@@ -162,10 +162,10 @@ export default function CampaignPage() {
       const detailMsg = res.dispatch?.detail || "";
       toast(
         res.dispatch?.ok
-          ? "Création lancée ! Le rendu se fait dans le cloud (GitHub Actions)."
+          ? "Création lancée ! Clipio monte vos clips dans le cloud Vercel."
           : detailMsg
             ? `Création en file : ${detailMsg}`
-            : "Création en file : le moteur démarre au prochain passage du watchdog (toutes les 5 min).",
+            : "Création en file : Clipio démarre dès que possible.",
         res.dispatch?.ok ? "success" : "info",
       );
       await load();
@@ -285,7 +285,7 @@ export default function CampaignPage() {
             ) : generation.status === "done" ? (
               <p className="proj-done">
                 <Icon name="check" size={15} /> Clips prêts ·{" "}
-                <Link to={`/studio/projects/${generation.id}`} className="link-inline">
+                <Link to={`/studio/session/${generation.id}`} className="link-inline">
                   ouvrir les clips
                 </Link>
               </p>
@@ -298,7 +298,7 @@ export default function CampaignPage() {
                 <div className="progress progress-lg">
                   <i style={{ width: `${Math.max(3, generation.progress)}%` }} />
                 </div>
-                <Link to={`/studio/projects/${generation.id}`} className="link-inline">
+                <Link to={`/studio/session/${generation.id}`} className="link-inline">
                   Suivre la création →
                 </Link>
               </>

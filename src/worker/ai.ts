@@ -25,10 +25,14 @@ export interface TranscribeResult {
 }
 
 export async function transcribeAudio(
-  env: { AI: AiBinding },
+  env: { AI?: AiBinding },
   bytes: ArrayBuffer,
   language: string,
 ): Promise<TranscribeResult> {
+  const ai = env.AI;
+  if (!ai) {
+    throw new Error("Transcription cloud indisponible : le runner utilise Whisper local dans la sandbox Vercel.");
+  }
   const inputs: Record<string, unknown> = {
     audio: toBase64(bytes),
     task: "transcribe",
@@ -43,7 +47,7 @@ export async function transcribeAudio(
   let lastErr: unknown;
   for (const model of [WHISPER_MODEL, "@cf/openai/whisper"]) {
     try {
-      raw = await env.AI.run(model, inputs);
+      raw = await ai.run(model, inputs);
       if (raw && typeof raw === "object") break;
     } catch (e) {
       lastErr = e;
@@ -285,11 +289,12 @@ function windowUtterances(utts: Utterance[], maxWindows = 5): { utts: Utterance[
 }
 
 async function callChat(
-  env: { AI: AiBinding },
+  env: { AI?: AiBinding },
   model: string,
   messages: { role: string; content: string }[],
   maxTokens: number,
 ): Promise<string> {
+  if (!env.AI) throw new Error("Analyse IA cloud indisponible (aucun modèle configuré).");
   const res = (await env.AI.run(model, {
     messages,
     temperature: 0.45,
@@ -302,7 +307,7 @@ async function callChat(
 }
 
 async function llmCandidates(
-  env: { AI: AiBinding },
+  env: { AI?: AiBinding },
   ctx: AnalyzeContext,
   window: Utterance[],
   want: number,
@@ -764,7 +769,7 @@ function extractStrictClips(utts: Utterance[], ctx: AnalyzeContext, total: numbe
 }
 
 export async function analyzeClips(
-  env: { AI: AiBinding },
+  env: { AI?: AiBinding },
   ctx: AnalyzeContext,
 ): Promise<{ clips: AnalyzedClip[]; source: "llm" | "mix" | "heuristique"; strict: boolean }> {
   const utts = ctx.utterances.filter((u) => u.e > u.s).sort((a, b) => a.s - b.s);
@@ -773,6 +778,10 @@ export async function analyzeClips(
   // Campagne stricte : chemin dédié 100 % extractif, sans aucun appel LLM.
   const strict = ctx.strict === true || ctx.campaign?.strict === true;
   if (strict) {
+    return { clips: extractStrictClips(utts, ctx, total), source: "heuristique", strict: true };
+  }
+  // Aucun modèle cloud configuré (production Vercel sans carte bancaire) : analyse 100 % extractive.
+  if (!env.AI) {
     return { clips: extractStrictClips(utts, ctx, total), source: "heuristique", strict: true };
   }
 
