@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "build": "tsc --noEmit -p tsconfig.json && vite build && node scripts/build-vercel.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:compliance": "node scripts/test-compliance.mjs",
     "test:watchdog": "node scripts/test-watchdog.mjs",
