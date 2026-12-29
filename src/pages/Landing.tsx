@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import "../landing.css";
 
@@ -34,7 +34,7 @@ function W({
   lt?: boolean;
 }) {
   return (
-    <span className="lp-w" style={{ "--i": i } as React.CSSProperties}>
+    <span className="lp-w" style={{ "--i": i } as StyleVars}>
       <span className={soft ? "lp-soft" : lt ? "lp-lt" : undefined}>{children}</span>
     </span>
   );
@@ -78,22 +78,56 @@ export default function Landing({ authed }: { authed: boolean | null }) {
   // Fond clair de la page (le studio est sombre) : on bascule le fond global
   // uniquement pendant l'affichage de la landing.
   useEffect(() => {
-    document.documentElement.classList.add("lp-html");
+    const html = document.documentElement;
+    html.classList.add("lp-html");
     document.body.classList.add("lp-body");
+    const theme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const prevTheme = theme?.content;
+    if (theme) theme.content = "#f6f0e7";
     return () => {
-      document.documentElement.classList.remove("lp-html");
+      html.classList.remove("lp-html");
       document.body.classList.remove("lp-body");
+      if (theme && prevTheme !== undefined) theme.content = prevTheme;
     };
   }, []);
 
-  // Fermeture du menu mobile avec Échap.
-  useEffect(() => {
+  // Menu mobile : Échap, verrou de défilement, contenu de fond inerte, focus
+  // dans le menu et fermeture automatique quand la fenêtre repasse en desktop.
+  useLayoutEffect(() => {
     if (!menuOpen) return;
+    const root = rootRef.current;
+    if (!root) return;
+    const menu = root.querySelector<HTMLElement>(".lp-mmenu");
+    const burger = root.querySelector<HTMLButtonElement>(".lp-burger");
+    const inertEls = Array.from(root.querySelectorAll<HTMLElement>("main, .lp-foot"));
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    inertEls.forEach((el) => {
+      (el as HTMLElement & { inert: boolean }).inert = true;
+    });
+    // Focus différé d'une frame : la visibilité du voile est appliquée au rendu.
+    const raf = requestAnimationFrame(() => {
+      menu?.querySelector<HTMLElement>("a")?.focus();
+    });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setMenuOpen(false);
     };
+    const desktop = window.matchMedia("(min-width: 861px)");
+    const onDesktop = () => {
+      if (desktop.matches) setMenuOpen(false);
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    desktop.addEventListener("change", onDesktop);
+    return () => {
+      cancelAnimationFrame(raf);
+      document.body.style.overflow = prevOverflow;
+      inertEls.forEach((el) => {
+        (el as HTMLElement & { inert: boolean }).inert = false;
+      });
+      if (menu && menu.contains(document.activeElement)) burger?.focus();
+      window.removeEventListener("keydown", onKey);
+      desktop.removeEventListener("change", onDesktop);
+    };
   }, [menuOpen]);
 
   // Animations : révélations au scroll, compteurs, séquence du studio héro,
@@ -180,9 +214,12 @@ export default function Landing({ authed }: { authed: boolean | null }) {
     const aiBlocks = qa("#lp-studio .lp-ai-t");
     aiBlocks.forEach((el) => {
       const text = el.dataset.text || "";
-      el.innerHTML = '<span class="lp-ghost"></span><span class="lp-live"></span>';
-      const ghost = el.querySelector<HTMLElement>(".lp-ghost");
-      if (ghost) ghost.textContent = text;
+      const ghost = document.createElement("span");
+      ghost.className = "lp-ghost";
+      ghost.textContent = text;
+      const live = document.createElement("span");
+      live.className = "lp-live";
+      el.replaceChildren(ghost, live);
     });
     // Réinitialise l'état (utile en StrictMode : l'effet est rejoué).
     chatMsgs.forEach((m) => m.classList.remove("is-show"));
@@ -205,7 +242,10 @@ export default function Landing({ authed }: { authed: boolean | null }) {
           resolve();
           return;
         }
-        live.innerHTML = '<span class="lp-typing"><i></i><i></i><i></i></span>';
+        const dots = document.createElement("span");
+        dots.className = "lp-typing";
+        for (let d = 0; d < 3; d++) dots.appendChild(document.createElement("i"));
+        live.replaceChildren(dots);
         later(() => {
           live.textContent = "";
           let k = 0;
@@ -242,22 +282,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
     });
     void runColumn(prodMsgs);
 
-    /* --------------------------- ancres & nav ---------------------------- */
-    const onAnchorClick = (e: MouseEvent) => {
-      const targetEl = e.target as HTMLElement | null;
-      const a = targetEl?.closest?.('a[href^="#"]') as HTMLAnchorElement | null;
-      if (!a) return;
-      const href = a.getAttribute("href") || "";
-      if (href.length < 2) return;
-      const dest = document.getElementById(href.slice(1));
-      if (!dest) return;
-      e.preventDefault();
-      setMenuOpen(false);
-      const top = dest.getBoundingClientRect().top + window.scrollY - 76;
-      window.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
-    };
-    root.addEventListener("click", onAnchorClick);
-
+    /* --------------------------- état de la nav -------------------------- */
     const nav = q(".lp-nav");
     const stage = q(".lp-stage");
     const handMove = q(".lp-hand-move");
@@ -287,7 +312,6 @@ export default function Landing({ authed }: { authed: boolean | null }) {
       cancelAnimationFrame(rafSweep);
       window.removeEventListener("load", sweep);
       window.removeEventListener("scroll", requestScroll);
-      root.removeEventListener("click", onAnchorClick);
     };
   }, []);
 
@@ -307,7 +331,12 @@ export default function Landing({ authed }: { authed: boolean | null }) {
             to="/"
             className="lp-brand"
             aria-label="CLIP & GO — accueil"
-            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            onClick={() => {
+              if (window.location.pathname === "/") {
+                const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                window.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
+              }
+            }}
           >
             <span className="lp-logo"><LogoMark /></span>
             <span className="lp-logo-word">CLIP &amp; GO</span>
@@ -394,7 +423,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                       <strong>3 clients en une semaine</strong>
                     </div>
                     <div className="lp-slider">
-                      <small>Score viral 92/100</small>
+                      <small>Score hook-first 92/100</small>
                       <div className="lp-track"><b id="lp-hero-track" /></div>
                     </div>
                   </div>
@@ -490,7 +519,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     />
                   </div>
                   <div className="lp-txt">
-                    <h4>Sous-titres mot-à-mot</h4>
+                    <h3>Sous-titres mot-à-mot</h3>
                     <p>Whisper aligne chaque mot sur l'audio source : un karaoké lisible, synchronisé, sans dérive.</p>
                   </div>
                 </article>
@@ -531,7 +560,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     <div className="lp-gauge-ends"><span>Moyen</span><span>Marquant</span></div>
                   </div>
                   <div className="lp-txt">
-                    <h4>Score hook-first</h4>
+                    <h3>Score hook-first</h3>
                     <p>Chaque passage est noté : accroche, clarté, rythme. Vous gardez les clips qui retiennent.</p>
                   </div>
                 </article>
@@ -555,7 +584,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     </div>
                   </div>
                   <div className="lp-txt">
-                    <h4>Un style cohérent, à chaque clip</h4>
+                    <h3>Un style cohérent, à chaque clip</h3>
                     <p>Quatre styles signature et votre logo : un seul univers, du premier au dernier mot.</p>
                   </div>
                 </article>
@@ -569,7 +598,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     <div className="lp-chip"><i />Prêt à publier</div>
                   </div>
                   <div className="lp-txt">
-                    <h4>Du brief au fichier final</h4>
+                    <h3>Du brief au fichier final</h3>
                     <p>
                       Campagnes strictes, musique d'ambiance, SFX libres et publication Postiz : le studio va jusqu'au
                       bout.
@@ -615,7 +644,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
 
                   <div className="lp-g-card lp-build lp-rv" style={{ "--d": 2 } as StyleVars}>
                     <div className="lp-lbl">Rendu en cours</div>
-                    <h5>Composition du clip</h5>
+                    <h3>Composition du clip</h3>
                     <ul>
                       <li>
                         <span>
@@ -680,7 +709,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     <div className="lp-hero-vis">
                       <img src="/landing/clip-podcast.jpg" alt="Vignette du clip final" />
                       <div>
-                        <h5>3 clients en une semaine</h5>
+                        <h3>La méthode exacte</h3>
                         <em>Clip final · Podcast Clean</em>
                         <ul className="lp-checks">
                           <li><i />Rendu 1080×1920</li>
@@ -700,7 +729,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     <div className="lp-lbl">Score hook-first</div>
                     <div className="lp-match">
                       <div>
-                        <h5>3 clients en une semaine</h5>
+                        <h3>La méthode exacte</h3>
                         <em>Accroche · Clarté · Rythme</em>
                       </div>
                     </div>
@@ -722,7 +751,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                             strokeDashoffset="163.4"
                           />
                         </svg>
-                        <span><b data-count="92" style={{ fontWeight: 400 }}>0</b>%</span>
+                        <span><b data-count="92">0</b>%</span>
                       </div>
                       <img
                         src="/landing/clip-creator.jpg"
@@ -761,12 +790,16 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 <Link to={studioHref} className="lp-btn-dark">Ouvrir le studio</Link>
               </div>
             </div>
+          </div>
+        </section>
+      </main>
 
-            <footer className="lp-foot">
+      <footer className="lp-foot">
+        <div className="lp-wrap">
               <div className="lp-foot-grid">
                 <div className="lp-about lp-rv">
                   <div className="lp-foot-brand"><LogoMark /> <b>CLIP &amp; GO</b></div>
-                  <h6>À propos</h6>
+                  <h3>À propos</h3>
                   <p>
                     CLIP &amp; GO transforme les longues vidéos des créateurs et des studios en clips verticaux prêts à
                     publier — open-source, sur Cloudflare Free et votre Mac.
@@ -797,7 +830,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 </div>
 
                 <div className="lp-rv" style={{ "--d": 1 } as StyleVars}>
-                  <h6>Produit</h6>
+                  <h3>Produit</h3>
                   <ul>
                     <li><Link to="/studio">Le studio</Link></li>
                     <li><Link to="/studio/campaigns">Campagnes</Link></li>
@@ -806,7 +839,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   </ul>
                 </div>
                 <div className="lp-rv" style={{ "--d": 2 } as StyleVars}>
-                  <h6>Ressources</h6>
+                  <h3>Ressources</h3>
                   <ul>
                     <li><Ext href={`${REPO}/blob/main/docs/CAMPAGNES.md`}>Guide campagnes</Ext></li>
                     <li><Ext href={`${REPO}/blob/main/docs/CONFORMITE-IA.md`}>Conformité IA</Ext></li>
@@ -815,7 +848,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   </ul>
                 </div>
                 <div className="lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  <h6>Projet</h6>
+                  <h3>Projet</h3>
                   <ul>
                     <li><Ext href="https://github.com/SuccessNFB">SuccessNFB</Ext></li>
                     <li><Ext href={`${REPO}/blob/main/LICENSE`}>Licence open-source</Ext></li>
@@ -832,10 +865,8 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 <span>© CLIP &amp; GO by SuccessNFB 2026</span>
                 <a href="#product">Retour en haut</a>
               </div>
-            </footer>
-          </div>
-        </section>
-      </main>
+        </div>
+      </footer>
     </div>
   );
 }
