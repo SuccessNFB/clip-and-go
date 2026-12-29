@@ -77,7 +77,7 @@ export interface CreateProjectInput {
 export interface DispatchResult {
   ok: boolean;
   detail?: string;
-  mode?: "local" | "cloud";
+  mode?: "cloud";
 }
 
 export interface CreateProjectResponse {

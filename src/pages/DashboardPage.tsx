@@ -39,7 +39,6 @@ const NAV = [
   { to: "/studio/campaigns", label: "Projets", icon: "layers" },
   { to: "/studio/projects", label: "Rendus", icon: "folder" },
   { to: "/studio/library", label: "Bibliothèque", icon: "film" },
-  { to: "/studio/connect", label: "Connexions", icon: "plug" },
 ];
 
 const PLATFORM_SHORT: Record<string, string> = { tiktok: "TikTok", reels: "Reels", shorts: "Shorts" };
@@ -84,23 +83,9 @@ function engineInfo(status: StatusInfo | null, failed = false): { tone: Tone; la
       ? { tone: "muted", label: "Moteur indisponible", detail: "Impossible de lire l'état du moteur pour le moment." }
       : { tone: "muted", label: "Moteur…", detail: "" };
   }
-  const online = status.runner.online;
-  const isLocal = (status.runner.localEnabled ?? false) || status.runner.mode === "local";
-  const localOnline = status.runner.localOnline === true;
-  if (isLocal && localOnline) {
-    return { tone: "ok", label: "Moteur local prêt", detail: "Rendu sur ce Mac, sans GitHub Actions." };
-  }
-  if (isLocal && status.runner.cloudFallback === true) {
-    return status.runner.cloudOnline
-      ? { tone: "ok", label: "Moteur cloud en ligne", detail: "Rendu dans le cloud (GitHub Actions) : le Mac peut rester éteint." }
-      : { tone: "ok", label: "Rendu cloud prêt", detail: "Mac arrêté : le rendu se fait dans le cloud (GitHub Actions)." };
-  }
-  if (isLocal) {
-    return { tone: "warn", label: "Moteur local arrêté", detail: "Lancez « CLIP & GO Moteur local » sur ce Mac." };
-  }
-  return online
-    ? { tone: "ok", label: "Moteur cloud en ligne", detail: "Réveillé et prêt à rendre vos clips." }
-    : { tone: "muted", label: "Moteur en veille", detail: "Réveillé dès qu'un projet est prêt." };
+  return status.runner.online
+    ? { tone: "ok", label: "Moteur cloud en ligne", detail: "Rendu dans le cloud (GitHub Actions), prêt à créer vos clips." }
+    : { tone: "muted", label: "Moteur cloud en veille", detail: "Réveillé automatiquement dès qu'un projet est prêt (2 à 4 min)." };
 }
 
 function todayLabel(): string {
@@ -894,7 +879,7 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
                     <ul className="db-facts">
                       <li>
                         <span>Mode</span>
-                        <b>{status.runner.localOnline ? "Local, sur ce Mac" : "Cloud (GitHub Actions)"}</b>
+                        <b>Cloud (GitHub Actions)</b>
                       </li>
                       <li>
                         <span>Source acceptée</span>
@@ -906,9 +891,6 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
                       </li>
                     </ul>
                   )}
-                  <Link to="/studio/connect" className="db-more db-more-block">
-                    Connexions et réglages <Icon name="arrow" size={13} />
-                  </Link>
                 </section>
               </div>
 

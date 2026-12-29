@@ -28,6 +28,9 @@ jobs:
       WHISPERX_MODEL: small
       # Habillage Remotion : 2 = 2160×3840 (4K graphique) réduit en 1080×1920.
       REMOTION_SCALE: "2"
+      # Optionnel : cookies YouTube (base64 d'un cookies.txt Netscape) pour télécharger les liens YouTube
+      # depuis le cloud (YouTube bloque les IP de datacenter sans cookies).
+      YT_COOKIES_B64: ${{ secrets.YT_COOKIES_B64 }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,11 +63,17 @@ jobs:
             ~/.cache/torch
           key: cg-models-${{ env.WHISPERX_MODEL }}-v1
 
+      # Deno : runtime JavaScript attendu par yt-dlp pour YouTube (déchiffrement nsig / EJS).
+      - name: Install Deno (runtime JS pour yt-dlp)
+        run: |
+          curl -fsSL https://deno.land/install.sh | sh -s -- -y
+          echo "$HOME/.deno/bin" >> "$GITHUB_PATH"
+
       - name: Install ffmpeg + yt-dlp
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg libavcodec-extra fonts-dejavu-core > /dev/null
-          python -m pip install --quiet --upgrade yt-dlp
+          python -m pip install --quiet --upgrade "yt-dlp[default,curl-cffi]"
           ffmpeg -version | head -1
           yt-dlp --version
 

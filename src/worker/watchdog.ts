@@ -1,19 +1,17 @@
-// Watchdog des projets bloqués — filet de sécurité fiable du moteur de rendu.
+// Watchdog des projets bloqués — filet de sécurité fiable du moteur de rendu cloud.
 //
 // Déclenché par le Cron Trigger Cloudflare (wrangler.jsonc : toutes les 5 minutes), il :
-// 1. reprend les projets actifs dont le runner a disparu (verrou expiré, ou heartbeat
+// 1. reprend les projets actifs dont le runner cloud a disparu (verrou expiré, ou heartbeat
 //    absent depuis plus de 3 min) : remis en file, ou en erreur après 3 interruptions ;
-// 2. réveille le moteur quand des projets attendent :
-//    - moteur local (Mac) en ligne : le runner local réclame la file tout seul, aucun appel
-//      GitHub Actions ;
-//    - moteur local arrêté (Mac éteint, en déplacement) : secours automatique par le cloud
-//      (workflow_dispatch), sans relancer si un run cloud est déjà en cours ;
-//    - moteur cloud : workflow_dispatch si aucun run n'est actif, sinon annulation du run
-//      bloqué puis relance.
+// 2. réveille le workflow GitHub Actions quand des projets attendent :
+//    - aucun projet actif : workflow_dispatch s'il n'y a pas déjà un run actif ;
+//    - runner vivant mais bloqué (projet repris, ou en file depuis plus de 90 s sans verrou
+//      vivant) : annulation du run bloqué puis relance.
 //
-// Le runner envoie un heartbeat (/api/runner/ping) toutes les 45 s : un long rendu Remotion
-// n'est donc jamais pris pour un blocage. La reprise a lieu au passage suivant du watchdog
-// (toutes les 5 min, léger retard possible) ; s'y ajoute le démarrage du moteur (2 à 4 min).
+// Le runner cloud envoie un heartbeat (/api/runner/ping) toutes les 45 s : un long rendu
+// Remotion n'est donc jamais pris pour un blocage. La reprise a lieu au passage suivant du
+// watchdog (toutes les 5 min, léger retard possible) ; s'y ajoute le démarrage GitHub Actions
+// (2 à 4 min).
 
 import type { Bindings, D1Prepared } from "./env";
 import { RUNNER_STATUSES } from "./constants";
@@ -101,12 +99,11 @@ export async function requeueStaleProjects(
   return { requeued, failed };
 }
 
-/** Passage du watchdog : reprise des projets bloqués puis réveil du moteur si nécessaire. */
+/** Passage du watchdog : reprise des projets bloqués puis réveil du moteur cloud si nécessaire. */
 export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): Promise<WatchdogResult> {
   const now = opts.now ?? Date.now();
   const engine = engineState(await getSettings(env), now);
   const runnerOnline = engine.runnerOnline;
-  const localOnly = engine.localEnabled;
 
   const { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
 
@@ -132,29 +129,6 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
   let detail = "";
   if (queued === 0) {
     detail = "file vide";
-  } else if (localOnly) {
-    // Moteur local (Mac) prioritaire. S'il est arrêté (Mac éteint, en déplacement), le cloud
-    // (GitHub Actions) prend le relais automatiquement pour que les clips sortent quand même.
-    if (engine.localOnline) {
-      if (runnerStalled && activeLive === 0) {
-        detail = "moteur local en ligne mais inactif : relancez « CLIP & GO Moteur local »";
-      } else {
-        detail = "runner actif";
-      }
-    } else if (engine.cloudOnline) {
-      detail = "moteur local arrêté : rendu cloud en cours";
-    } else if (!env.GITHUB_DISPATCH_TOKEN) {
-      detail = "moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac";
-    } else {
-      workflowActive = await workflowRunnerActive(env);
-      if (workflowActive === true) {
-        detail = "moteur local arrêté : rendu cloud en cours";
-      } else {
-        const res = await triggerRunner(env);
-        dispatched = res.ok;
-        detail = res.ok ? "moteur local arrêté : rendu cloud réveillé" : res.detail || "échec du déclenchement cloud";
-      }
-    }
   } else if (runnerOnline && (activeLive > 0 || !runnerStalled)) {
     detail = "runner actif";
   } else {
@@ -165,16 +139,16 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
       if (!cancel.ok) {
         detail = `run bloqué non annulé : ${cancel.detail || "erreur GitHub"}`;
       } else {
-        const res = await triggerRunner(env);
+        const res = await triggerRunner(env, { force: true });
         dispatched = res.ok;
         detail = res.ok ? "run bloqué annulé, workflow relancé" : res.detail || "échec du déclenchement";
       }
     } else if (workflowActive === true) {
       detail = "workflow déjà en cours";
     } else {
-      const res = await triggerRunner(env);
+      const res = await triggerRunner(env, { force: true });
       dispatched = res.ok;
-      detail = res.ok ? `${res.detail || "workflow réveillé"}` : res.detail || "échec du déclenchement";
+      detail = res.ok ? "workflow réveillé" : res.detail || "échec du déclenchement";
     }
   }
 

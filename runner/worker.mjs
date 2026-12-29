@@ -28,20 +28,36 @@ import {
 } from "./lib/campaign.mjs";
 import { buildSfxBank, sfxCuesForClip } from "./lib/sfx.mjs";
 
-// Mode "local" : agent lancé sur le Mac de l'utilisateur (voir runner/local.mjs).
-// Il reste en veille, ne s'arrête jamais pour inactivité et peut être réveillé par /render.
-const RUNNER_MODE = process.env.RUNNER_MODE === "local" ? "local" : "cloud";
-const LOCAL_MODE = RUNNER_MODE === "local";
+// Moteur de rendu 100 % cloud : lancé par le workflow GitHub Actions (.github/workflows/render-worker.yml).
 const APP_URL = (process.env.APP_URL || "https://clip-and-go.fagebisson-nollan.workers.dev").replace(/\/+$/, "");
 const RUNNER_SECRET = process.env.RUNNER_SECRET || "";
 const GITHUB_REPO = process.env.GITHUB_REPO || "SuccessNFB/clip-and-go";
 const MAX_SOURCE_MIN = Number(process.env.MAX_SOURCE_MIN || 45);
-// 0 = illimité (mode local). En cloud, une session GitHub Actions s'arrête après 540 s / 60 s d'inactivité.
-const MAX_RUN_SECONDS = Number(process.env.MAX_RUN_SECONDS || (LOCAL_MODE ? 0 : 540));
-const IDLE_EXIT_SECONDS = Number(process.env.IDLE_EXIT_SECONDS || (LOCAL_MODE ? 0 : 60));
+// Une session GitHub Actions s'arrête après 540 s / 60 s d'inactivité (le projet en cours va au bout).
+const MAX_RUN_SECONDS = Number(process.env.MAX_RUN_SECONDS || 540);
+const IDLE_EXIT_SECONDS = Number(process.env.IDLE_EXIT_SECONDS || 60);
 const AUDIO_CHUNK_SEC = 420;
 const QUALITY = process.env.HYPERFRAMES_QUALITY || "looks";
-const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || (LOCAL_MODE ? "mac" : "local"))}`;
+const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || "cloud")}`;
+
+// Cookies YouTube optionnels (secret GitHub YT_COOKIES_B64 = base64 d'un cookies.txt Netscape).
+// YouTube refuse les téléchargements anonymes depuis les IP de datacenter (anti-robot) :
+// avec des cookies valides, yt-dlp télécharge normalement les liens YouTube dans le cloud.
+const YT_COOKIES_B64 = (process.env.YT_COOKIES_B64 || "").trim();
+let ytCookiesPath = "";
+async function ensureYtCookies() {
+  if (ytCookiesPath || YT_COOKIES_B64.length < 40) return ytCookiesPath;
+  try {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cg-yt-"));
+    const file = path.join(dir, "cookies.txt");
+    await writeFile(file, Buffer.from(YT_COOKIES_B64, "base64").toString("utf8"), { mode: 0o600 });
+    ytCookiesPath = file;
+    log("cookies YouTube chargés (secret YT_COOKIES_B64)");
+  } catch (e) {
+    log(`cookies YouTube illisibles : ${e.message}`);
+  }
+  return ytCookiesPath;
+}
 
 function log(...args) {
   console.log(`[${new Date().toISOString()}] [${WORKER_ID}]`, ...args);
@@ -58,30 +74,10 @@ let workerState = {
   lastPingAt: 0,
   lastError: "",
 };
-const wakeResolvers = [];
 
-/** Réveille immédiatement la boucle de claim (utilisé par le serveur de contrôle local). */
-export function wakeWorker() {
-  for (const resolve of wakeResolvers.splice(0)) resolve();
-}
-
-export function getWorkerState() {
-  return { ...workerState, mode: RUNNER_MODE };
-}
-
-/** Attente interruptible par wakeWorker(). */
+/** Pause simple entre deux passages de la boucle de claim. */
 function pause(ms) {
-  return new Promise((resolve) => {
-    let timer;
-    const done = () => {
-      clearTimeout(timer);
-      const i = wakeResolvers.indexOf(done);
-      if (i >= 0) wakeResolvers.splice(i, 1);
-      resolve();
-    };
-    timer = setTimeout(done, ms);
-    wakeResolvers.push(done);
-  });
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 class UserError extends Error {}
@@ -208,11 +204,13 @@ async function directDownload(url, dir) {
 }
 
 async function downloadUrl(url, dir, projectId) {
+  const cookiesPath = await ensureYtCookies();
   const baseArgs = [
     "--no-playlist",
     "--no-warnings",
     "--no-progress",
     "--restrict-filenames",
+    ...(cookiesPath ? ["--cookies", cookiesPath] : []),
     "-f",
     "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b",
     "--merge-output-format",
@@ -224,6 +222,7 @@ async function downloadUrl(url, dir, projectId) {
     [],
     ["--extractor-args", "youtube:player_client=tv,web_safari,android"],
     ["--extractor-args", "youtube:player_client=ios,web_embedded"],
+    ["--extractor-args", "youtube:player_client=android_vr,web_creator"],
   ];
   let lastErr = "";
   for (let i = 0; i < attempts.length; i++) {
@@ -243,20 +242,26 @@ async function downloadUrl(url, dir, projectId) {
     for (const f of await readdir(dir)) {
       if (f.startsWith("source.")) await rm(path.join(dir, f), { force: true }).catch(() => {});
     }
+    const tail = String(lastErr).trim().split("\n").filter(Boolean).slice(-1)[0] || "";
     if (!/youtube|sign in|bot|cookies|nsig|player/i.test(lastErr)) break;
-    log(`yt-dlp essai ${i + 1} échoué, nouvelle stratégie…`);
+    log(`yt-dlp essai ${i + 1} échoué : ${tail.slice(0, 180)}`);
   }
   // Liens directs vers un fichier vidéo : téléchargement HTTP simple.
   const direct = await directDownload(url, dir);
   if (direct) return direct;
   const ytdlpMissing = /ENOENT|not found|introuvable/i.test(lastErr);
+  const isYouTube = /youtube\.com|youtu\.be/i.test(url);
   const hint = ytdlpMissing
-    ? "yt-dlp n'est pas installé sur ce Mac : installez-le avec « brew install yt-dlp » (gratuit), ou téléchargez la vidéo puis importez le fichier MP4."
+    ? "Le moteur de rendu cloud n'a pas pu lancer yt-dlp. Réessayez dans quelques minutes."
     : /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
-      ? "La plateforme source bloque le téléchargement pour cette vidéo. Téléchargez le fichier MP4 et utilisez l'import de fichier."
+      ? isYouTube
+        ? cookiesPath
+          ? "YouTube a refusé les cookies fournis (YT_COOKIES_B64 expirés ou incomplets). Reconnectez-vous à YouTube dans votre navigateur, exportez de nouveaux cookies puis relancez. Vous pouvez aussi importer le fichier MP4."
+          : "YouTube bloque les téléchargements depuis les serveurs cloud (anti-robot). Importez le fichier vidéo MP4, ou ajoutez le secret GitHub YT_COOKIES_B64 (cookies YouTube) pour autoriser les liens YouTube."
+        : "La plateforme source demande une connexion (anti-robot) pour cette vidéo. Importez le fichier vidéo MP4."
       : /unsupported url|is not a valid url/i.test(lastErr)
         ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."
-        : `Téléchargement impossible depuis ce lien. Téléchargez la vidéo puis importez le fichier MP4. (${lastErr.trim().split("\n").slice(-1)[0].slice(0, 160)})`;
+        : `Téléchargement impossible depuis ce lien. Importez le fichier vidéo MP4. (${String(lastErr).trim().split("\n").slice(-1)[0].slice(0, 160)})`;
   throw new UserError(hint);
 }
 
@@ -938,8 +943,8 @@ export async function startWorker() {
     lastPingAt: 0,
     lastError: "",
   };
-  const pingPath = `/api/runner/ping?mode=${RUNNER_MODE}`;
-  log(`moteur prêt (${RUNNER_MODE}) — app=${APP_URL} repo=${GITHUB_REPO}`);
+  const pingPath = `/api/runner/ping`;
+  log(`moteur prêt (cloud) — app=${APP_URL} repo=${GITHUB_REPO}`);
   const ping = async () => {
     const res = await api(pingPath, { allowFail: true });
     workerState.lastPingAt = Date.now();
@@ -987,13 +992,11 @@ export async function startWorker() {
       const idleTooLong = IDLE_EXIT_SECONDS > 0 && Date.now() - lastJobAt > IDLE_EXIT_SECONDS * 1000;
       const sessionTooLong = MAX_RUN_SECONDS > 0 && Date.now() - startedAt > MAX_RUN_SECONDS * 1000;
       if (idleTooLong || sessionTooLong) {
-        if (!LOCAL_MODE) {
-          log(
-            workerState.processed > 0
-              ? `file vide depuis ${IDLE_EXIT_SECONDS} s — fin de session (${workerState.processed} projet(s) traité(s))`
-              : "aucun projet en file — fin de session",
-          );
-        }
+        log(
+          workerState.processed > 0
+            ? `file vide depuis ${IDLE_EXIT_SECONDS} s — fin de session (${workerState.processed} projet(s) traité(s))`
+            : "aucun projet en file — fin de session",
+        );
         break;
       }
       await pause(7000);

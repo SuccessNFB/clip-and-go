@@ -10,8 +10,9 @@ CLIP & GO analyse une vidéo (lien ou fichier importé), transcrit chaque mot av
 à fort potentiel avec un LLM, rend des clips 1080×1920 sous-titrés mot-à-mot et permet de les publier sur
 TikTok, Instagram Reels, YouTube Shorts, X, LinkedIn… via Postiz.
 
-Le studio tourne dans le cloud (Cloudflare, plan gratuit). Le rendu des clips se fait sur **votre Mac** via un
-moteur local en un clic, **sans GitHub Actions** — voir [docs/MOTEUR-LOCAL.md](docs/MOTEUR-LOCAL.md).
+Le studio et le rendu tournent **100 % dans le cloud** : Cloudflare Workers (studio, API, Workers AI), Neon
+(base de données et stockage privé) et **GitHub Actions** pour le rendu vidéo (FFmpeg + Remotion). Rien n'est
+installé ni exécuté sur votre ordinateur.
 
 ---
 
@@ -35,13 +36,11 @@ bash scripts/install-tools.sh
 ```
 
 Le rendu utilise les paquets npm de `runner/` (`remotion`, `@remotion/bundler`, `@remotion/renderer`, `react`) ; le
-navigateur Chrome Headless Shell de Remotion s'installe avec `cd runner && npx remotion browser ensure` (déjà
-présent sur ce Mac ; le workflow GitHub Actions de secours le fait aussi). Un moteur de secours **FFmpeg + ASS** est aussi disponible (choix « Rapide FFmpeg »
-dans l'éditeur de projet), et une copie du template Cloudflare HyperFrames est conservée dans
-`vendor/hyperframes-cloudflare-template`.
+navigateur Chrome Headless Shell de Remotion est installé par le workflow GitHub Actions à chaque rendu. Un moteur
+de secours **FFmpeg + ASS** est aussi disponible (choix « Rapide FFmpeg » dans l'éditeur de projet), et une copie du
+template Cloudflare HyperFrames est conservée dans `vendor/hyperframes-cloudflare-template`.
 
-👉 **Quoi brancher pour publier sur chaque réseau : [docs/POSTIZ.md](docs/POSTIZ.md)** (et dans l'application,
-onglet **Connexions**).
+👉 **Quoi brancher pour publier sur chaque réseau : [docs/POSTIZ.md](docs/POSTIZ.md)**.
 
 👉 **Projets (vidéos et brief en stockage privé Neon — rien dans le dépôt public —, un clic « Créer les clips » :
 clipping, habillage, motion captions, design ; musique du projet ou son tendance TikTok ajouté à la publication) :
@@ -52,42 +51,35 @@ clipping, habillage, motion captions, design ; musique du projet ou son tendance
 
 ---
 
-## 2. Architecture (studio cloud, rendu local sur votre Mac, 100 % open-source)
+## 2. Architecture (studio et rendu 100 % cloud, 100 % open-source)
 
 ```
 ┌────────────────────────────── Cloudflare Worker « clip-and-go » ─────────────────────────────┐
 │  React + Vite (dist/)          Hono API           Neon PostgreSQL « CLIP & GO » (prioritaire)  │
 │  Landing, Studio, Bibliothèque  /api/*           projets, clips, posts, settings, campagnes   │
-│  Publier, Connexions           auth cookie HMAC  + stockage privé kv_store (médias, morceaux  │
+│                                 auth cookie HMAC  + stockage privé kv_store (médias, morceaux  │
 │                                 │                4 Mo) ; D1/KV Cloudflare = secours si absent   │
 │                                 ├── Workers AI : Whisper large-v3-turbo (transcription)        │
 │                                 └── Workers AI : gpt-oss-120b (analyse, secours llama-3.3-70b) │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
-              │ API runner (Bearer LOCAL_RUNNER_SECRET)          ▲ ping / claim / heartbeat
+              │ API runner (Bearer RUNNER_SECRET)                 ▲ ping / claim / heartbeat
               ▼                                                   │
-┌──────────────── Moteur local sur votre Mac (prioritaire, sans GitHub Actions) ───────────────┐
-│  runner/local.mjs : agent en veille (127.0.0.1:4389) + runner/worker.mjs en mode local        │
-│  claim → téléchargement (yt-dlp ou stockage Neon) → transcription → analyse → rendu           │
-│  runner/lib/render.mjs : FFmpeg (base 9:16) + Remotion (habillage 4K), HyperFrames ou ASS     │
-│  publication des MP4 + covers via `gh` en GitHub Releases publiques (tag media-<projectId>)   │
-└───────────────────────────────────────────────────────────────────────────────────────────────┘
-              │ (secours optionnel : moteur local désactivé, clone neuf)
-              ▼
-┌──────────────────────── GitHub Actions « render-worker.yml » (optionnel) ─────────────────────┐
-│  même runner/worker.mjs en mode cloud, même rendu, même publication Releases                   │
+┌────────────────────── GitHub Actions « render-worker.yml » (cloud) ──────────────────────────┐
+│  runner/worker.mjs : claim → téléchargement (yt-dlp ou stockage Neon) → transcription          │
+│  → analyse (moments forts) → rendu FFmpeg + Remotion 4K / HyperFrames / ASS                   │
+│  publication des MP4 + covers en GitHub Releases publiques (tag media-<projectId>)            │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
               │
               ▼
         Postiz (Cloud ou self-hosted) ──► TikTok · Instagram · YouTube · X · LinkedIn · …
 ```
 
-### Le rendu : gratuit, sur votre Mac, sans GitHub Actions
+### Le rendu : dans le cloud (GitHub Actions)
 
-CLIP & GO tourne sur des offres **gratuites** : le Worker et Workers AI restent sur le plan Free de Cloudflare ; la
-base de données et le stockage privé des médias sont sur **Neon PostgreSQL** (projet « CLIP & GO », plan Free) ; le
-rendu (FFmpeg + Remotion + HyperFrames) tourne sur **votre Mac** grâce à l'agent local `runner/local.mjs`, sans
-minutes GitHub Actions. Les MP4 restent stockés dans les **GitHub Releases** publiques du dépôt (publication par `gh`,
-connexion du Mac).
+Le Worker, Workers AI et le studio restent sur le plan Free de Cloudflare ; la base et le stockage privé des médias
+sont sur **Neon PostgreSQL** (projet « CLIP & GO », plan Free) ; le rendu (FFmpeg + Remotion + HyperFrames) tourne
+dans le **cloud GitHub Actions** (`runner/worker.mjs`), déclenché automatiquement par le Worker. Les MP4 sont stockés
+dans les **GitHub Releases** publiques du dépôt. Aucun moteur ni outil n'est lancé sur votre ordinateur.
 
 ### Base de données et stockage : Neon (projet « CLIP & GO »)
 
@@ -105,20 +97,10 @@ Le projet Neon « CLIP & GO » (id `spring-leaf-98509568`, région `aws-eu-centr
 au compte Neon connecté (console Neon → projet « CLIP & GO »). La chaîne de connexion est un secret Wrangler, jamais
 commitée.
 
-Installation une seule fois : `bash scripts/setup-local-runner.sh` puis `bash scripts/install-local-agent.sh`
-(LaunchAgent, démarrage à l'ouverture de session) ou double-clic sur `demarrer-moteur-local.command`. Ensuite le
-studio affiche « Moteur local — Prêt sur ce Mac » et chaque génération démarre en quelques secondes. Guide complet :
-[docs/MOTEUR-LOCAL.md](docs/MOTEUR-LOCAL.md).
-
-Dès que l'agent local se présente (`GET /api/runner/ping?mode=local`, Bearer `LOCAL_RUNNER_SECRET`), le Worker
-enregistre `runner_mode=local` et `local_runner_enabled=1` : quand le Mac est en ligne, `triggerRunner()` et le
-watchdog ne lancent aucun workflow GitHub. **Secours automatique** : si le Mac est éteint ou l'agent arrêté (ou
-hors du domicile), `triggerRunner()` et le watchdog réveillent le workflow GitHub Actions (`GITHUB_DISPATCH_TOKEN`
-requis) pour que les clips sortent depuis un téléphone n'importe où ; la présence cloud est suivie à part
-(`cloud_runner_last_seen`) pour ne pas interrompre un rendu cloud en cours. Sans jeton GitHub, le studio affiche
-« Moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac ». Retour définitif à GitHub Actions :
-`bash scripts/revert-github-actions.sh`. Sur un clone neuf sans agent local, le comportement GitHub Actions précédent
-reste le défaut.
+Chaque projet prêt (création d'un projet, import terminé, relance, génération de campagne) réveille le workflow
+GitHub Actions `render-worker.yml` via `GITHUB_DISPATCH_TOKEN` (`workflow_dispatch`). Le run réclame le projet,
+le rend et publie les clips. Aucun agent ni outil n'est installé sur votre ordinateur ; le studio fonctionne depuis
+n'importe quel navigateur, y compris un téléphone.
 
 ### Reprise automatique des projets bloqués (watchdog)
 
@@ -140,12 +122,6 @@ Le déclenchement planifié GitHub Actions (`schedule`) a été retiré : il peu
    relance `workflow_dispatch` ; sinon il réveille simplement le workflow. Un runner sain qui travaille sur un autre
    projet (verrou vivant) n'est jamais interrompu.
 
-Quand le moteur local est activé (`local_runner_enabled=1`) et en ligne, le watchdog **ne contacte pas l'API GitHub** :
-les projets en file sont réclamés par l'agent local tout seul ; il signale « runner actif » ou « moteur local en ligne
-mais inactif ». Si le moteur local est arrêté (heartbeat > 3 min), le watchdog bascule sur le secours cloud : il ne
-relance rien si un run cloud est déjà en cours (`cloud_runner_last_seen` frais ou run GitHub actif), sinon il réveille
-le workflow GitHub Actions (« moteur local arrêté : rendu cloud réveillé »).
-
 La reprise a lieu au passage suivant du watchdog (toutes les 5 min ; un léger retard Cloudflare est possible) ;
 quand un runner doit être relancé, s'y ajoute le démarrage GitHub Actions (2 à 4 min). Le dernier passage est
 conservé dans la table `settings` (`watchdog_last_run`, `watchdog_last_dispatch`, `watchdog_last_status`) et exposé
@@ -154,20 +130,18 @@ passage à la main. Vérification automatique : `npm run test:watchdog`.
 
 Pourquoi pas dans le Worker lui-même ? Un Worker Cloudflare ne peut pas lancer Chromium ni FFmpeg (mémoire et
 temps CPU limités). Les Conteneurs Cloudflare demandent le plan payant Workers Paid (5 $/mois) : **ce n'est pas
-nécessaire**. Le dossier `vendor/hyperframes-cloudflare-template` reste disponible pour plus tard, si vous
-voulez un jour tout regrouper chez Cloudflare. Un hébergement de type Freebuff Sites (Worker + D1/R2) ne
-conviendrait pas non plus : il n'exécute ni FFmpeg/Chromium ni Workers AI ; le Worker Cloudflare (gratuit) reste
-le cerveau du studio et le moteur local (Mac) son moteur de rendu, GitHub Actions restant un secours optionnel.
+nécessaire**. Le Worker Cloudflare (gratuit) reste le cerveau du studio ; GitHub Actions (gratuit sur dépôt public)
+est le moteur de rendu cloud.
 
 ### Cycle de vie d'un projet
 
-1. **Création** : `POST /api/projects` (lien) ou import par morceaux de 8 Mo (`PUT /api/projects/:id/upload/:index`
-   → KV → `POST …/upload/complete`). Le projet est mis en file ; le moteur local le réclame en quelques secondes. Si
-   le moteur local est désactivé, le Worker réveille le workflow GitHub Actions (`workflow_dispatch`, jeton
-   `GITHUB_DISPATCH_TOKEN`) et le watchdog Cloudflare (toutes les 5 min) le relance si besoin. Le bouton
-   « Réessayer » du studio relance un projet en erreur.
+1. **Création** : `POST /api/projects` (lien) ou import par morceaux de 4 Mo (`PUT /api/projects/:id/upload/:index`
+   → Neon `kv_store` → `POST …/upload/complete`). Le projet est mis en file et le Worker réveille le workflow
+   GitHub Actions (`workflow_dispatch`, jeton `GITHUB_DISPATCH_TOKEN`) ; le watchdog Cloudflare (toutes les 5 min)
+   le relance si besoin. Le bouton « Réessayer » du studio relance un projet en erreur.
 2. **Claim** : le runner appelle `POST /api/runner/claim` (verrou 30 min, 3 tentatives max).
-3. **Source** : téléchargement par `yt-dlp` (3 stratégies) ou reconstruction depuis les morceaux KV.
+3. **Source** : téléchargement par `yt-dlp` (plusieurs stratégies, cookies YouTube optionnels via le secret
+   `YT_COOKIES_B64`), lien direct `.mp4`, ou reconstruction depuis les morceaux Neon.
 4. **Transcription** : audio extrait en segments de ~10 min, envoyés à `POST /api/runner/projects/:id/transcribe`
    → Whisper large-v3-turbo → mots horodatés (avec offsets).
 5. **Analyse** : `POST /api/runner/projects/:id/analyze` → jusqu'à 10 clips avec titre, hook, légende, hashtags,
@@ -199,14 +173,13 @@ le cerveau du studio et le moteur local (Mac) son moteur de rendu, GitHub Action
 | **Rendus** | Suivi en temps réel des générations (file, téléchargement, transcription, analyse, rendu), reprise, suppression. |
 | **Bibliothèque** | Tous les clips rendus, filtres par plateforme, tri par date ou score, lecteur, édition du titre / hook / légende / hashtags, téléchargement MP4, copie de légende, suppression. |
 | **Publier** | Connexion Postiz (Cloud ou self-hosted), test de la clé, liste des chaînes, file de publication (programmé / publié / erreur). |
-| **Connexions** | Guide intégré : ce qui est déjà branché + quoi brancher pour chaque réseau (TikTok, Instagram, YouTube, X, LinkedIn…). |
 
 ### Limites actuelles (plan gratuit)
 
 - 3 projets actifs en file au maximum ;
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
-- **moteur local (Mac)** : prioritaire quand le Mac est allumé et l'agent lancé (LaunchAgent ou `.command`) ; Mac éteint ou hors du domicile → secours automatique par GitHub Actions (2 à 4 min de démarrage, `GITHUB_DISPATCH_TOKEN` requis) ; `whisperx` absent → transcription par Workers AI Whisper (gratuit) ; `yt-dlp` absent → imports par lien indisponibles tant qu'il n'est pas installé (`brew install yt-dlp`), les imports de fichiers et campagnes fonctionnent ;
-- rendu : sur ce Mac, quelques minutes par clip avec Remotion Motion 4K (2160×3840 supersamplé, bundle mis en cache par session) ; sur un runner GitHub hébergé (secours), compter 2 à 4 minutes par clip de 20 s et 4 à 6 minutes pour 30 s, 1 à 2 minutes avec HyperFrames ;
+- **moteur cloud (GitHub Actions)** : le rendu démarre automatiquement à chaque projet (2 à 4 min de démarrage, puis environ 2 à 3 min par clip de 20 s en Remotion 4K, 4 à 6 min pour 30 s, 1 à 2 min avec HyperFrames ou FFmpeg) ; transcription par Workers AI Whisper (gratuit), WhisperX quand il est disponible sur le runner ;
+- **liens vidéo** : TikTok, Instagram (public), X, Vimeo, Twitch, liens directs `.mp4` et fichiers importés fonctionnent dans le cloud ; YouTube demande des cookies (`YT_COOKIES_B64`, voir ci-dessous) car YouTube bloque les IP de datacenter, sinon importez le fichier MP4 ;
 - les vidéos sources et transcriptions restent dans Neon (base + `kv_store`) : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
   releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet ;
@@ -250,7 +223,7 @@ node test-local.mjs /chemin/vers/source.mp4 /chemin/vers/words.json neon remotio
 | KV (secours) | `UPLOADS` — utilisé seulement si `NEON_DATABASE_URL` est absent |
 | Workers AI | binding `AI` — Whisper `@cf/openai/whisper-large-v3-turbo`, LLM `@cf/openai/gpt-oss-120b` (secours `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) |
 | Stockage clips | GitHub Releases de `SuccessNFB/clip-and-go` (tag `media-<projectId>`) |
-| Cron Trigger (watchdog) | `wrangler.jsonc` → `triggers.crons` : `*/5 * * * *` (reprise des projets bloqués ; en mode local, aucun appel GitHub) |
+| Cron Trigger (watchdog) | `wrangler.jsonc` → `triggers.crons` : `*/5 * * * *` (reprise des projets bloqués et réveil du workflow GitHub Actions) |
 
 Secrets du Worker (`npx wrangler secret put NOM`) :
 
@@ -259,8 +232,7 @@ Secrets du Worker (`npx wrangler secret put NOM`) :
 | `STUDIO_PASSWORD` | Code d'accès unique au studio |
 | `SESSION_SECRET` | Clé HMAC des cookies de session (30 jours) |
 | `RUNNER_SECRET` | Jeton Bearer du runner cloud / GitHub Actions (`/api/runner/*`) |
-| `LOCAL_RUNNER_SECRET` | Jeton Bearer dédié au moteur local (Mac), également accepté sur `/api/runner/*` (additif) |
-| `GITHUB_DISPATCH_TOKEN` | Jeton GitHub pour `workflow_dispatch` sur `render-worker.yml` (moteur cloud, et secours automatique quand le moteur local est arrêté) |
+| `GITHUB_DISPATCH_TOKEN` | Jeton GitHub pour `workflow_dispatch` sur `render-worker.yml` (démarre le rendu cloud) |
 | `NEON_DATABASE_URL` | Chaîne de connexion PostgreSQL du projet Neon « CLIP & GO » (base + stockage privé des médias) |
 
 Variables du dépôt GitHub (Actions) :
@@ -269,9 +241,18 @@ Variables du dépôt GitHub (Actions) :
 | --- | --- | --- |
 | `RUNNER_SECRET` | Secret | Même valeur que le secret Cloudflare |
 | `APP_URL` | Variable | `https://clip-and-go.fagebisson-nollan.workers.dev` |
+| `YT_COOKIES_B64` | Secret (optionnel) | Cookies YouTube au format Netscape encodés en base64 : débloque les liens YouTube dans le cloud. `bash scripts/set-yt-cookies.sh /chemin/cookies.txt` |
 
 Le workflow fourni utilise aussi `secrets.GITHUB_TOKEN` (fourni automatiquement) avec `permissions: contents: write`
 pour publier les assets dans les Releases.
+
+**Débloquer les liens YouTube dans le cloud.** YouTube refuse les téléchargements anonymes depuis les IP de
+datacenter (GitHub Actions, Cloudflare…) avec le message « Sign in to confirm you're not a bot ». Deux solutions :
+1. **Importer le fichier vidéo** depuis l'onglet **Créer** (fonctionne toujours, rendu cloud complet) ;
+2. **Ajouter des cookies YouTube** : connectez-vous à YouTube dans votre navigateur, exportez les cookies au format
+   `cookies.txt` (extension « Get cookies.txt LOCALLY »), puis `bash scripts/set-yt-cookies.sh /chemin/cookies.txt`
+   (enregistre le secret GitHub `YT_COOKIES_B64`). Les liens YouTube sont alors téléchargés par le moteur cloud.
+   Les cookies expirent au bout de quelques semaines : relancez le script pour les renouveler.
 
 ### Commandes utiles
 
@@ -282,10 +263,8 @@ npm run typecheck              # tsc --noEmit
 npm run test:compliance        # conformité campagne stricte (aucun LLM / TTS / recadrage IA)
 npm run test:watchdog          # reprise automatique des projets bloqués (watchdog Cloudflare)
 npm run deploy                 # build + wrangler deploy (enregistre aussi le Cron Trigger)
-bash scripts/setup-local-runner.sh   # configure le moteur local (secret LOCAL_RUNNER_SECRET + activation)
-bash scripts/install-local-agent.sh # démarre le moteur local à l'ouverture de session (LaunchAgent)
-bash scripts/revert-github-actions.sh # revient au moteur GitHub Actions
-gh workflow run render-worker.yml -R SuccessNFB/clip-and-go   # secours : réveiller le workflow manuellement
+bash scripts/set-yt-cookies.sh /chemin/cookies.txt   # active les liens YouTube dans le cloud (optionnel)
+gh workflow run render-worker.yml -R SuccessNFB/clip-and-go   # réveiller le workflow cloud manuellement
 ```
 
 ---
@@ -307,9 +286,9 @@ Routes studio (cookie de session requis) :
 - `GET/POST /api/campaigns` · `GET/PUT/DELETE /api/campaigns/:id` · `POST /api/campaigns/:id/generate`
 - `POST /api/campaigns/:id/files` · `PUT /api/campaigns/:id/files/:fileId/chunks/:index` · `POST …/complete` · `DELETE …/files/:fileId` · `GET /api/campaigns/:id/files/:fileId/content`
 
-Routes runner (Bearer `RUNNER_SECRET` ou `LOCAL_RUNNER_SECRET`) :
+Routes runner (Bearer `RUNNER_SECRET`) :
 
-- `GET /api/runner/ping?mode=local` (le mode local active `local_runner_enabled=1`) · `POST /api/runner/claim` · `POST /api/runner/watchdog` (passage manuel du watchdog)
+- `GET /api/runner/ping` (heartbeat du run cloud) · `POST /api/runner/claim` · `POST /api/runner/watchdog` (passage manuel du watchdog)
 - `GET /api/runner/projects/:id/source?chunk=N`
 - `POST /api/runner/projects/:id/progress` · `/transcribe` · `/tts` · `/analyze` · `/complete` · `/fail`
   (`/tts` → `403` sur campagne stricte ou « Sans voix-off » ; `/analyze` force le mode extractif sans LLM en campagne stricte)
@@ -320,8 +299,8 @@ Routes runner (Bearer `RUNNER_SECRET` ou `LOCAL_RUNNER_SECRET`) :
 ## 6. Sécurité & données
 
 - Un seul code d'accès studio ; cookie `HttpOnly`, `SameSite=Lax`, `Secure`, signé HMAC-SHA256, valable 30 jours.
-- Les routes `/api/runner/*` exigent `Authorization: Bearer <RUNNER_SECRET>` ou `<LOCAL_RUNNER_SECRET>` (comparaison à temps constant).
-- Le serveur de contrôle du moteur local écoute uniquement sur `127.0.0.1:4389`, vérifie l'origine des POST et limite le CORS au studio (prod + dev local) ; `.runner-local.env` est ignoré par git (`chmod 600`).
+- Les routes `/api/runner/*` exigent `Authorization: Bearer <RUNNER_SECRET>` (comparaison à temps constant).
+- Le rendu tourne uniquement dans GitHub Actions (workflow `render-worker.yml` sur le dépôt) : aucun outil local n'est exécuté sur votre ordinateur.
 - La clé API Postiz et les chaînes sont stockées dans la table `settings` (Neon), jamais renvoyées au navigateur.
 - Les imports sont supprimés du stockage Neon après traitement (et à la suppression du projet).
 - Les campagnes (brief, comptes, liens Drive, rushes, références, preuves, manifestes) sont stockées uniquement dans
@@ -346,7 +325,7 @@ Routes runner (Bearer `RUNNER_SECRET` ou `LOCAL_RUNNER_SECRET`) :
 | Postiz 404 | Mauvaise adresse : Cloud `https://api.postiz.com`, self-hosted `https://votre-domaine` (CLIP & GO ajoute `/api/public/v1`). |
 | TikTok en privé | App TikTok non auditée : demandez l'audit « Content Posting API » dans le portail développeur. |
 | Clips non lisibles dans le navigateur | Vérifiez que le dépôt est bien public : les assets de release ne sont accessibles sans jeton que sur un dépôt public. |
-| « Téléchargement impossible depuis ce lien » / « bloque le téléchargement depuis le cloud » | YouTube ou un autre réseau refuse les requêtes venant d'une IP de datacenter. Téléchargez la vidéo en MP4 et utilisez « Importer un fichier ». Les liens directs `.mp4` sont pris en charge (yt-dlp puis téléchargement HTTP direct). |
+| « YouTube bloque les téléchargements depuis les serveurs cloud » | YouTube refuse les IP de datacenter sans cookies. Importez le fichier vidéo MP4 depuis **Créer → Importer un fichier**, ou ajoutez vos cookies YouTube avec `bash scripts/set-yt-cookies.sh /chemin/cookies.txt` (secret GitHub `YT_COOKIES_B64`). Les liens TikTok, Instagram public, X et les liens directs `.mp4` fonctionnent dans le cloud. |
 | « Envoi interrompu » après la fermeture de l'onglet | Un import resté bloqué plus de 2 h passe automatiquement en erreur et ne compte plus dans la file ; supprimez-le puis relancez l'import. |
 
 ---

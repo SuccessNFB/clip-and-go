@@ -10,7 +10,6 @@ import CreatePage from "./pages/CreatePage";
 import ProjectsPage from "./pages/ProjectsPage";
 import ProjectPage from "./pages/ProjectPage";
 import LibraryPage from "./pages/LibraryPage";
-import ConnectPage from "./pages/ConnectPage";
 import CampaignsPage from "./pages/CampaignsPage";
 import NewCampaignPage from "./pages/NewCampaignPage";
 import CampaignPage from "./pages/CampaignPage";
@@ -75,7 +74,7 @@ export default function App() {
           <Route path="/studio/projects/:id" element={<ProjectPage />} />
           <Route path="/studio/library" element={<LibraryPage />} />
           <Route path="/studio/publish" element={<Navigate to="/studio/library" replace />} />
-          <Route path="/studio/connect" element={<ConnectPage />} />
+          <Route path="/studio/connect" element={<Navigate to="/studio" replace />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

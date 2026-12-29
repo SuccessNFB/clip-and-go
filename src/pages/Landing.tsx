@@ -501,7 +501,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                         <img src="/landing/clip-creator.jpg" alt="" />
                         <img src="/landing/clip-street.jpg" alt="" />
                       </div>
-                      Open-source · Rendu sur votre Mac ou dans le cloud
+                      Open-source · Rendu 100 % dans le cloud
                     </div>
                     <Link to={studioHref} className="lp-btn-white">Créer mes clips</Link>
                   </div>
@@ -622,8 +622,8 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <W i={3} lt>aux clips prêts à publier</W>
                 </h2>
                 <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  Chaque clip sort en 1080×1920 : Remotion Motion 4K, HyperFrames ou FFmpeg. D'abord sur votre Mac,
-                  sinon automatiquement dans le cloud.
+                  Chaque clip sort en 1080×1920 : Remotion Motion 4K, HyperFrames ou FFmpeg, rendu automatiquement
+                  dans le cloud (GitHub Actions).
                 </p>
               </div>
 
@@ -802,7 +802,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <h3>À propos</h3>
                   <p>
                     CLIP &amp; GO transforme les longues vidéos des créateurs et des studios en clips verticaux prêts à
-                    publier — open-source, sur Cloudflare Free et votre Mac.
+                    publier — open-source, sur Cloudflare Free et dans le cloud (GitHub Actions).
                   </p>
                   <div className="lp-socials">
                     <a
@@ -835,7 +835,6 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     <li><Link to="/studio">Le studio</Link></li>
                     <li><Link to="/studio/campaigns">Campagnes</Link></li>
                     <li><Link to="/studio/library">Bibliothèque</Link></li>
-                    <li><Link to="/studio/connect">Connexions</Link></li>
                   </ul>
                 </div>
                 <div className="lp-rv" style={{ "--d": 2 } as StyleVars}>
@@ -843,7 +842,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <ul>
                     <li><Ext href={`${REPO}/blob/main/docs/CAMPAGNES.md`}>Guide projets</Ext></li>
                     <li><Ext href={`${REPO}/blob/main/docs/CONFORMITE-IA.md`}>Conformité IA</Ext></li>
-                    <li><Ext href={`${REPO}/blob/main/docs/MOTEUR-LOCAL.md`}>Moteur local</Ext></li>
+                    <li><Ext href={`${REPO}/blob/main/README.md`}>Documentation</Ext></li>
                   </ul>
                 </div>
                 <div className="lp-rv" style={{ "--d": 3 } as StyleVars}>

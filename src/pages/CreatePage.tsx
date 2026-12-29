@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, uploadFileChunks } from "../lib/api";
-import { wakeLocalRunner } from "../lib/localRunner";
 import { Icon, Spinner, StyleSwatch, formatBytes, useToast } from "../lib/ui";
 import { DURATIONS, ENGINES_META, PLATFORMS, STYLES, engineLabel, type EngineId, type PlatformId, type StatusInfo, type StyleId } from "../shared/types";
 
@@ -126,8 +125,6 @@ export default function CreatePage() {
       } else {
         toast("Projet créé ! Le moteur de rendu prend le relais.", "success");
       }
-      // Réveille le moteur local (Mac) s'il tourne ; sinon le Worker/watchdog s'en charge.
-      void wakeLocalRunner();
       navigate(`/studio/projects/${id}`);
     } catch (e) {
       // Import interrompu : on supprime le projet orphelin pour ne pas bloquer la file.
@@ -207,9 +204,8 @@ export default function CreatePage() {
                   />
                 </div>
                 <small className="field-hint">
-                  Liens gérés par yt-dlp (YouTube, TikTok, Instagram, X, Vimeo, Twitch…) et liens directs .mp4.
-                  Certaines plateformes bloquent les téléchargements depuis le cloud : dans ce cas, importez le fichier
-                  vidéo ci-contre.
+                  Liens YouTube, TikTok, Instagram, X, Vimeo, Twitch… et liens directs .mp4. Le téléchargement et le
+                  rendu se font dans le cloud : si un réseau protège son accès, importez le fichier vidéo ci-contre.
                 </small>
               </div>
             ) : (
@@ -494,12 +490,11 @@ export default function CreatePage() {
               {submitting ? (uploadPct > 0 ? `Envoi ${uploadPct} %` : "Création…") : "Lancer le clipping"}
             </button>
             <p className="summary-note">
-              <Icon name="clock" size={14} /> Le rendu démarre en quelques secondes sur votre Mac s'il est allumé, sinon
-              dans le cloud (GitHub Actions) : compter environ 2 à 3 min par clip en Remotion Motion 4K, 1 à 2 min avec
-              HyperFrames ou FFmpeg.
+              <Icon name="clock" size={14} /> Rendu 100 % cloud (GitHub Actions) : compter 2 à 4 min de démarrage, puis
+              environ 2 à 3 min par clip en Remotion Motion 4K, 1 à 2 min avec HyperFrames ou FFmpeg.
             </p>
             <div className="summary-trust">
-              <span><Icon name="shield" size={13} /> Rendu sur votre Mac ou dans le cloud</span>
+              <span><Icon name="shield" size={13} /> Rendu dans le cloud (GitHub Actions)</span>
               <span><Icon name="sparkles" size={13} /> Whisper + analyse</span>
               <span><Icon name="layers" size={13} /> Remotion 4K</span>
             </div>

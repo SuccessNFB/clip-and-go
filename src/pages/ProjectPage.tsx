@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, type ProjectDetail } from "../lib/api";
-import { wakeLocalRunner } from "../lib/localRunner";
 import { Icon, PlatformTag, StatusPill, StyleSwatch, formatBytes, formatDuration, timeAgo, useToast } from "../lib/ui";
 import ClipCard from "../components/ClipCard";
 import ClipModal from "../components/ClipModal";
@@ -74,12 +73,6 @@ export default function ProjectPage() {
   async function wakeEngine() {
     setBusy("wake");
     try {
-      // Moteur local (Mac) d'abord : réveil immédiat via 127.0.0.1. Sinon, dispatch Worker.
-      if (await wakeLocalRunner()) {
-        toast("Moteur local réveillé : le rendu démarre sur ce Mac.", "success");
-        load();
-        return;
-      }
       const res = await api.dispatch();
       toast(
         res.ok
@@ -256,7 +249,7 @@ export default function ProjectPage() {
             {p.status === "uploading"
               ? "Envoi de votre vidéo vers le stockage sécurisé. Gardez cette page ouverte."
               : p.status === "queued"
-                ? "Le projet attend le moteur de rendu. Le bouton « Réveiller le moteur » le démarre tout de suite (sur votre Mac s'il est allumé, sinon dans le cloud)."
+                ? "Le projet attend le moteur de rendu cloud. Le bouton « Réveiller le moteur » relance le workflow GitHub Actions tout de suite."
                 : p.status === "rendering"
                   ? "Chaque clip est rendu en 1080×1920. Comptez environ 2 à 3 minutes par clip avec Remotion Motion 4K. Vous pouvez quitter la page : le traitement continue."
                   : "Le moteur de rendu travaille. Vous pouvez quitter cette page : le traitement continue en arrière-plan."}

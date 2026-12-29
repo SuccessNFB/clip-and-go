@@ -1,6 +1,5 @@
 // CLIP & GO by SuccessNFB — Worker Cloudflare (API + orchestration).
-// Le rendu vidéo est exécuté par le moteur local sur le Mac (runner/local.mjs, prioritaire,
-// LOCAL_RUNNER_SECRET) ou, en secours, par GitHub Actions (RUNNER_SECRET, runner/worker.mjs).
+// Le rendu vidéo est exécuté dans le cloud par GitHub Actions (RUNNER_SECRET, runner/worker.mjs).
 
 import { Hono } from "hono";
 import type {
@@ -719,10 +718,7 @@ app.get("/api/status", async (c) => {
       online: engine.runnerOnline,
       lastSeen: engine.lastSeen,
       mode: engine.mode,
-      localEnabled: engine.localEnabled,
-      localOnline: engine.localOnline,
       cloudOnline: engine.cloudOnline,
-      cloudFallback: engine.localEnabled && !engine.localOnline && Boolean(env.GITHUB_DISPATCH_TOKEN),
     },
     postiz: {
       configured: Boolean(s.postiz_key),
@@ -752,15 +748,14 @@ app.post("/api/dispatch", async (c) => {
 });
 
 // ---------------------------------------------------------------------------
-// Runner interne (Bearer RUNNER_SECRET)
+// Runner interne (Bearer RUNNER_SECRET) — moteur cloud GitHub Actions uniquement
 // ---------------------------------------------------------------------------
 
 app.use("/api/runner/*", async (c, next) => {
   const auth = c.req.header("authorization") || "";
   const token = auth.replace(/^Bearer\s+/i, "").trim();
   const okCloud = Boolean(c.env.RUNNER_SECRET) && (await safeEqual(token, c.env.RUNNER_SECRET as string));
-  const okLocal = Boolean(c.env.LOCAL_RUNNER_SECRET) && (await safeEqual(token, c.env.LOCAL_RUNNER_SECRET as string));
-  if (!token || (!okCloud && !okLocal)) {
+  if (!token || !okCloud) {
     return error("Runner non autorisé.", 401);
   }
   await next();
@@ -785,27 +780,12 @@ async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<
 
 app.get("/api/runner/ping", async (c) => {
   const now = nowMs();
-  const mode = c.req.query("mode") === "local" ? "local" : "cloud";
-  const current = await getSettings(c.env);
-  const localEnabled = current.local_runner_enabled === "1";
-  if (mode === "local") {
-    // Dès qu'un moteur local (Mac) se présente, le studio ne dépend plus de GitHub Actions :
-    // les projets en file sont pris par ce moteur, et le watchdog ne réveille plus le workflow.
-    await setSetting(c.env, "runner_last_seen", String(now));
-    await setSetting(c.env, "runner_mode", "local");
-    await setSetting(c.env, "local_runner_enabled", "1");
-  } else {
-    // Le cloud garde sa propre présence : un run GitHub Actions (secours ou manuel) n'écrase
-    // jamais le heartbeat du moteur local, et le watchdog sait qu'un rendu cloud tourne.
-    await setSetting(c.env, "cloud_runner_last_seen", String(now));
-    if (!localEnabled) {
-      await setSetting(c.env, "runner_last_seen", String(now));
-      await setSetting(c.env, "runner_mode", "cloud");
-    }
-  }
-  const effectiveMode = mode === "local" || localEnabled ? "local" : "cloud";
-  const counts = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'queued'").first<{ n: number }>();
-  return json({ ok: true, now, mode: effectiveMode, queued: Number(counts?.n ?? 0) });
+  // Heartbeat du moteur cloud (GitHub Actions) : le watchdog sait qu'un run est vivant.
+  await setSetting(c.env, "cloud_runner_last_seen", String(now));
+  await setSetting(c.env, "runner_last_seen", String(now));
+  await setSetting(c.env, "runner_mode", "cloud");
+  const counts = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'queued' ").first<{ n: number }>();
+  return json({ ok: true, now, mode: "cloud", queued: Number(counts?.n ?? 0) });
 });
 
 // Passage manuel du watchdog (même logique que le Cron Trigger Cloudflare toutes les 5 min).

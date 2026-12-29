@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
-import { wakeLocalRunner } from "../lib/localRunner";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
 import BriefFields, { briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import { ACTIVE_CLIP_STATUSES, STYLES, engineLabel, type CampaignDetail, type CampaignFile } from "../shared/types";
@@ -161,16 +160,9 @@ export default function CampaignPage() {
     try {
       const res = await api.campaigns.generate(id);
       const detailMsg = res.dispatch?.detail || "";
-      const local = res.dispatch?.mode === "local" || (!res.dispatch?.mode && /local|Mac/i.test(detailMsg));
-      const cloud = res.dispatch?.mode === "cloud" || /cloud|GitHub Actions/i.test(detailMsg);
-      if (res.dispatch?.ok && local) void wakeLocalRunner();
       toast(
         res.dispatch?.ok
-          ? local
-            ? "Création lancée ! Le rendu démarre sur votre Mac."
-            : cloud
-              ? "Création lancée ! Le rendu se fait dans le cloud."
-              : "Création lancée ! Le moteur démarre le rendu."
+          ? "Création lancée ! Le rendu se fait dans le cloud (GitHub Actions)."
           : detailMsg
             ? `Création en file : ${detailMsg}`
             : "Création en file : le moteur démarre au prochain passage du watchdog (toutes les 5 min).",

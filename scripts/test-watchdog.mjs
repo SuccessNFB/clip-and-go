@@ -216,7 +216,7 @@ try {
   await check("projet en file mais runner en ligne → pas de nouveau run", async () => {
     const state = makeState();
     state.projects.push(project("p1"));
-    state.settings.runner_last_seen = String(Date.now() - 10_000);
+    state.settings.cloud_runner_last_seen = String(Date.now() - 10_000);
     installFetch(state);
     const env = makeEnv(state);
     await runScheduled(env);
@@ -264,7 +264,7 @@ try {
   await check("projet actif, runner disparu (heartbeat absent) sans verrou expiré → repris", async () => {
     const state = makeState();
     const now = Date.now();
-    state.settings.runner_last_seen = String(now - 5 * 60 * 1000);
+    state.settings.cloud_runner_last_seen = String(now - 5 * 60 * 1000);
     state.projects.push(project("p1", { status: "transcribing", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 4 * 60 * 1000 }));
     installFetch(state);
     const env = makeEnv(state);
@@ -277,7 +277,7 @@ try {
   await check("runner vivant mais bloqué (verrou expiré, run GitHub actif) → run annulé puis relancé", async () => {
     const state = makeState();
     const now = Date.now();
-    state.settings.runner_last_seen = String(now - 10_000); // heartbeat frais : le processus vit
+    state.settings.cloud_runner_last_seen = String(now - 10_000); // heartbeat frais : le processus vit
     state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now - 1000, updated_at: now - 40 * 60 * 1000 }));
     state.workflowRuns = ["in_progress"];
     installFetch(state);
@@ -292,7 +292,7 @@ try {
   await check("projet en file depuis plus de 90 s avec runner en ligne mais inactif → run annulé puis relancé", async () => {
     const state = makeState();
     const now = Date.now();
-    state.settings.runner_last_seen = String(now - 10_000);
+    state.settings.cloud_runner_last_seen = String(now - 10_000);
     state.projects.push(project("p1", { status: "queued", updated_at: now - 120_000 }));
     state.workflowRuns = ["in_progress"];
     installFetch(state);
@@ -306,7 +306,7 @@ try {
   await check("runner actif sur un autre projet sain → run en cours non annulé, aucun double départ", async () => {
     const state = makeState();
     const now = Date.now();
-    state.settings.runner_last_seen = String(now - 10_000);
+    state.settings.cloud_runner_last_seen = String(now - 10_000);
     state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 60_000 }));
     state.projects.push(project("p2", { status: "rendering", attempts: 1, lease_until: now - 1000, updated_at: now - 40 * 60 * 1000 }));
     state.workflowRuns = ["in_progress"];
@@ -323,7 +323,7 @@ try {
   await check("projet actif tout juste mis à jour → protégé par le délai de grâce", async () => {
     const state = makeState();
     const now = Date.now();
-    state.settings.runner_last_seen = String(now - 4 * 60 * 1000);
+    state.settings.cloud_runner_last_seen = String(now - 4 * 60 * 1000);
     state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 30_000 }));
     installFetch(state);
     const env = makeEnv(state);
@@ -347,72 +347,49 @@ try {
     assert.equal(lastStatus(state).failed, 1);
   });
 
-  await check("ping local : LOCAL_RUNNER_SECRET accepté, active le mode local ; jeton invalide refusé", async () => {
+  await check("ping cloud : heartbeat cloud enregistré, mode cloud, jeton invalide refusé", async () => {
     const state = makeState();
     installFetch(state);
-    const env = { ...makeEnv(state), LOCAL_RUNNER_SECRET: "local-secret" };
+    const env = makeEnv(state);
     const bad = await worker.fetch(
-      new Request("https://example.test/api/runner/ping?mode=local", { headers: { authorization: "Bearer mauvais" } }),
+      new Request("https://example.test/api/runner/ping", { headers: { authorization: "Bearer mauvais" } }),
       env,
       { waitUntil() {} },
     );
     assert.equal(bad.status, 401);
-    assert.equal(state.settings.local_runner_enabled, undefined);
+    assert.equal(state.settings.cloud_runner_last_seen, undefined);
     const ok = await worker.fetch(
-      new Request("https://example.test/api/runner/ping?mode=local", { headers: { authorization: "Bearer local-secret" } }),
+      new Request("https://example.test/api/runner/ping", { headers: { authorization: "Bearer test-secret" } }),
       env,
       { waitUntil() {} },
     );
     assert.equal(ok.status, 200);
-    assert.equal(state.settings.local_runner_enabled, "1");
-    assert.equal(state.settings.runner_mode, "local");
-    assert.ok(Number(state.settings.runner_last_seen) > 0);
+    assert.equal(state.settings.runner_mode, "cloud");
+    assert.ok(Number(state.settings.cloud_runner_last_seen) > 0);
+    assert.equal(state.settings.local_runner_enabled, undefined, "aucun réveil du moteur local");
   });
 
-  await check("ping cloud après activation locale → n'écrase pas le mode local ni le heartbeat local", async () => {
+  await check("ancien ping local (?mode=local) → reste en mode cloud (moteur local retiré)", async () => {
     const state = makeState();
-    const before = Date.now() - 5000;
     state.settings.local_runner_enabled = "1";
     state.settings.runner_mode = "local";
-    state.settings.runner_last_seen = String(before);
     installFetch(state);
     const env = makeEnv(state);
     const res = await worker.fetch(
-      new Request("https://example.test/api/runner/ping?mode=cloud", { headers: { authorization: "Bearer test-secret" } }),
+      new Request("https://example.test/api/runner/ping?mode=local", { headers: { authorization: "Bearer test-secret" } }),
       env,
       { waitUntil() {} },
     );
     assert.equal(res.status, 200);
-    assert.equal(state.settings.runner_mode, "local");
-    assert.equal(state.settings.local_runner_enabled, "1");
-    assert.equal(state.settings.runner_last_seen, String(before));
-    assert.ok(Number(state.settings.cloud_runner_last_seen) > 0, "présence du cloud enregistrée à part");
+    assert.equal(state.settings.runner_mode, "cloud");
+    assert.ok(Number(state.settings.cloud_runner_last_seen) > 0);
   });
 
-  await check("moteur local activé mais arrêté (Mac éteint) → secours automatique par le cloud GitHub Actions", async () => {
+  await check("run cloud actif et heartbeat frais → watchdog ne double pas le déclenchement", async () => {
     const state = makeState();
-    state.settings.local_runner_enabled = "1";
-    state.settings.runner_mode = "local";
-    state.settings.runner_last_seen = String(Date.now() - 5 * 60 * 1000);
-    state.projects.push(project("p1"));
-    installFetch(state);
-    const env = makeEnv(state);
-    await runScheduled(env);
-    assert.equal(state.runsCalls, 1);
-    assert.equal(state.dispatches, 1);
-    assert.equal(state.cancels, 0);
-    assert.equal(state.projects[0].status, "queued");
-    assert.match(lastStatus(state).detail, /moteur local arrêté.*cloud/i);
-    assert.equal(lastStatus(state).dispatched, true);
-  });
-
-  await check("moteur local arrêté mais run cloud déjà en cours → pas de double déclenchement", async () => {
-    const state = makeState();
-    state.settings.local_runner_enabled = "1";
-    state.settings.runner_mode = "local";
-    state.settings.runner_last_seen = String(Date.now() - 5 * 60 * 1000);
-    state.settings.cloud_runner_last_seen = String(Date.now() - 10_000);
-    state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: Date.now() + 20 * 60 * 1000, updated_at: Date.now() - 4 * 60 * 1000 }));
+    const now = Date.now();
+    state.settings.cloud_runner_last_seen = String(now - 10_000);
+    state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: now + 20 * 60 * 1000, updated_at: now - 4 * 60 * 1000 }));
     state.projects.push(project("p2"));
     installFetch(state);
     const env = makeEnv(state);
@@ -420,14 +397,11 @@ try {
     assert.equal(state.runsCalls, 0);
     assert.equal(state.dispatches, 0);
     assert.equal(state.projects[0].status, "rendering", "projet cloud actif non repris");
-    assert.match(lastStatus(state).detail, /rendu cloud en cours/);
+    assert.equal(lastStatus(state).detail, "runner actif");
   });
 
-  await check("moteur local arrêté sans jeton GitHub → message explicite, aucun appel", async () => {
+  await check("sans jeton GitHub → message explicite, aucun appel", async () => {
     const state = makeState();
-    state.settings.local_runner_enabled = "1";
-    state.settings.runner_mode = "local";
-    state.settings.runner_last_seen = String(Date.now() - 5 * 60 * 1000);
     state.projects.push(project("p1"));
     installFetch(state);
     const env = { ...makeEnv(state), GITHUB_DISPATCH_TOKEN: "" };
@@ -435,37 +409,7 @@ try {
     assert.equal(state.runsCalls, 0);
     assert.equal(state.dispatches, 0);
     assert.equal(state.projects[0].status, "queued");
-    assert.match(lastStatus(state).detail, /moteur local arrêté/);
-  });
-
-  await check("moteur local actif avec projet en file → pas de dispatch GitHub", async () => {
-    const state = makeState();
-    state.settings.local_runner_enabled = "1";
-    state.settings.runner_mode = "local";
-    state.settings.runner_last_seen = String(Date.now() - 10_000);
-    state.projects.push(project("p1"));
-    installFetch(state);
-    const env = makeEnv(state);
-    await runScheduled(env);
-    assert.equal(state.runsCalls, 0);
-    assert.equal(state.dispatches, 0);
-    assert.equal(lastStatus(state).detail, "runner actif");
-  });
-
-  await check("moteur local en ligne mais inactif (projet en attente > 90 s) → pas de GitHub, message dédié", async () => {
-    const state = makeState();
-    const now = Date.now();
-    state.settings.local_runner_enabled = "1";
-    state.settings.runner_mode = "local";
-    state.settings.runner_last_seen = String(now - 10_000);
-    state.projects.push(project("p1", { status: "queued", updated_at: now - 120_000 }));
-    installFetch(state);
-    const env = makeEnv(state);
-    await runScheduled(env);
-    assert.equal(state.runsCalls, 0);
-    assert.equal(state.dispatches, 0);
-    assert.equal(state.cancels, 0);
-    assert.match(lastStatus(state).detail, /moteur local en ligne mais inactif/);
+    assert.match(lastStatus(state).detail, /Jeton GitHub non configuré/);
   });
 
   await check("route POST /api/runner/watchdog : 401 sans jeton, 200 avec RUNNER_SECRET", async () => {

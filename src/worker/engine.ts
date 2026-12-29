@@ -1,41 +1,28 @@
-// État unifié du moteur de rendu, dérivé des réglages D1.
+// État unifié du moteur de rendu : le rendu est 100 % cloud (GitHub Actions).
 // Source unique pour triggerRunner, le watchdog, /api/status et /claim.
 
 import { RUNNER_OFFLINE_MS } from "./constants";
 
-export type EngineMode = "local" | "cloud";
+export type EngineMode = "cloud";
 
 export interface EngineState {
-  /** Mode configuré : "local" dès que le moteur local (Mac) a été activé. */
+  /** Mode unique : rendu dans le cloud (GitHub Actions). */
   mode: EngineMode;
-  localEnabled: boolean;
-  /** Présence du moteur du mode courant (local et/ou cloud) : heartbeat de moins de 3 min. */
+  /** Run cloud (GitHub Actions) joignable dans les 3 dernières minutes. */
   runnerOnline: boolean;
-  localOnline: boolean;
   cloudOnline: boolean;
   lastSeen: number | null;
 }
 
 export function engineState(settings: Record<string, string>, now = Date.now()): EngineState {
-  const parseSeen = (v: string | undefined): number | null => {
-    const n = v ? Number(v) : null;
-    return n != null && Number.isFinite(n) && n > 0 ? n : null;
-  };
-  const lastSeen = parseSeen(settings.runner_last_seen);
-  const cloudLastSeen = parseSeen(settings.cloud_runner_last_seen);
-  const localFresh = lastSeen != null && now - lastSeen < RUNNER_OFFLINE_MS;
-  const cloudFresh = cloudLastSeen != null && now - cloudLastSeen < RUNNER_OFFLINE_MS;
-  const localEnabled = settings.local_runner_enabled === "1";
-  const runnerMode = settings.runner_mode === "local" ? "local" : "cloud";
-  const localOnline = localEnabled && runnerMode === "local" && localFresh;
-  // Le cloud (GitHub Actions) peut tourner en secours même quand le moteur local est configuré.
-  const cloudOnline = localEnabled ? cloudFresh : cloudFresh || (runnerMode === "cloud" && localFresh);
+  const raw = settings.cloud_runner_last_seen;
+  const n = raw ? Number(raw) : NaN;
+  const lastSeen = Number.isFinite(n) && n > 0 ? n : null;
+  const cloudOnline = lastSeen != null && now - lastSeen < RUNNER_OFFLINE_MS;
   return {
-    mode: localEnabled ? "local" : "cloud",
-    localEnabled,
-    localOnline,
+    mode: "cloud",
+    runnerOnline: cloudOnline,
     cloudOnline,
-    runnerOnline: localEnabled ? localOnline || cloudOnline : cloudOnline,
     lastSeen,
   };
 }

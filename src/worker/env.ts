@@ -40,8 +40,6 @@ export interface Bindings {
   STUDIO_PASSWORD?: string;
   SESSION_SECRET?: string;
   RUNNER_SECRET?: string;
-  /** Secret dédié au moteur local (Mac) ; accepté en plus de RUNNER_SECRET sur /api/runner/*. */
-  LOCAL_RUNNER_SECRET?: string;
   GITHUB_DISPATCH_TOKEN?: string;
   /** Chaîne de connexion PostgreSQL Neon (secret Wrangler) : base + stockage des médias. */
   NEON_DATABASE_URL?: string;
