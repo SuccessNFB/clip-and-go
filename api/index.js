@@ -1205,6 +1205,10 @@ function cleanText(s) {
 function splitSentences(text) {
   return cleanText(text).split(/(?<=[.!?…])\s+|\n+/).map((s) => s.trim()).filter((s) => s.length >= 12);
 }
+function capitalize(s) {
+  const t = cleanText(s);
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+}
 function truncateSmart(text, max) {
   const s = cleanText(text);
   if (s.length <= max) return s;
@@ -1279,13 +1283,13 @@ function recopyClip({ clip, project, round: round2 }) {
   const second = sentences[1] || "";
   const keywords = extractKeywords(`${clip.quote || ""} ${clip.title || ""} ${clip.description || ""}`);
   const topKw = keywords[0] || "";
-  const rawHooks = HOOK_TEMPLATES.map((fn) => cleanText(fn(truncateSmart(base, 110))));
+  const rawHooks = HOOK_TEMPLATES.map((fn) => capitalize(fn(truncateSmart(base, 110))));
   const hook = pickDifferent(rawHooks, clip.hook, (x) => x, round2 + clip.idx);
-  const rawTitles = TITLE_TEMPLATES.map((fn) => truncateSmart(fn(truncateSmart(base, 64), topKw), 90));
+  const rawTitles = TITLE_TEMPLATES.map((fn) => capitalize(truncateSmart(fn(truncateSmart(base, 64), topKw), 90)));
   const title = pickDifferent(rawTitles, clip.title, (x) => x, round2 + clip.idx * 3 + 1);
   const ctas = PLATFORM_CTA[project.platform] || PLATFORM_CTA.tiktok;
   const cta = ctas[Math.abs(round2 + clip.idx) % ctas.length];
-  const descriptionCore = second ? truncateSmart(second, 160) : truncateSmart(base, 160);
+  const descriptionCore = capitalize(second ? truncateSmart(second, 160) : truncateSmart(base, 160));
   const description = cleanText(`${descriptionCore}${/[.!?…]$/.test(descriptionCore) ? "" : "."} ${cta}`);
   const tags = [];
   const push = (t) => {
@@ -1624,7 +1628,7 @@ function normalizeBriefInput(input, meta) {
   }
   const logo = has("logo") ? sanitizeRelPath(input.logo) : prev ? prev.logo : "";
   const music = has("music") ? sanitizeRelPath(input.music) : prev ? prev.music : "";
-  const notes = has("notes") ? str(input.notes).trim().slice(0, 2e3) : prev?.notes ?? "";
+  const notes = has("notes") ? str(input.notes).trim().slice(0, 6e3) : prev?.notes ?? "";
   let driveUrl = prev ? prev.driveUrl : "";
   if (has("driveUrl")) {
     const v = str(input.driveUrl).trim();
@@ -1651,6 +1655,15 @@ function normalizeBriefInput(input, meta) {
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
   const sfx = typeof input.sfx === "boolean" ? input.sfx : prev ? prev.sfx : true;
   const cutSilences = typeof input.cutSilences === "boolean" ? input.cutSilences : prev ? prev.cutSilences : true;
+  const inOpts = has("options") && input.options && typeof input.options === "object" ? input.options : {};
+  const prevOpts = prev?.options;
+  const optBool = (k) => typeof inOpts[k] === "boolean" ? inOpts[k] : typeof prevOpts?.[k] === "boolean" ? prevOpts[k] : true;
+  const options = {
+    captions: optBool("captions"),
+    hook: optBool("hook"),
+    progress: optBool("progress"),
+    watermark: optBool("watermark")
+  };
   return {
     version: 1,
     slug: meta.slug,
@@ -1677,7 +1690,8 @@ function normalizeBriefInput(input, meta) {
     maxDur,
     sfx,
     cutSilences,
-    music
+    music,
+    options
   };
 }
 async function deleteProjectRelease(env, projectId) {
@@ -2004,11 +2018,12 @@ function registerCampaignRoutes(app2, deps) {
     const now = nowMs();
     const title = `${String(row.name).slice(0, 90)} \u2014 clips`;
     const strictBrief = isStrictBrief(brief);
+    const briefOpts = brief.options;
     const options = {
-      captions: true,
-      hook: true,
-      progress: true,
-      watermark: true,
+      captions: briefOpts?.captions !== false,
+      hook: briefOpts?.hook !== false,
+      progress: briefOpts?.progress !== false,
+      watermark: briefOpts?.watermark !== false,
       strict: strictBrief,
       voiceover: strictBrief ? false : brief.voiceover
     };

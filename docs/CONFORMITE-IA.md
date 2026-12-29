@@ -51,9 +51,9 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 - **Test automatique** : `npm run test:compliance` vérifie la règle stricte (brief normalisé, ancien brief
   « Sans voix-off »), le refus `403` de `/tts` (sans appel IA), le forçage de l'analyse extractive sans LLM
   (même si la requête ne demande pas `strict`) et la non-régression du chemin LLM non strict.
-- **Manifeste** : `GET /api/projects/<projectId>` (champ `project.manifest`) puis contrôler
-  `brief.strict: true`, `render.strict: true`, `render.compliance.aiSummary` = `disabled…`,
-  `render.tts: "disabled"`, `render.compliance.aiReframe` = `disabled…`.
+- **Manifeste** : il est enregistré dans le stockage Neon (`manifest/<projectId>`) ; côté API,
+  `GET /api/projects/<projectId>` renvoie `project.options.strict: true` et les clips extractifs
+  (`title`, `hook`, `caption`, `reason`), et `GET /api/clips/<clipId>` leurs métadonnées finales.
 - **Code** :
   ```bash
   grep -rn "autoclip\|video-use" runner/worker.mjs runner/lib src/worker --include=*.mjs --include=*.ts

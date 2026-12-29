@@ -12,7 +12,7 @@
     "test:watchdog": "node scripts/test-watchdog.mjs",
     "test:agent": "node scripts/test-agent.mjs",
     "test:neon": "node scripts/test-neon.mjs",
-    "deploy": "npm run build && npx vercel --prod",
+    "deploy": "npm run build && npx vercel --prod --yes --archive=tgz",
     "runner:worker": "node runner/worker.mjs",
     "db:migrate:neon": "node scripts/neon-migrate.mjs"
   },
@@ -31,6 +31,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.0",
     "vite": "^7.1.0"
   }

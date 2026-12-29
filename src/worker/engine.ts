@@ -1,4 +1,4 @@
-// État unifié du moteur de rendu : le rendu est 100 % cloud (GitHub Actions).
+// État unifié du moteur de rendu : le rendu tourne dans la sandbox Vercel persistante (sandboxRunner.ts).
 // Source unique pour triggerRunner, le watchdog, /api/status et /claim.
 
 import { RUNNER_OFFLINE_MS } from "./constants";

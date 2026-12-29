@@ -252,7 +252,7 @@ function normalizeBriefInput(
 
   const logo = has("logo") ? sanitizeRelPath(input.logo) : prev ? prev.logo : "";
   const music = has("music") ? sanitizeRelPath(input.music) : prev ? prev.music : "";
-  const notes = has("notes") ? str(input.notes).trim().slice(0, 2000) : prev?.notes ?? "";
+  const notes = has("notes") ? str(input.notes).trim().slice(0, 6000) : prev?.notes ?? "";
 
   let driveUrl = prev ? prev.driveUrl : "";
   if (has("driveUrl")) {
@@ -289,6 +289,17 @@ function normalizeBriefInput(
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
   const sfx = typeof input.sfx === "boolean" ? input.sfx : prev ? prev.sfx : true;
   const cutSilences = typeof input.cutSilences === "boolean" ? input.cutSilences : prev ? prev.cutSilences : true;
+  // Options d'habillage : chaque case absente garde la valeur précédente, sinon true par défaut.
+  const inOpts = (has("options") && input.options && typeof input.options === "object" ? input.options : {}) as Record<string, unknown>;
+  const prevOpts = prev?.options;
+  const optBool = (k: "captions" | "hook" | "progress" | "watermark"): boolean =>
+    typeof inOpts[k] === "boolean" ? (inOpts[k] as boolean) : typeof prevOpts?.[k] === "boolean" ? (prevOpts[k] as boolean) : true;
+  const options = {
+    captions: optBool("captions"),
+    hook: optBool("hook"),
+    progress: optBool("progress"),
+    watermark: optBool("watermark"),
+  };
 
   return {
     version: 1,
@@ -317,6 +328,7 @@ function normalizeBriefInput(
     sfx,
     cutSilences,
     music,
+    options,
   };
 }
 
@@ -711,11 +723,12 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const now = nowMs();
     const title = `${String(row.name).slice(0, 90)} — clips`;
     const strictBrief = isStrictBrief(brief);
+    const briefOpts = brief.options;
     const options = {
-      captions: true,
-      hook: true,
-      progress: true,
-      watermark: true,
+      captions: briefOpts?.captions !== false,
+      hook: briefOpts?.hook !== false,
+      progress: briefOpts?.progress !== false,
+      watermark: briefOpts?.watermark !== false,
       strict: strictBrief,
       voiceover: strictBrief ? false : brief.voiceover,
     };

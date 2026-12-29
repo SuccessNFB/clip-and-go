@@ -36,6 +36,11 @@ function splitSentences(text: string): string[] {
     .filter((s) => s.length >= 12);
 }
 
+function capitalize(s: string): string {
+  const t = cleanText(s);
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
+}
+
 function truncateSmart(text: string, max: number): string {
   const s = cleanText(text);
   if (s.length <= max) return s;
@@ -137,15 +142,17 @@ export function recopyClip({ clip, project, round }: RecopyInput): RecopyOutput 
   const keywords = extractKeywords(`${clip.quote || ""} ${clip.title || ""} ${clip.description || ""}`);
   const topKw = keywords[0] || "";
 
-  const rawHooks = HOOK_TEMPLATES.map((fn) => cleanText(fn(truncateSmart(base, 110))));
+  // Le texte source vient de la transcription (souvent sans majuscule en début de phrase) :
+  // on met une majuscule finale à l'accroche et au titre, même dans les gabarits « À retenir : … ».
+  const rawHooks = HOOK_TEMPLATES.map((fn) => capitalize(fn(truncateSmart(base, 110))));
   const hook = pickDifferent(rawHooks, clip.hook, (x) => x, round + clip.idx);
 
-  const rawTitles = TITLE_TEMPLATES.map((fn) => truncateSmart(fn(truncateSmart(base, 64), topKw), 90));
+  const rawTitles = TITLE_TEMPLATES.map((fn) => capitalize(truncateSmart(fn(truncateSmart(base, 64), topKw), 90)));
   const title = pickDifferent(rawTitles, clip.title, (x) => x, round + clip.idx * 3 + 1);
 
   const ctas = PLATFORM_CTA[project.platform] || PLATFORM_CTA.tiktok;
   const cta = ctas[Math.abs(round + clip.idx) % ctas.length];
-  const descriptionCore = second ? truncateSmart(second, 160) : truncateSmart(base, 160);
+  const descriptionCore = capitalize(second ? truncateSmart(second, 160) : truncateSmart(base, 160));
   const description = cleanText(`${descriptionCore}${/[.!?…]$/.test(descriptionCore) ? "" : "."} ${cta}`);
 
   const tags: string[] = [];

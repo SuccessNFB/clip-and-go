@@ -15,7 +15,7 @@ repère les meilleurs moments et lance le montage.
   **Refaire le copy** (titre / accroche / sous-titres régénérés sans re-rendre la vidéo).
 - **Bibliothèque** (2ᵉ onglet) : tous les clips rangés par campagne / projet, recherche, filtres,
   lecture en modale.
-- **Projets** (3ᵉ onglet) : dashboard des campagnes (clips, vues, portée, taux d'engagement, posts).
+- **Projets** (3ᵉ onglet) : dashboard des campagnes (campagnes, clips produits, durée cumulée, rendus en cours, score moyen, plateforme n°1).
 - **Campagnes** : une campagne regroupe des vidéos, des photos et des briefs ; on peut y ajouter des
   médias puis générer des clips.
 - **Export 4K minimum** : la base clip et l'habillage sont rendus en **2160×3840** (aucun downscale 1080p).

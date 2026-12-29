@@ -206,6 +206,15 @@ export interface CampaignBrief {
   cutSilences: boolean;
   /** Fichier audio du dossier raw/ à mixer en fond (ex. « ambiance.mp3 »), ou "". */
   music: string;
+  /** Options d'habillage appliquées au montage (toutes activées par défaut). */
+  options: BriefOverlayOptions;
+}
+
+export interface BriefOverlayOptions {
+  captions: boolean;
+  hook: boolean;
+  progress: boolean;
+  watermark: boolean;
 }
 
 /**
@@ -241,6 +250,7 @@ export interface CampaignBriefInput {
   sfx?: boolean;
   cutSilences?: boolean;
   music?: string;
+  options?: Partial<BriefOverlayOptions>;
 }
 
 export interface Campaign {

@@ -1,6 +1,6 @@
 // Moteur d'analyse CLIP & GO.
-// - Transcription : Whisper Large v3 Turbo via Cloudflare Workers AI.
-// - Détection des moments forts : LLM Workers AI + méthode "hook-first" inspirée
+// - Transcription : Whisper local (faster-whisper dans la sandbox Vercel) ; Workers AI seulement si env.AI existe.
+// - Détection des moments forts : règles extractives par défaut, LLM optionnel (env.AI) + méthode "hook-first" inspirée
 //   d'AutoClip (MIT, https://github.com/zhouxiaoka/autoclip) : bonus accroche
 //   forte / ancrage chiffré, pénalité des ouvertures faibles (voir hook_scorer.py).
 //   AutoClip n'est jamais exécuté : seules ses règles de score (regex) sont adaptées ici.

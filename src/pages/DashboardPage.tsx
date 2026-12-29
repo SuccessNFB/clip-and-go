@@ -273,7 +273,7 @@ export default function DashboardPage() {
           minDur: basePlan.minDur,
           maxDur: basePlan.maxDur,
           engine: "remotion",
-          options: { ...options, captions: true, hook: true },
+          options: { ...options },
         });
         setPrep(null);
         navigate(`/studio/session/${res.project.id}`);
@@ -319,6 +319,7 @@ export default function DashboardPage() {
           maxDur: basePlan.maxDur,
           cutSilences: true,
           sfx: true,
+          options: { ...options },
         });
         campaignId = created.campaign.id;
         campaignName = created.campaign.name;
@@ -345,6 +346,7 @@ export default function DashboardPage() {
           minDur: basePlan.minDur,
           maxDur: basePlan.maxDur,
           language: basePlan.language,
+          options: { ...options },
         });
       }
 

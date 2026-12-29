@@ -42,9 +42,36 @@ await check("normalizeBrief : strict force voiceover=false", () => {
 });
 
 // 2. Worker compilé à la volée (esbuild) pour tester les routes réelles /tts et /analyze.
+// @vercel/sandbox est remplacé par un stub : le SDK tire des dépendances natives inutiles ici.
+const sandboxStubPlugin = {
+  name: "sandbox-stub",
+  setup(b) {
+    b.onResolve({ filter: /^@vercel\/sandbox$/ }, () => ({ path: "sandbox-stub", namespace: "stub" }));
+    b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({
+      contents: `
+        export class Sandbox {
+          static async getOrCreate() { return new Sandbox(); }
+          static async get() { return new Sandbox(); }
+          async runCommand() { return { exitCode: 0, stdout: async () => "", stderr: async () => "" }; }
+          async extendTimeout() {}
+          async stop() {}
+        }
+      `,
+      loader: "js",
+    }));
+  },
+};
 const dir = await mkdtemp(path.join(tmpdir(), "cg-compliance-"));
 const outfile = path.join(dir, "worker.mjs");
-await build({ entryPoints: [path.resolve("src/worker/index.ts")], bundle: true, format: "esm", platform: "node", outfile, logLevel: "error" });
+await build({
+  entryPoints: [path.resolve("src/worker/index.ts")],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  outfile,
+  logLevel: "error",
+  plugins: [sandboxStubPlugin],
+});
 const worker = (await import(pathToFileURL(outfile).href)).default;
 
 function makeEnv(brief, aiImpl) {
