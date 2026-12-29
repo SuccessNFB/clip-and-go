@@ -5,6 +5,9 @@
 // Tous les passages viraux sont clippés (aucun nombre de clips imposé).
 
 import type {
+  AgentChatInput,
+  AgentChatResponse,
+  AgentConversationState,
   AgentPlan,
   AgentPlanInput,
   Campaign,
@@ -54,7 +57,8 @@ function findPlatform(p: string): PlatformId | null {
   return null;
 }
 
-function findDurations(p: string): { minDur: number; maxDur: number } | null {
+function findDurations(raw: string): { minDur: number; maxDur: number } | null {
+  const p = norm(raw);
   const range = p.match(/(\d{1,2})\s*(?:s|sec|secondes?)?\s*(?:-|–|—|a|et)\s*(\d{1,2})\s*(?:s|sec|secondes?)\b/);
   if (range) {
     let a = clampInt(Number(range[1]), 10, 90);
@@ -62,7 +66,9 @@ function findDurations(p: string): { minDur: number; maxDur: number } | null {
     if (b <= a + 4) b = Math.min(120, a + 20);
     return { minDur: a, maxDur: b };
   }
-  const single = p.match(/(?:en|de|duree|durent|dure)\s+(\d{1,2})\s*(?:s|sec|secondes?)\b/) || p.match(/^(\d{1,2})\s*(?:s|sec|secondes?)\b/);
+  const single =
+    p.match(/(?:en|de|duree|durent|dure|plutot|fais(?:-moi)?|clips?)\s+(?:des\s+clips\s+de\s+)?(\d{1,2})\s*(?:s|sec|secondes?)\b/) ||
+    p.match(/\b(\d{1,2})\s*(?:s|sec|secondes?)\b/);
   if (single) {
     const d = clampInt(Number(single[1]), 10, 90);
     return { minDur: clampInt(d - 5, 10, 90), maxDur: clampInt(d + 10, 12, 120) };
@@ -72,10 +78,11 @@ function findDurations(p: string): { minDur: number; maxDur: number } | null {
   return null;
 }
 
-function findLanguage(p: string): string | null {
-  if (/\b(en|version)\s+anglais|\benglish\b|\bENG\b/i.test(p)) return "en";
-  if (/\b(en|version)\s+espagnol|\bspanish\b/.test(p)) return "es";
-  if (/\b(en|version)\s+francais|\bfrench\b/.test(p)) return "fr";
+function findLanguage(raw: string): string | null {
+  const p = norm(raw);
+  if (/\b(en|version)\s+anglais\b|\benglish\b|\beng\b/.test(p)) return "en";
+  if (/\b(en|version)\s+espagnol\b|\bspanish\b/.test(p)) return "es";
+  if (/\b(en|version)\s+francais\b|\bfrench\b/.test(p)) return "fr";
   return null;
 }
 
@@ -238,5 +245,400 @@ export function buildAgentPlan(input: AgentPlanInput, campaigns: Campaign[]): Ag
     durationLabel: durationMeta?.label || `${minDur} – ${maxDur} s`,
     styleName: styleMeta?.name || style,
     platformLabel: platformMeta?.label || platform,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Conversation avec Clipio : multi-tours, mémoire des choix, questions et confirmation
+// ---------------------------------------------------------------------------
+
+const CONFIRM_RE =
+  /^(?:oui|ouais|ok|okay|d'accord|dac|parfait|super|top|go|vas[- ]?y|lance|lance[- ]?moi|c'est bon|c bon|c'est parti|envoie|fonce|yes|yep|je confirme|valide|ca marche)(?:[\s,!.]+(?:merci|clipio|stp|svp))*[\s!.]*$/i;
+const LAUNCH_HINT_RE = /\b(?:lance|lance[- ]?moi|go|vas[- ]?y|fonce|envoie|c'est parti)\b/i;
+const NEGATIVE_LAUNCH_RE = /\b(?:ne\s+(?:lance|go|envoie)|pas\s+(?:maintenant|tout de suite)|attends|stop)\b/i;
+const RESET_RE = /^(?:annule|annuler|recommence|reset|efface|oublie|stop|non merci|non|rien)\b[\s!.]*$/i;
+const HELP_RE =
+  /^(?:salut|bonjour|bonsoir|coucou|hey|hello|tu peux|que peux|que sais|comment (?:ca|ça) marche|aide|help|t'es qui|qui es[- ]tu)\b/i;
+const NEW_PROJECT_RE =
+  /\b(?:nouveau|nouvelle)\s+(?:projet|campagne)\b|\b(?:creer|cree|creez)\s+(?:un\s+|une\s+)?(?:nouveau\s+|nouvelle\s+)?(?:projet|campagne)\b|\bautre projet\b/;
+
+function chatNorm(s: string): string {
+  return norm(s).replace(/[’]/g, "'");
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function cleanProjectName(raw: string): string {
+  return raw
+    .replace(/[.,;:!?»"”]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 60);
+}
+
+function renameRequested(prompt: string): string | null {
+  const m = prompt.match(
+    /(?:nomme[- ]?(?:le|la)|appelle[- ]?(?:le|la)|renomme[- ]?(?:le|la)|nom(?:me)?[- ]?(?:le|la)?|nom du projet)\s*[:=«"']?\s*([A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'’\- ]{1,48})/i,
+  );
+  if (!m) return null;
+  const cutWords = new Set(["avec", "pour", "et", "en", "qui", "que", "sur", "dans", "style", "plateforme", "format"]);
+  const kept: string[] = [];
+  for (const w of m[1].trim().split(/\s+/)) {
+    if (kept.length && cutWords.has(norm(w))) break;
+    kept.push(w);
+    if (kept.length >= 6) break;
+  }
+  const name = cleanProjectName(kept.join(" "));
+  return name.length >= 2 ? name : null;
+}
+
+/**
+ * Réponse conversationnelle de Clipio : comprend le message, garde les choix des tours
+ * précédents (style, plateforme, durée, langue, projet, lien), pose les questions
+ * manquantes et ne lance le montage qu'après confirmation (« go », « oui », « lance »…).
+ */
+export function buildAgentConversation(input: AgentChatInput, campaigns: Campaign[]): AgentChatResponse {
+  const message = String(input.message ?? "").trim().slice(0, 2000);
+  const pn = chatNorm(message);
+  const prev = input.state && typeof input.state === "object" ? input.state : null;
+  const firstTurn = !prev || !prev.started;
+  const today = new Date();
+  const defaultName = `Projet ${today.getDate().toString().padStart(2, "0")}/${(today.getMonth() + 1).toString().padStart(2, "0")}`;
+
+  const manualStyle =
+    !input.auto && STYLES.some((s) => s.id === input.style) ? (input.style as StyleId) : null;
+  const manualPlatform =
+    !input.auto && PLATFORMS.some((x) => x.id === input.platform) ? (input.platform as PlatformId) : null;
+  const manualMin = !input.auto && input.minDur != null ? clampInt(Number(input.minDur), 10, 90) : null;
+  const manualMax = !input.auto && input.maxDur != null ? clampInt(Number(input.maxDur), 12, 120) : null;
+  const manualLanguage =
+    !input.auto && typeof input.language === "string" && /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(input.language)
+      ? input.language.toLowerCase()
+      : null;
+
+  const composePlan = (
+    state: AgentConversationState,
+    action: AgentPlan["action"],
+    targetCampaign: Campaign | null,
+    createName?: string,
+  ): AgentPlan => {
+    const style = (state.style || "neon") as StyleId;
+    const platform = (state.platform || "tiktok") as PlatformId;
+    const minDur = state.minDur ?? 20;
+    const maxDur = state.maxDur ?? 45;
+    const language = state.language || "auto";
+    const styleMeta = STYLES.find((s) => s.id === style);
+    const platformMeta = PLATFORMS.find((x) => x.id === platform);
+    const durationMeta = DURATIONS.find((d) => d.min === minDur && d.max === maxDur);
+    const styleName = styleMeta?.name || style;
+    const platformLabel = platformMeta?.label || platform;
+    const durationLabel = durationMeta?.label || `${minDur} – ${maxDur} s`;
+    const base = buildAgentPlan(
+      {
+        prompt: state.request || message,
+        campaignId: action === "existing" ? state.campaignId ?? null : null,
+        style,
+        platform,
+        minDur,
+        maxDur,
+        language,
+        auto: false,
+        hasFiles: input.hasFiles,
+        attachToCampaign: input.attachToCampaign,
+      },
+      campaigns,
+    );
+    const finalCreateName = action === "create" ? createName || state.createName || defaultName : undefined;
+    let summary: string;
+    if (action === "existing" && targetCampaign) {
+      summary = `Projet « ${targetCampaign.name} » · ${platformLabel} · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
+    } else if (action === "create") {
+      summary = `Nouveau projet « ${finalCreateName} » · ${platformLabel} · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
+    } else {
+      summary = `Projet à choisir · ${platformLabel} · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
+    }
+    if (state.sourceUrl) summary += " · depuis le lien";
+    if (input.auto === true) summary += " · mode auto";
+    return {
+      ...base,
+      action,
+      campaignId: action === "existing" ? targetCampaign?.id : undefined,
+      campaignName: action === "existing" ? targetCampaign?.name : undefined,
+      createName: finalCreateName,
+      candidates: campaigns.slice(0, 12).map((c) => ({ id: c.id, name: c.name, status: c.status })),
+      create: {
+        ...base.create,
+        name: finalCreateName || defaultName,
+        style,
+        platform,
+        clipCount: 0,
+        minDur,
+        maxDur,
+        language,
+        strict: true,
+      },
+      style,
+      platform,
+      clipCount: 0,
+      minDur,
+      maxDur,
+      language,
+      auto: input.auto === true,
+      strict: true,
+      engine: base.engine || "remotion",
+      summary,
+      durationLabel,
+      styleName,
+      platformLabel,
+    };
+  };
+
+  // Annulation : on repart de zéro.
+  if (RESET_RE.test(pn)) {
+    const emptyState: AgentConversationState = { started: false };
+    return {
+      action: "reset",
+      reply: "D'accord, on repart de zéro. Dépose tes vidéos ou colle un lien, puis dis-moi ce que tu veux.",
+      plan: composePlan(emptyState, campaigns.length ? "choose" : "create", null, defaultName),
+      state: emptyState,
+    };
+  }
+
+  // Question d'aide / salut sans demande de montage : Clipio répond simplement.
+  const isHelp =
+    HELP_RE.test(pn) &&
+    !/https?:\/\//.test(message) &&
+    !/\b(?:clip|clips|montage|lance|projet|campagne|video|videos|style|tiktok|reels|shorts|instagram|youtube)\b/.test(pn);
+  if (isHelp) {
+    const helpState: AgentConversationState = {
+      started: false,
+      style: manualStyle || "neon",
+      platform: manualPlatform || "tiktok",
+      minDur: manualMin ?? 20,
+      maxDur: manualMax ?? 45,
+      language: manualLanguage || "auto",
+    };
+    return {
+      action: "answer",
+      reply:
+        "Salut ! Je suis Clipio. Dépose une ou plusieurs vidéos (ou colle un lien YouTube, TikTok ou Instagram), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, durée. Je te propose un plan, tu peux l'ajuster (« plutôt style podcast », « 30 à 60 s », « sur Instagram »), et tu lances quand c'est prêt avec « go ».",
+      plan: composePlan(helpState, campaigns.length ? "choose" : "create", null, defaultName),
+      state: prev || { started: false },
+    };
+  }
+
+  // --- Fusion de l'état : les choix précédents sont conservés, le nouveau message les complète. ---
+  let style: StyleId = prev?.style || manualStyle || "neon";
+  let platform: PlatformId = prev?.platform || manualPlatform || "tiktok";
+  let minDur = prev?.minDur ?? manualMin ?? 20;
+  let maxDur = prev?.maxDur ?? manualMax ?? 45;
+  let language = prev?.language || manualLanguage || "auto";
+
+  const foundStyle = findStyle(pn);
+  if (foundStyle && (!firstTurn || !manualStyle)) style = foundStyle;
+  const foundPlatform = findPlatform(pn);
+  if (foundPlatform && (!firstTurn || !manualPlatform)) platform = foundPlatform;
+  const foundDur = findDurations(message);
+  if (foundDur && (!firstTurn || manualMin == null)) {
+    minDur = foundDur.minDur;
+    maxDur = foundDur.maxDur;
+  }
+  if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
+  const foundLang = findLanguage(message);
+  if (foundLang && (!firstTurn || !manualLanguage)) language = foundLang;
+
+  let sourceUrl: string | null = prev?.sourceUrl || null;
+  const urlMatch = message.match(/https?:\/\/[^\s<>"']+/i);
+  if (urlMatch) sourceUrl = urlMatch[0].replace(/[),.;!?]+$/, "");
+
+  let target: AgentConversationState["target"] = prev?.target;
+  let campaignId: string | null = prev?.campaignId ?? null;
+  let createName: string | null = prev?.createName ?? null;
+  const manualNewName = typeof input.createName === "string" ? cleanProjectName(input.createName) : "";
+
+  const sorted = [...campaigns].sort((a, b) => b.name.length - a.name.length);
+  const named = sorted.find((c) => {
+    const n = norm(c.name).trim();
+    return n.length >= 3 && new RegExp(`(^|[^a-z0-9])${escapeRegExp(n)}([^a-z0-9]|$)`).test(pn);
+  });
+  // Réponse rapide d'un bouton de choix : « Utilise le projet « A » » (accepte les noms courts).
+  const quickChoice = pn.match(/^utilise le projet\s*«?\s*(.+?)\s*»?\s*$/);
+  const chosen = quickChoice ? campaigns.find((c) => norm(c.name).trim() === quickChoice[1].trim()) || null : null;
+  const explicitName = extractProjectName(message);
+  const wantsNew = NEW_PROJECT_RE.test(pn);
+  const renamed = renameRequested(message);
+
+  if (chosen && !wantsNew) {
+    target = "existing";
+    campaignId = chosen.id;
+    createName = null;
+  } else if (wantsNew) {
+    target = "create";
+    campaignId = null;
+    createName = explicitName ? cleanProjectName(explicitName) : createName || null;
+  } else if (named && !explicitName) {
+    target = "existing";
+    campaignId = named.id;
+    createName = null;
+  } else if (explicitName) {
+    const match = campaigns.find((c) => norm(c.name) === norm(explicitName));
+    if (match) {
+      target = "existing";
+      campaignId = match.id;
+      createName = null;
+    } else {
+      target = "create";
+      campaignId = null;
+      createName = cleanProjectName(explicitName) || createName;
+    }
+  } else if (renamed) {
+    target = "create";
+    campaignId = null;
+    createName = renamed;
+  } else if (input.newProject) {
+    // Réglage manuel « Nouveau projet » : prime sur un projet choisi aux tours précédents.
+    target = "create";
+    campaignId = null;
+    createName = manualNewName || createName;
+  } else if (input.campaignId) {
+    // Réglage manuel « Projet » : suit la sélection courante, même en cours de conversation.
+    const manualCamp = campaigns.find((c) => c.id === input.campaignId);
+    if (manualCamp) {
+      target = "existing";
+      campaignId = manualCamp.id;
+      createName = null;
+    }
+  }
+
+  if (!target) {
+    if (campaigns.length === 0) target = "create";
+    else if (input.attachToCampaign && campaigns.length === 1) {
+      target = "existing";
+      campaignId = campaigns[0].id;
+    } else target = "choose";
+  }
+  if (target === "existing" && !campaigns.some((c) => c.id === campaignId)) {
+    target = campaigns.length ? "choose" : "create";
+    campaignId = null;
+  }
+  if (target === "create" && !createName) createName = defaultName;
+
+  const tc = target === "existing" ? campaigns.find((c) => c.id === campaignId) || null : null;
+  const targetHasVideos = tc ? (typeof tc.rawVideos === "number" ? tc.rawVideos > 0 : true) : false;
+  const mediaAvailable = Boolean(input.hasFiles) || Boolean(sourceUrl) || (target === "existing" && targetHasVideos);
+
+  // --- Texte de la demande (consignes du brief) : on cumule les demandes, pas les « go ». ---
+  const isPureConfirm = CONFIRM_RE.test(pn) || /^(?:oui|ok|go|lance|oui,?\s+lance(?:\s+les\s+clips)?)[\s!.]*$/i.test(pn);
+  let request = prev?.request || "";
+  if (!isPureConfirm) {
+    const cleaned = message
+      .replace(/\s*(?:,|et)?\s*\b(?:lance[- ]?moi|lance|go|vas[- ]?y|fonce|envoie|c'est parti)\b[.!]*\s*$/i, "")
+      .trim();
+    if (cleaned) request = `${request ? `${request}\n` : ""}${cleaned}`.slice(0, 1600);
+  }
+
+  const state: AgentConversationState = {
+    started: true,
+    target,
+    campaignId: target === "existing" ? campaignId : null,
+    createName: target === "create" ? createName : null,
+    style,
+    platform,
+    minDur,
+    maxDur,
+    language,
+    sourceUrl,
+    request,
+  };
+
+  const plan = composePlan(
+    state,
+    target === "existing" ? "existing" : target === "create" ? "create" : "choose",
+    tc,
+    createName || undefined,
+  );
+  const styleLabel = plan.styleName || style;
+  const platformLabel = plan.platformLabel || platform;
+  const durationText = `${minDur}–${maxDur} s`;
+  const targetText = target === "existing" && tc
+    ? `le projet « ${tc.name} »`
+    : target === "create"
+      ? `le nouveau projet « ${createName} »`
+      : "un projet";
+
+  // 1. Projet ambigu avec plusieurs campagnes : Clipio demande lequel (boutons de réponse rapide).
+  if (target === "choose") {
+    return {
+      action: "choose",
+      reply: `J'ai bien noté : ${platformLabel}, style ${styleLabel}, clips de ${durationText}. Dans quel projet je range les clips ? Choisis ci-dessous ou dis-moi « nouveau projet ».`,
+      plan,
+      state,
+      choices: [
+        ...campaigns.slice(0, 6).map((c) => ({
+          label: `${c.name}${c.status === "generating" ? " · en cours" : ""}`,
+          value: `Utilise le projet « ${c.name} »`,
+        })),
+        { label: "Nouveau projet", value: "Crée un nouveau projet" },
+      ],
+    };
+  }
+
+  // 2. Projet déjà en cours de génération : inutile de lancer (l'API refuserait en 409).
+  if (tc && tc.status === "generating") {
+    return {
+      action: "clarify",
+      reply: `Le projet « ${tc.name} » a déjà une génération en cours. Attends qu'elle se termine ou choisis un autre projet.`,
+      plan,
+      state,
+      choices: [
+        ...campaigns
+          .filter((c) => c.id !== tc.id && c.status !== "generating")
+          .slice(0, 5)
+          .map((c) => ({ label: c.name, value: `Utilise le projet « ${c.name} »` })),
+        { label: "Nouveau projet", value: "Crée un nouveau projet" },
+      ],
+    };
+  }
+
+  // 3. Il manque une source vidéo : on demande un fichier ou un lien.
+  if (!mediaAvailable) {
+    return {
+      action: "clarify",
+      reply: `C'est noté : ${styleLabel}, ${platformLabel}, clips de ${durationText} pour ${targetText}. Il me manque juste les vidéos : dépose-les avec le trombone ou colle un lien YouTube, TikTok ou Instagram, puis dis-moi « go ».`,
+      plan,
+      state,
+    };
+  }
+
+  // 4. Confirmation ou ordre de lancement : on lance le montage.
+  const isQuestion = /\?\s*$/.test(message) || /^(?:comment|pourquoi|quoi|quel|quelle|est-ce que|peux-tu|tu peux)\b/i.test(pn);
+  const launchRequested =
+    !NEGATIVE_LAUNCH_RE.test(pn) &&
+    (CONFIRM_RE.test(pn) || /^(?:oui|ok|go|lance)\b.*\b(?:lance|go|clips?|monte|envoie|fonce|parti)\b/i.test(pn) || LAUNCH_HINT_RE.test(pn)) &&
+    (!isQuestion || CONFIRM_RE.test(pn));
+
+  if (launchRequested) {
+    const mode: "existing" | "create" = target === "existing" ? "existing" : "create";
+    return {
+      action: "launch",
+      reply: `C'est parti ! Je lance ${targetText} en ${platformLabel}, style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : ""}. J'ouvre le suivi de la session.`,
+      plan,
+      state,
+      launch: {
+        mode,
+        ...(mode === "existing" ? { campaignId: tc?.id } : { createName: createName || defaultName }),
+      },
+    };
+  }
+
+  // 5. Tout est prêt mais l'utilisateur n'a pas encore confirmé : Clipio propose et demande « go ».
+  return {
+    action: "clarify",
+    reply: `J'ai tout ce qu'il me faut : ${targetText} · ${platformLabel} · style ${styleLabel} · clips de ${durationText}${sourceUrl ? " · depuis ton lien" : ""}. Je lance ? Tu peux encore ajuster (« style podcast », « 30 à 60 s », « sur Instagram »).`,
+    plan,
+    state,
+    choices: [{ label: "Oui, lance les clips", value: "Oui, lance les clips" }],
   };
 }

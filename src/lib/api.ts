@@ -1,4 +1,6 @@
 import type {
+  AgentChatInput,
+  AgentChatResponse,
   AgentPlan,
   AgentPlanInput,
   Campaign,
@@ -113,6 +115,7 @@ export const api = {
 
   agent: {
     plan: (input: AgentPlanInput) => request<{ plan: AgentPlan }>("/api/agent/plan", { method: "POST", json: input }),
+    chat: (input: AgentChatInput) => request<AgentChatResponse>("/api/agent/chat", { method: "POST", json: input }),
   },
 
   clips: {

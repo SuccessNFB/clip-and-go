@@ -945,7 +945,8 @@ function findPlatform(p) {
   for (const h of PLATFORM_HINTS) if (h.words.some((w) => p.includes(w))) return h.platform;
   return null;
 }
-function findDurations(p) {
+function findDurations(raw) {
+  const p = norm(raw);
   const range = p.match(/(\d{1,2})\s*(?:s|sec|secondes?)?\s*(?:-|–|—|a|et)\s*(\d{1,2})\s*(?:s|sec|secondes?)\b/);
   if (range) {
     let a = clampInt(Number(range[1]), 10, 90);
@@ -953,7 +954,7 @@ function findDurations(p) {
     if (b <= a + 4) b = Math.min(120, a + 20);
     return { minDur: a, maxDur: b };
   }
-  const single = p.match(/(?:en|de|duree|durent|dure)\s+(\d{1,2})\s*(?:s|sec|secondes?)\b/) || p.match(/^(\d{1,2})\s*(?:s|sec|secondes?)\b/);
+  const single = p.match(/(?:en|de|duree|durent|dure|plutot|fais(?:-moi)?|clips?)\s+(?:des\s+clips\s+de\s+)?(\d{1,2})\s*(?:s|sec|secondes?)\b/) || p.match(/\b(\d{1,2})\s*(?:s|sec|secondes?)\b/);
   if (single) {
     const d = clampInt(Number(single[1]), 10, 90);
     return { minDur: clampInt(d - 5, 10, 90), maxDur: clampInt(d + 10, 12, 120) };
@@ -962,10 +963,11 @@ function findDurations(p) {
   if (/\b(longs?|longues?|longues|approfondis?)\b/.test(p)) return { minDur: 30, maxDur: 60 };
   return null;
 }
-function findLanguage(p) {
-  if (/\b(en|version)\s+anglais|\benglish\b|\bENG\b/i.test(p)) return "en";
-  if (/\b(en|version)\s+espagnol|\bspanish\b/.test(p)) return "es";
-  if (/\b(en|version)\s+francais|\bfrench\b/.test(p)) return "fr";
+function findLanguage(raw) {
+  const p = norm(raw);
+  if (/\b(en|version)\s+anglais\b|\benglish\b|\beng\b/.test(p)) return "en";
+  if (/\b(en|version)\s+espagnol\b|\bspanish\b/.test(p)) return "es";
+  if (/\b(en|version)\s+francais\b|\bfrench\b/.test(p)) return "fr";
   return null;
 }
 function extractProjectName(prompt) {
@@ -1128,6 +1130,321 @@ function buildAgentPlan(input, campaigns) {
     durationLabel: durationMeta?.label || `${minDur} \u2013 ${maxDur} s`,
     styleName: styleMeta?.name || style,
     platformLabel: platformMeta?.label || platform
+  };
+}
+var CONFIRM_RE = /^(?:oui|ouais|ok|okay|d'accord|dac|parfait|super|top|go|vas[- ]?y|lance|lance[- ]?moi|c'est bon|c bon|c'est parti|envoie|fonce|yes|yep|je confirme|valide|ca marche)(?:[\s,!.]+(?:merci|clipio|stp|svp))*[\s!.]*$/i;
+var LAUNCH_HINT_RE = /\b(?:lance|lance[- ]?moi|go|vas[- ]?y|fonce|envoie|c'est parti)\b/i;
+var NEGATIVE_LAUNCH_RE = /\b(?:ne\s+(?:lance|go|envoie)|pas\s+(?:maintenant|tout de suite)|attends|stop)\b/i;
+var RESET_RE = /^(?:annule|annuler|recommence|reset|efface|oublie|stop|non merci|non|rien)\b[\s!.]*$/i;
+var HELP_RE = /^(?:salut|bonjour|bonsoir|coucou|hey|hello|tu peux|que peux|que sais|comment (?:ca|ça) marche|aide|help|t'es qui|qui es[- ]tu)\b/i;
+var NEW_PROJECT_RE = /\b(?:nouveau|nouvelle)\s+(?:projet|campagne)\b|\b(?:creer|cree|creez)\s+(?:un\s+|une\s+)?(?:nouveau\s+|nouvelle\s+)?(?:projet|campagne)\b|\bautre projet\b/;
+function chatNorm(s) {
+  return norm(s).replace(/[’]/g, "'");
+}
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function cleanProjectName(raw) {
+  return raw.replace(/[.,;:!?»"”]+$/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+function renameRequested(prompt) {
+  const m = prompt.match(
+    /(?:nomme[- ]?(?:le|la)|appelle[- ]?(?:le|la)|renomme[- ]?(?:le|la)|nom(?:me)?[- ]?(?:le|la)?|nom du projet)\s*[:=«"']?\s*([A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9'’\- ]{1,48})/i
+  );
+  if (!m) return null;
+  const cutWords = /* @__PURE__ */ new Set(["avec", "pour", "et", "en", "qui", "que", "sur", "dans", "style", "plateforme", "format"]);
+  const kept = [];
+  for (const w of m[1].trim().split(/\s+/)) {
+    if (kept.length && cutWords.has(norm(w))) break;
+    kept.push(w);
+    if (kept.length >= 6) break;
+  }
+  const name = cleanProjectName(kept.join(" "));
+  return name.length >= 2 ? name : null;
+}
+function buildAgentConversation(input, campaigns) {
+  const message = String(input.message ?? "").trim().slice(0, 2e3);
+  const pn = chatNorm(message);
+  const prev = input.state && typeof input.state === "object" ? input.state : null;
+  const firstTurn = !prev || !prev.started;
+  const today = /* @__PURE__ */ new Date();
+  const defaultName = `Projet ${today.getDate().toString().padStart(2, "0")}/${(today.getMonth() + 1).toString().padStart(2, "0")}`;
+  const manualStyle = !input.auto && STYLES.some((s) => s.id === input.style) ? input.style : null;
+  const manualPlatform = !input.auto && PLATFORMS.some((x) => x.id === input.platform) ? input.platform : null;
+  const manualMin = !input.auto && input.minDur != null ? clampInt(Number(input.minDur), 10, 90) : null;
+  const manualMax = !input.auto && input.maxDur != null ? clampInt(Number(input.maxDur), 12, 120) : null;
+  const manualLanguage = !input.auto && typeof input.language === "string" && /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(input.language) ? input.language.toLowerCase() : null;
+  const composePlan = (state2, action, targetCampaign, createName2) => {
+    const style2 = state2.style || "neon";
+    const platform2 = state2.platform || "tiktok";
+    const minDur2 = state2.minDur ?? 20;
+    const maxDur2 = state2.maxDur ?? 45;
+    const language2 = state2.language || "auto";
+    const styleMeta = STYLES.find((s) => s.id === style2);
+    const platformMeta = PLATFORMS.find((x) => x.id === platform2);
+    const durationMeta = DURATIONS.find((d) => d.min === minDur2 && d.max === maxDur2);
+    const styleName = styleMeta?.name || style2;
+    const platformLabel2 = platformMeta?.label || platform2;
+    const durationLabel = durationMeta?.label || `${minDur2} \u2013 ${maxDur2} s`;
+    const base = buildAgentPlan(
+      {
+        prompt: state2.request || message,
+        campaignId: action === "existing" ? state2.campaignId ?? null : null,
+        style: style2,
+        platform: platform2,
+        minDur: minDur2,
+        maxDur: maxDur2,
+        language: language2,
+        auto: false,
+        hasFiles: input.hasFiles,
+        attachToCampaign: input.attachToCampaign
+      },
+      campaigns
+    );
+    const finalCreateName = action === "create" ? createName2 || state2.createName || defaultName : void 0;
+    let summary;
+    if (action === "existing" && targetCampaign) {
+      summary = `Projet \xAB ${targetCampaign.name} \xBB \xB7 ${platformLabel2} \xB7 style ${styleName} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
+    } else if (action === "create") {
+      summary = `Nouveau projet \xAB ${finalCreateName} \xBB \xB7 ${platformLabel2} \xB7 style ${styleName} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
+    } else {
+      summary = `Projet \xE0 choisir \xB7 ${platformLabel2} \xB7 style ${styleName} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
+    }
+    if (state2.sourceUrl) summary += " \xB7 depuis le lien";
+    if (input.auto === true) summary += " \xB7 mode auto";
+    return {
+      ...base,
+      action,
+      campaignId: action === "existing" ? targetCampaign?.id : void 0,
+      campaignName: action === "existing" ? targetCampaign?.name : void 0,
+      createName: finalCreateName,
+      candidates: campaigns.slice(0, 12).map((c) => ({ id: c.id, name: c.name, status: c.status })),
+      create: {
+        ...base.create,
+        name: finalCreateName || defaultName,
+        style: style2,
+        platform: platform2,
+        clipCount: 0,
+        minDur: minDur2,
+        maxDur: maxDur2,
+        language: language2,
+        strict: true
+      },
+      style: style2,
+      platform: platform2,
+      clipCount: 0,
+      minDur: minDur2,
+      maxDur: maxDur2,
+      language: language2,
+      auto: input.auto === true,
+      strict: true,
+      engine: base.engine || "remotion",
+      summary,
+      durationLabel,
+      styleName,
+      platformLabel: platformLabel2
+    };
+  };
+  if (RESET_RE.test(pn)) {
+    const emptyState = { started: false };
+    return {
+      action: "reset",
+      reply: "D'accord, on repart de z\xE9ro. D\xE9pose tes vid\xE9os ou colle un lien, puis dis-moi ce que tu veux.",
+      plan: composePlan(emptyState, campaigns.length ? "choose" : "create", null, defaultName),
+      state: emptyState
+    };
+  }
+  const isHelp = HELP_RE.test(pn) && !/https?:\/\//.test(message) && !/\b(?:clip|clips|montage|lance|projet|campagne|video|videos|style|tiktok|reels|shorts|instagram|youtube)\b/.test(pn);
+  if (isHelp) {
+    const helpState = {
+      started: false,
+      style: manualStyle || "neon",
+      platform: manualPlatform || "tiktok",
+      minDur: manualMin ?? 20,
+      maxDur: manualMax ?? 45,
+      language: manualLanguage || "auto"
+    };
+    return {
+      action: "answer",
+      reply: "Salut ! Je suis Clipio. D\xE9pose une ou plusieurs vid\xE9os (ou colle un lien YouTube, TikTok ou Instagram), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, dur\xE9e. Je te propose un plan, tu peux l'ajuster (\xAB plut\xF4t style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB sur Instagram \xBB), et tu lances quand c'est pr\xEAt avec \xAB go \xBB.",
+      plan: composePlan(helpState, campaigns.length ? "choose" : "create", null, defaultName),
+      state: prev || { started: false }
+    };
+  }
+  let style = prev?.style || manualStyle || "neon";
+  let platform = prev?.platform || manualPlatform || "tiktok";
+  let minDur = prev?.minDur ?? manualMin ?? 20;
+  let maxDur = prev?.maxDur ?? manualMax ?? 45;
+  let language = prev?.language || manualLanguage || "auto";
+  const foundStyle = findStyle(pn);
+  if (foundStyle && (!firstTurn || !manualStyle)) style = foundStyle;
+  const foundPlatform = findPlatform(pn);
+  if (foundPlatform && (!firstTurn || !manualPlatform)) platform = foundPlatform;
+  const foundDur = findDurations(message);
+  if (foundDur && (!firstTurn || manualMin == null)) {
+    minDur = foundDur.minDur;
+    maxDur = foundDur.maxDur;
+  }
+  if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
+  const foundLang = findLanguage(message);
+  if (foundLang && (!firstTurn || !manualLanguage)) language = foundLang;
+  let sourceUrl = prev?.sourceUrl || null;
+  const urlMatch = message.match(/https?:\/\/[^\s<>"']+/i);
+  if (urlMatch) sourceUrl = urlMatch[0].replace(/[),.;!?]+$/, "");
+  let target = prev?.target;
+  let campaignId = prev?.campaignId ?? null;
+  let createName = prev?.createName ?? null;
+  const manualNewName = typeof input.createName === "string" ? cleanProjectName(input.createName) : "";
+  const sorted = [...campaigns].sort((a, b) => b.name.length - a.name.length);
+  const named = sorted.find((c) => {
+    const n = norm(c.name).trim();
+    return n.length >= 3 && new RegExp(`(^|[^a-z0-9])${escapeRegExp(n)}([^a-z0-9]|$)`).test(pn);
+  });
+  const quickChoice = pn.match(/^utilise le projet\s*«?\s*(.+?)\s*»?\s*$/);
+  const chosen = quickChoice ? campaigns.find((c) => norm(c.name).trim() === quickChoice[1].trim()) || null : null;
+  const explicitName = extractProjectName(message);
+  const wantsNew = NEW_PROJECT_RE.test(pn);
+  const renamed = renameRequested(message);
+  if (chosen && !wantsNew) {
+    target = "existing";
+    campaignId = chosen.id;
+    createName = null;
+  } else if (wantsNew) {
+    target = "create";
+    campaignId = null;
+    createName = explicitName ? cleanProjectName(explicitName) : createName || null;
+  } else if (named && !explicitName) {
+    target = "existing";
+    campaignId = named.id;
+    createName = null;
+  } else if (explicitName) {
+    const match = campaigns.find((c) => norm(c.name) === norm(explicitName));
+    if (match) {
+      target = "existing";
+      campaignId = match.id;
+      createName = null;
+    } else {
+      target = "create";
+      campaignId = null;
+      createName = cleanProjectName(explicitName) || createName;
+    }
+  } else if (renamed) {
+    target = "create";
+    campaignId = null;
+    createName = renamed;
+  } else if (input.newProject) {
+    target = "create";
+    campaignId = null;
+    createName = manualNewName || createName;
+  } else if (input.campaignId) {
+    const manualCamp = campaigns.find((c) => c.id === input.campaignId);
+    if (manualCamp) {
+      target = "existing";
+      campaignId = manualCamp.id;
+      createName = null;
+    }
+  }
+  if (!target) {
+    if (campaigns.length === 0) target = "create";
+    else if (input.attachToCampaign && campaigns.length === 1) {
+      target = "existing";
+      campaignId = campaigns[0].id;
+    } else target = "choose";
+  }
+  if (target === "existing" && !campaigns.some((c) => c.id === campaignId)) {
+    target = campaigns.length ? "choose" : "create";
+    campaignId = null;
+  }
+  if (target === "create" && !createName) createName = defaultName;
+  const tc = target === "existing" ? campaigns.find((c) => c.id === campaignId) || null : null;
+  const targetHasVideos = tc ? typeof tc.rawVideos === "number" ? tc.rawVideos > 0 : true : false;
+  const mediaAvailable = Boolean(input.hasFiles) || Boolean(sourceUrl) || target === "existing" && targetHasVideos;
+  const isPureConfirm = CONFIRM_RE.test(pn) || /^(?:oui|ok|go|lance|oui,?\s+lance(?:\s+les\s+clips)?)[\s!.]*$/i.test(pn);
+  let request = prev?.request || "";
+  if (!isPureConfirm) {
+    const cleaned = message.replace(/\s*(?:,|et)?\s*\b(?:lance[- ]?moi|lance|go|vas[- ]?y|fonce|envoie|c'est parti)\b[.!]*\s*$/i, "").trim();
+    if (cleaned) request = `${request ? `${request}
+` : ""}${cleaned}`.slice(0, 1600);
+  }
+  const state = {
+    started: true,
+    target,
+    campaignId: target === "existing" ? campaignId : null,
+    createName: target === "create" ? createName : null,
+    style,
+    platform,
+    minDur,
+    maxDur,
+    language,
+    sourceUrl,
+    request
+  };
+  const plan = composePlan(
+    state,
+    target === "existing" ? "existing" : target === "create" ? "create" : "choose",
+    tc,
+    createName || void 0
+  );
+  const styleLabel = plan.styleName || style;
+  const platformLabel = plan.platformLabel || platform;
+  const durationText = `${minDur}\u2013${maxDur} s`;
+  const targetText = target === "existing" && tc ? `le projet \xAB ${tc.name} \xBB` : target === "create" ? `le nouveau projet \xAB ${createName} \xBB` : "un projet";
+  if (target === "choose") {
+    return {
+      action: "choose",
+      reply: `J'ai bien not\xE9 : ${platformLabel}, style ${styleLabel}, clips de ${durationText}. Dans quel projet je range les clips ? Choisis ci-dessous ou dis-moi \xAB nouveau projet \xBB.`,
+      plan,
+      state,
+      choices: [
+        ...campaigns.slice(0, 6).map((c) => ({
+          label: `${c.name}${c.status === "generating" ? " \xB7 en cours" : ""}`,
+          value: `Utilise le projet \xAB ${c.name} \xBB`
+        })),
+        { label: "Nouveau projet", value: "Cr\xE9e un nouveau projet" }
+      ]
+    };
+  }
+  if (tc && tc.status === "generating") {
+    return {
+      action: "clarify",
+      reply: `Le projet \xAB ${tc.name} \xBB a d\xE9j\xE0 une g\xE9n\xE9ration en cours. Attends qu'elle se termine ou choisis un autre projet.`,
+      plan,
+      state,
+      choices: [
+        ...campaigns.filter((c) => c.id !== tc.id && c.status !== "generating").slice(0, 5).map((c) => ({ label: c.name, value: `Utilise le projet \xAB ${c.name} \xBB` })),
+        { label: "Nouveau projet", value: "Cr\xE9e un nouveau projet" }
+      ]
+    };
+  }
+  if (!mediaAvailable) {
+    return {
+      action: "clarify",
+      reply: `C'est not\xE9 : ${styleLabel}, ${platformLabel}, clips de ${durationText} pour ${targetText}. Il me manque juste les vid\xE9os : d\xE9pose-les avec le trombone ou colle un lien YouTube, TikTok ou Instagram, puis dis-moi \xAB go \xBB.`,
+      plan,
+      state
+    };
+  }
+  const isQuestion = /\?\s*$/.test(message) || /^(?:comment|pourquoi|quoi|quel|quelle|est-ce que|peux-tu|tu peux)\b/i.test(pn);
+  const launchRequested = !NEGATIVE_LAUNCH_RE.test(pn) && (CONFIRM_RE.test(pn) || /^(?:oui|ok|go|lance)\b.*\b(?:lance|go|clips?|monte|envoie|fonce|parti)\b/i.test(pn) || LAUNCH_HINT_RE.test(pn)) && (!isQuestion || CONFIRM_RE.test(pn));
+  if (launchRequested) {
+    const mode = target === "existing" ? "existing" : "create";
+    return {
+      action: "launch",
+      reply: `C'est parti ! Je lance ${targetText} en ${platformLabel}, style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : ""}. J'ouvre le suivi de la session.`,
+      plan,
+      state,
+      launch: {
+        mode,
+        ...mode === "existing" ? { campaignId: tc?.id } : { createName: createName || defaultName }
+      }
+    };
+  }
+  return {
+    action: "clarify",
+    reply: `J'ai tout ce qu'il me faut : ${targetText} \xB7 ${platformLabel} \xB7 style ${styleLabel} \xB7 clips de ${durationText}${sourceUrl ? " \xB7 depuis ton lien" : ""}. Je lance ? Tu peux encore ajuster (\xAB style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB sur Instagram \xBB).`,
+    plan,
+    state,
+    choices: [{ label: "Oui, lance les clips", value: "Oui, lance les clips" }]
   };
 }
 
@@ -1684,6 +2001,15 @@ function parseGenerateOverrides(raw) {
     if (!Number.isFinite(n)) return { ok: false, error: "Dur\xE9e invalide." };
     out.maxDur = int(n, 60, 12, 120);
   }
+  if (body.sourceUrl !== void 0) {
+    const link = str(body.sourceUrl).trim();
+    if (link) {
+      if (link.length > 1200 || !/^https?:\/\/[^\s]+$/i.test(link)) {
+        return { ok: false, error: "Collez un lien vid\xE9o valide (YouTube, TikTok, Instagram ou lien .mp4)." };
+      }
+      out.sourceUrl = link;
+    }
+  }
   return { ok: true, value: out };
 }
 async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
@@ -1692,11 +2018,14 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
     `SELECT id FROM projects WHERE campaign_id = ? AND status IN (${deps.activeStatuses.map(() => "?").join(",")}) LIMIT 1`
   ).bind(id, ...deps.activeStatuses).first();
   if (activeGen) return { ok: false, status: 409, error: "Une g\xE9n\xE9ration est d\xE9j\xE0 en cours pour cette campagne." };
-  const rawMedia = await env.DB.prepare(
-    "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1"
-  ).bind(id).first();
-  if (!rawMedia) {
-    return { ok: false, status: 400, error: "Ce projet ne contient aucune vid\xE9o. Ajoutez au moins une vid\xE9o avant de cr\xE9er les clips." };
+  const sourceUrl = overrides.sourceUrl || "";
+  if (!sourceUrl) {
+    const rawMedia = await env.DB.prepare(
+      "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1"
+    ).bind(id).first();
+    if (!rawMedia) {
+      return { ok: false, status: 400, error: "Ce projet ne contient aucune vid\xE9o. Ajoutez au moins une vid\xE9o avant de cr\xE9er les clips." };
+    }
   }
   const active = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM projects WHERE status IN (${deps.activeStatuses.map(() => "?").join(",")})`
@@ -1713,7 +2042,7 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
   const pid = newId("prj");
   const now = nowMs();
-  const title = `${String(row.name).slice(0, 90)} \u2014 clips`;
+  const title = `${String(row.name).slice(0, 90)} \u2014 clips${sourceUrl ? " (lien)" : ""}`;
   const strictBrief = isStrictBrief(brief);
   const briefOpts = brief.options;
   const options = {
@@ -1732,7 +2061,7 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   ).bind(
     pid,
     title,
-    `campaigns/${String(row.slug)}`,
+    sourceUrl || `campaigns/${String(row.slug)}`,
     platform,
     style,
     language,
@@ -2654,6 +2983,31 @@ app.post("/api/agent/plan", async (c) => {
   const plan = buildAgentPlan(body, campaigns);
   return json({ plan });
 });
+app.post("/api/agent/chat", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const { results } = await c.env.DB.prepare(
+    `SELECT c.*,
+      (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.folder = 'raw' AND f.kind = 'video' AND f.status = 'ready') AS raw_videos
+     FROM campaigns c ORDER BY c.created_at DESC LIMIT 60`
+  ).all();
+  const campaigns = (results || []).map((r) => ({
+    id: String(r.id),
+    slug: String(r.slug),
+    name: String(r.name ?? ""),
+    status: ["draft", "generating", "done", "error"].includes(String(r.status)) ? String(r.status) : "draft",
+    error: r.error ? String(r.error) : null,
+    generationId: r.generation_id ? String(r.generation_id) : null,
+    folder: `campaigns/${String(r.slug)}`,
+    rawVideos: r.raw_videos != null ? Number(r.raw_videos) : 0,
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0)
+  }));
+  const response = buildAgentConversation(
+    { ...body, message: String(body.message ?? "") },
+    campaigns
+  );
+  return json(response);
+});
 app.post("/api/projects/:id/recopy", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
@@ -2729,7 +3083,9 @@ app.post("/api/projects/:id/restyle", async (c) => {
       engine: project.engine,
       language: project.language,
       minDur: project.minDur,
-      maxDur: project.maxDur
+      maxDur: project.maxDur,
+      // Montage créé depuis un lien : on garde la même source pour le nouveau style.
+      ...project.sourceUrl && /^https?:\/\//i.test(project.sourceUrl) ? { sourceUrl: project.sourceUrl } : {}
     });
     if (!out.ok) return error(out.error, out.status);
     const newRow2 = await runnerProject(env, out.pid);

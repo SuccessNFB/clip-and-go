@@ -65,7 +65,8 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     slug: String(b.slug || fallbackSlug || ""),
     name: String(b.name || b.slug || fallbackSlug || "Projet").slice(0, 120),
     // Brief libre : consignes pour l'IA quand elle est autorisée.
-    notes: String(b.notes || "").replace(/\s+/g, " ").trim().slice(0, 2000),
+    // Même limite que le brief côté studio (UI + Worker) : les briefs en fichiers longs ne sont pas tronqués avant l'analyse.
+    notes: String(b.notes || "").replace(/\s+/g, " ").trim().slice(0, 6000),
     strict,
     // La voix-off IA a été retirée : le champ voiceover reste pour la compatibilité des anciens briefs.
     voiceover: strict ? false : b.voiceover !== false,

@@ -643,6 +643,10 @@ function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+function escAttr(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
 /** Titre structuré (mots + surlignage) partagé par Remotion, HyperFrames et ASS. */
 export function buildTitleData(hook) {
   const wrapped = wrapTitle(hook, 3);
@@ -675,7 +679,7 @@ export function buildTitleHtml(hook) {
 // Composition HyperFrames
 // ---------------------------------------------------------------------------
 
-export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout }) {
+export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout, logoDataUrl = null }) {
   const sid = styleId in STYLE_TOKENS ? styleId : "neon";
   const tok = STYLE_TOKENS[sid];
   const deco = STYLE_DECOR[sid] || null;
@@ -754,6 +758,7 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;overflow:hidden;backgrou
 #ui{z-index:2;pointer-events:none;}
 #wm{position:absolute;top:${wmTop}px;left:54px;display:flex;align-items:center;gap:11px;padding:8px 18px 8px 8px;border-radius:999px;font-family:'Inter',sans-serif;font-weight:800;font-size:21px;letter-spacing:.6px;z-index:40;line-height:1;}
 #wm .wmMark{display:inline-block;padding:7px 11px;border-radius:999px;font-size:18px;letter-spacing:.4px;}
+#wm .wmLogo{display:block;width:36px;height:36px;border-radius:999px;object-fit:contain;background:#ffffff;padding:2px;flex:none;}
 #wm em{font-style:normal;font-weight:600;opacity:.74;font-size:17px;margin-left:5px;}
 ${wmCss}
 #titleWrap{position:absolute;top:${titleTop}px;left:54px;right:54px;display:flex;justify-content:center;z-index:30;opacity:0;transform-origin:50% 50%;}
@@ -778,7 +783,7 @@ ${deco ? deco.css : ""}
   <div id="shade" class="clip" data-start="0" data-duration="${D}" data-track-index="1"></div>
   <div id="ui" class="clip" data-start="0" data-duration="${D}" data-track-index="2">
     ${deco ? deco.html : ""}
-    ${showWatermark ? `<div id="wm"><span class="wmMark">C&amp;G</span><span>CLIP &amp; GO <em>by SuccessNFB</em></span></div>` : ""}
+    ${showWatermark ? `<div id="wm">${logoDataUrl ? `<img class="wmLogo" src="${escAttr(logoDataUrl)}" alt="" />` : `<span class="wmMark">C&amp;G</span>`}<span>CLIP &amp; GO <em>by SuccessNFB</em></span></div>` : ""}
     ${showTitle ? `<div id="titleWrap"><div id="titleCard"><div id="titleInner">${title.html}</div><div id="titleBar"></div></div></div>` : ""}
     ${showCaptions ? `<div id="capWrap"><div id="capBox"></div></div>` : ""}
     ${showProgress ? `<div id="progress"><i id="progFill"></i></div>` : ""}
@@ -963,9 +968,38 @@ ${events.join("\n")}
 `;
 }
 
-export async function renderWithFfmpeg({ base, out, ass, tmpDir, log = () => {} }) {
+export async function renderWithFfmpeg({ base, out, ass, tmpDir, log = () => {}, logoDataUrl = null, watermark = true, duration = 0, logoTop = 46 }) {
   const assPath = path.join(tmpDir, "subs.ass");
   await writeFile(assPath, ass, "utf8");
+  // Logo personnalisé : incrusté en haut à gauche dans une pastille blanche ronde (même esprit que Remotion/HyperFrames).
+  const data = watermark && logoDataUrl ? /^data:image\/(png|jpe?g|webp);base64,([\s\S]+)$/i.exec(logoDataUrl) : null;
+  if (data) {
+    const ext = data[1].toLowerCase() === "jpeg" ? "jpg" : data[1].toLowerCase();
+    const logoPath = path.join(tmpDir, `wm-logo.${ext}`);
+    await writeFile(logoPath, Buffer.from(data[2], "base64"));
+    const dur = Math.max(0.2, Number(duration) || 1);
+    const filter =
+      `[0:v]ass=subs.ass[basev];` +
+      `color=c=0xffffff:s=112x112:r=30:d=${dur.toFixed(3)},format=rgba,geq=r=255:g=255:b=255:a='if(lte(hypot(X-56,Y-56),52),255,0)'[wmBg];` +
+      `[1:v]scale=82:82:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[wmLogo];` +
+      `[wmBg][wmLogo]overlay=(W-w)/2:(H-h)/2[wm];` +
+      `[basev][wm]overlay=x=124:y=${Math.round((Number(logoTop) + 4) * 2)}:format=auto[vout]`;
+    await run(
+      "ffmpeg",
+      [
+        "-y", "-hide_banner", "-loglevel", "error",
+        "-i", base,
+        "-loop", "1", "-framerate", "30", "-i", logoPath,
+        "-filter_complex", filter,
+        "-map", "[vout]", "-map", "0:a:0?",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "copy", "-t", dur.toFixed(3), "-movflags", "+faststart", out,
+      ],
+      { cwd: tmpDir },
+    );
+    log(`ffmpeg/ass + logo ${OUT_W}×${OUT_H} ok`);
+    return;
+  }
   // La base est en 2160×3840 : libass met le script ASS (PlayRes 1080×1920) à l'échelle 4K.
   await run(
     "ffmpeg",
@@ -1089,6 +1123,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         options,
         styleId,
         layout,
+        logoDataUrl: logoDataUrl || null,
       });
       await writeFile(path.join(compDir, "index.html"), html, "utf8");
       // La composition HyperFrames rend en 1080×1920 : on suréchantillonne en 2160×3840.
@@ -1109,7 +1144,17 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   if (!rendered) {
     try {
       const ass = buildAss({ duration, hook: clip.hook || clip.title, groups, options, styleId });
-      await renderWithFfmpeg({ base: baseUsed, out: finalOut, ass, tmpDir: workDir, log });
+      await renderWithFfmpeg({
+        base: baseUsed,
+        out: finalOut,
+        ass,
+        tmpDir: workDir,
+        log,
+        logoDataUrl: logoDataUrl || null,
+        watermark: options?.watermark !== false,
+        duration,
+        logoTop: layout === "cover" ? 64 : 46,
+      });
       rendered = true;
     } catch (e2) {
       throw new Error(

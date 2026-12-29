@@ -8,7 +8,7 @@ repère les meilleurs moments et lance le montage.
 ## Ce que fait le studio
 
 - **Accueil / Clipio** : barre de prompt (chips Agent / Auto), pièces jointes vidéos (plusieurs, sans limite de taille),
-  photos / logo, briefs en fichiers (.txt, .md, .pdf, .doc, .docx, .rtf, .odt), aperçu du plan avant lancement,
+  photos / logo, briefs en fichiers (.txt, .md, .pdf, .doc, .docx, .rtf, .odt — le texte des .txt, .md, PDF et DOCX est extrait et ajouté aux consignes), aperçu du plan avant lancement,
   réglages manuels, mode automatique. Les liens YouTube se collent directement (yt-dlp + PO token, sans cookies).
 - **Session animée** : lecture du brief → transcription dans une table de montage → sélection des
   meilleurs moments → montage 4K, puis résultats (lecteur vidéo intégré, téléchargement).
@@ -58,13 +58,14 @@ Hono (src/worker/index.ts)  ──►  Neon PostgreSQL (projets, campagnes, stoc
 
 ## Développement local
 
-Prérequis : Node 20+.
+Prérequis : Node 22.13+ (recommandé : Node 24, requis par `pdfjs-dist` pour la lecture des PDF).
 
 ```bash
 npm install
 cp .env.example .env.local       # compléter les variables (Neon, secrets, etc.)
 npm run build                    # tsc + vite build + api/index.js (bundle Vercel)
 npm run test:agent               # tests du plan d'agent et du recopy
+npm run test:briefs              # extraction des briefs DOCX/.txt/.md et limites des consignes
 npm run test:watchdog            # tests du watchdog (sandbox @vercel/sandbox simulée)
 ```
 

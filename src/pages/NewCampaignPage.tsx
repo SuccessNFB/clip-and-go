@@ -2,7 +2,7 @@ import React, { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, useToast } from "../lib/ui";
-import { prepareLogoFile, sanitizeFileName } from "../lib/files";
+import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, prepareLogoFile, sanitizeFileName } from "../lib/files";
 import BriefFields, { DEFAULT_BRIEF_FORM, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import { FileText, Film, Image as ImageIcon, X } from "lucide-react";
 
@@ -16,14 +16,12 @@ interface PendingFile {
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi|mts|3gp)$/i;
 const PHOTO_EXT = /\.(jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i;
 const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|flac)$/i;
-const BRIEF_EXT = /\.(txt|md|markdown|pdf|doc|docx|rtf|odt)$/i;
-
 function pendingKind(file: File): PendingKind {
   const type = file.type || "";
   if (type.startsWith("video/") || VIDEO_EXT.test(file.name)) return "video";
   if (type.startsWith("image/") || PHOTO_EXT.test(file.name)) return "photo";
   if (type.startsWith("audio/") || AUDIO_EXT.test(file.name)) return "audio";
-  if (type.startsWith("text/") || BRIEF_EXT.test(file.name)) return "brief";
+  if (type.startsWith("text/") || BRIEF_EXT_RE.test(file.name)) return "brief";
   return "file";
 }
 
@@ -114,17 +112,15 @@ export default function NewCampaignPage() {
     setSubmitting(true);
     let campaignId = "";
     try {
-      // Les briefs texte joints enrichissent le brief libre du projet.
+      // Les briefs joints (.txt, .md, PDF, DOCX) enrichissent le brief libre du projet.
       let notes = form.notes.trim();
-      for (const f of files) {
-        if (f.kind === "brief" && /\.(txt|md|markdown)$/i.test(f.file.name)) {
-          try {
-            const text = (await f.file.text()).trim();
-            if (text) notes = `${notes ? `${notes}\n\n` : ""}Brief joint (${f.file.name}) :\n${text.slice(0, 3500)}`.trim();
-          } catch {
-            // fichier illisible : ignoré
-          }
-        }
+      const briefSources = files.filter((f) => f.kind === "brief").map((f) => ({ file: f.file }));
+      if (briefSources.some((s) => isBriefTextExtractable(s.file.name))) setProgress("Lecture des briefs joints…");
+      if (briefSources.length) {
+        const res = await addBriefFilesToNotes(notes, briefSources, (label, err) =>
+          toast(`Texte de ${label} non extrait : ${err.message}. Le fichier reste joint.`, "error"),
+        );
+        notes = res.notes;
       }
       setProgress("Création du projet…");
       const res = await api.campaigns.create({ ...formToBriefInput({ ...form, notes }), name: form.name.trim() });
@@ -238,7 +234,7 @@ export default function NewCampaignPage() {
               </span>
               <div className="dropzone-file">
                 <b>Déposer ou choisir des fichiers</b>
-                <span>Vidéos (plusieurs Go acceptés), photos, audios, briefs (.txt, .md, .pdf, .docx) — plusieurs fichiers à la fois.</span>
+                <span>Vidéos (plusieurs Go acceptés), photos, audios, briefs (.txt, .md, .pdf, .docx — texte lu automatiquement) — plusieurs fichiers à la fois.</span>
               </div>
             </div>
             {files.length > 0 && (

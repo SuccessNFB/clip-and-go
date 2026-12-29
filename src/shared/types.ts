@@ -499,6 +499,47 @@ export interface CampaignGenerateOptions {
   language?: string;
   minDur?: number;
   maxDur?: number;
+  /** Lien YouTube, TikTok, Instagram (ou .mp4) : téléchargé par le moteur pour créer un montage depuis ce lien. */
+  sourceUrl?: string;
+}
+
+/** État conservé entre les tours de la conversation avec Clipio. */
+export interface AgentConversationState {
+  started?: boolean;
+  target?: "existing" | "create" | "choose";
+  campaignId?: string | null;
+  createName?: string | null;
+  style?: StyleId;
+  platform?: PlatformId;
+  minDur?: number;
+  maxDur?: number;
+  language?: string;
+  sourceUrl?: string | null;
+  /** Demandes de l'utilisateur (hors confirmations) pour les consignes du brief. */
+  request?: string;
+}
+
+export interface AgentChatInput extends AgentPlanInput {
+  message: string;
+  state?: AgentConversationState | null;
+  /** Réglage manuel « Nouveau projet » coché dans l'interface. */
+  newProject?: boolean;
+  /** Nom saisi dans le réglage manuel « Nouveau projet ». */
+  createName?: string | null;
+}
+
+export interface AgentChatChoice {
+  label: string;
+  value: string;
+}
+
+export interface AgentChatResponse {
+  action: "launch" | "choose" | "clarify" | "answer" | "reset";
+  reply: string;
+  plan: AgentPlan;
+  state: AgentConversationState;
+  choices?: AgentChatChoice[];
+  launch?: { mode: "existing" | "create"; campaignId?: string; createName?: string };
 }
 
 export interface AgentPlan {

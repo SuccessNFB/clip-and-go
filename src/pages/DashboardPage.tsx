@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, useToast } from "../lib/ui";
-import { prepareLogoFile, sanitizeFileName } from "../lib/files";
-import type { AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
+import { addBriefFilesToNotes, BRIEF_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
+import type { AgentChatResponse, AgentConversationState, AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
 import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
 import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
 import { ClipioMascot } from "../components/ClipioMascot";
@@ -26,6 +26,13 @@ interface PrepState {
   files: { key: string; name: string; kind: AttachKind; pct: number }[];
 }
 
+interface ChatTurn {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  choices?: { label: string; value: string }[];
+}
+
 const SUGGESTIONS = [
   "Crée des clips viraux pour ces vidéos",
   "Fais des clips de 30 à 60 s en style podcast",
@@ -36,14 +43,12 @@ const SUGGESTIONS = [
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi|mts|3gp)$/i;
 const PHOTO_EXT = /\.(jpe?g|png|webp|gif|avif|heic|heif|bmp)$/i;
 const AUDIO_EXT = /\.(mp3|wav|m4a|aac|ogg|flac)$/i;
-const BRIEF_EXT = /\.(txt|md|markdown|pdf|doc|docx|rtf|odt)$/i;
-
 function kindOf(file: File): AttachKind {
   const type = file.type || "";
   if (type.startsWith("video/") || VIDEO_EXT.test(file.name)) return "video";
   if (type.startsWith("image/") || PHOTO_EXT.test(file.name)) return "photo";
   if (type.startsWith("audio/") || AUDIO_EXT.test(file.name)) return "audio";
-  if (type.startsWith("text/") || BRIEF_EXT.test(file.name)) return "brief";
+  if (type.startsWith("text/") || BRIEF_EXT_RE.test(file.name)) return "brief";
   return "file";
 }
 
@@ -88,12 +93,12 @@ export default function DashboardPage() {
   const [language, setLanguage] = useState("auto");
   const [options, setOptions] = useState({ captions: true, hook: true, progress: true, watermark: true });
 
-  // Agent Clipio
+  // Agent Clipio (conversation multi-tours)
   const [plan, setPlan] = useState<AgentPlan | null>(null);
-  const [planLoading, setPlanLoading] = useState(false);
   const [clipioOpen, setClipioOpen] = useState(false);
-  const [chooser, setChooser] = useState<{ plan: AgentPlan; text: string } | null>(null);
-  const [chooserName, setChooserName] = useState("");
+  const [chat, setChat] = useState<ChatTurn[]>([]);
+  const [chatState, setChatState] = useState<AgentConversationState | null>(null);
+  const [chatBusy, setChatBusy] = useState(false);
   const [prep, setPrep] = useState<PrepState | null>(null);
   const [error, setError] = useState("");
 
@@ -187,106 +192,102 @@ export default function DashboardPage() {
     }
   }
 
-  // --- Aperçu du plan (debounce) ---
-  const planInput = useMemo(
-    () => ({
-      prompt: prompt.trim(),
-      auto,
-      campaignId: projectChoice !== "auto" && projectChoice !== "new" ? projectChoice : null,
-      style: auto ? null : style,
-      platform: auto ? null : platform,
-      clipCount: null,
-      minDur: auto ? null : DURATIONS[durationIdx].min,
-      maxDur: auto ? null : DURATIONS[durationIdx].max,
-      language: auto ? null : language,
-      hasFiles: attachments.length > 0,
-      attachToCampaign: projectChoice !== "auto" && projectChoice !== "new",
-    }),
-    [prompt, auto, projectChoice, style, platform, durationIdx, language, attachments.length],
-  );
-
-  useEffect(() => {
-    const text = planInput.prompt;
-    if (!text && !planInput.hasFiles) {
-      setPlan(null);
-      return;
-    }
-    let alive = true;
-    setPlanLoading(true);
-    const t = window.setTimeout(() => {
-      api.agent
-        .plan(planInput)
-        .then((r) => {
-          if (!alive) return;
-          let p = r.plan;
-          // Sélection manuelle d'un projet : elle prime sur la détection par nom.
-          if (projectChoice === "new") {
-            const name = newProjectName.trim();
-            p = {
-              ...p,
-              action: "create",
-              campaignId: undefined,
-              campaignName: undefined,
-              createName: name || p.create.name,
-              create: { ...p.create, name: name || p.create.name },
-              summary: `Nouveau projet « ${name || p.create.name} » · ${p.platformLabel} · style ${p.styleName} · ${p.durationLabel}`,
-            };
-          } else if (projectChoice !== "auto") {
-            const c = campaigns.find((x) => x.id === projectChoice);
-            if (c) {
-              p = {
-                ...p,
-                action: "existing",
-                campaignId: c.id,
-                campaignName: c.name,
-                createName: undefined,
-                candidates: p.candidates,
-                summary: `Campagne « ${c.name} » · ${p.platformLabel} · style ${p.styleName} · ${p.durationLabel}`,
-              };
-            }
-          }
-          setPlan(p);
-        })
-        .catch(() => alive && setPlan(null))
-        .finally(() => alive && setPlanLoading(false));
-    }, 380);
-    return () => {
-      alive = false;
-      window.clearTimeout(t);
-    };
-  }, [planInput, projectChoice, newProjectName, campaigns]);
-
   // --- Pipeline de session ---
-  async function runPipeline(text: string, basePlan: AgentPlan, choice: { campaignId?: string; createName?: string; mode: "existing" | "create" }) {
+  async function runPipeline(
+    text: string,
+    basePlan: AgentPlan,
+    choice: { campaignId?: string; createName?: string; mode: "existing" | "create"; sourceUrl?: string | null },
+  ): Promise<boolean> {
     const promptText = text.trim();
     const files = attachmentsRef.current;
     const videos = files.filter((a) => a.kind === "video");
-    const urlMatch = promptText.match(/https?:\/\/[^\s]+/i);
+    const explicitSource = typeof choice.sourceUrl === "string" ? choice.sourceUrl.trim().replace(/[),.;!?]+$/g, "") : "";
+    const urlMatch = /^https?:\/\/[^\s<>"']+$/i.test(explicitSource)
+      ? [explicitSource]
+      : promptText.match(/https?:\/\/[^\s<>"']+/i);
+    const prepFiles = files.map((a) => ({ key: a.id, name: a.file.name, kind: a.kind, pct: 0 }));
     const logoAtt = files.find((a) => a.id === logoFileIdRef.current && a.kind === "photo");
     const logoName = logoAtt ? sanitizeFileName(logoAtt.file.name) : "";
     setError("");
-    setChooser(null);
     setPrompt("");
     setClipioOpen(false);
 
-    // Briefs texte joints : leur contenu est ajouté au brief de la campagne.
-    const briefBlocks: string[] = [];
-    for (const a of files) {
-      if (a.kind === "brief" && /\.(txt|md|markdown)$/i.test(a.file.name)) {
-        try {
-          const content = (await a.file.text()).trim();
-          if (content) briefBlocks.push(`Brief joint (${a.file.name}) :\n${content.slice(0, 3500)}`);
-        } catch {
-          // fichier illisible : ignoré
-        }
-      }
+    // Briefs joints (.txt, .md, PDF, DOCX) : leur texte extrait est ajouté au brief de la campagne.
+    let notes = promptText ? `Demande : ${promptText}` : "";
+    const briefSources = files.filter((a) => a.kind === "brief").map((a) => ({ file: a.file }));
+    if (briefSources.length) {
+      const res = await addBriefFilesToNotes(notes, briefSources, (label, err) =>
+        toast(`Texte de ${label} non extrait : ${err.message}. Le fichier reste joint.`, "error"),
+      );
+      notes = res.notes;
     }
-    const notes = [promptText ? `Demande : ${promptText}` : "", ...briefBlocks].filter(Boolean).join("\n\n").slice(0, 6000);
 
-    // Lien seul (sans vidéo jointe) : projet rapide depuis l'URL, même si des campagnes existent.
+    // Lien seul (sans vidéo jointe) : montage depuis le lien.
     if (!videos.length && urlMatch) {
-      setPrep({ title: "Clipio prépare votre projet", message: "Enregistrement du lien vidéo…", pct: 30, files: [] });
+      setPrep({ title: "Clipio prépare le montage", message: "Enregistrement du lien vidéo…", pct: 30, files: prepFiles });
       try {
+        // Projet existant nommé ou choisi : le montage utilise son brief, son logo et ses options.
+        if (choice.mode === "existing" && choice.campaignId) {
+          setPrep((p) => (p ? { ...p, message: "Lecture du brief…", pct: 40 } : p));
+          let prevNotes = "";
+          try {
+            const d = await api.campaigns.get(choice.campaignId);
+            if (d.campaign.status === "generating") {
+              throw new ApiError("Une génération est déjà en cours pour ce projet. Attends la fin ou choisis-en un autre.", 409);
+            }
+            prevNotes = d.campaign.brief?.notes || "";
+          } catch (e) {
+            if (e instanceof ApiError) throw e;
+          }
+          setPrep((p) => (p ? { ...p, message: "Mise à jour du brief…", pct: 46 } : p));
+          const merged = [prevNotes, notes].filter(Boolean).join("\n\n").slice(0, 6000);
+          await api.campaigns.update(choice.campaignId, {
+            notes: merged,
+            ...(logoName ? { logo: logoName } : {}),
+            strict: true,
+            voiceover: false,
+            style: basePlan.style,
+            platform: basePlan.platform,
+            clipCount: basePlan.clipCount,
+            minDur: basePlan.minDur,
+            maxDur: basePlan.maxDur,
+            language: basePlan.language,
+            ...(auto ? {} : { options: { ...options } }),
+          });
+          // Pièces jointes (logo, briefs, audio) : envoyées au projet avant le lancement.
+          let sent = 0;
+          for (const a of files) {
+            const folder = a.kind === "video" || a.kind === "photo" || a.kind === "audio" ? "raw" : "refs";
+            const basePct = 50 + (sent / Math.max(1, files.length)) * 28;
+            const span = 28 / Math.max(1, files.length);
+            setPrep((p) => (p ? { ...p, message: `Envoi de ${a.file.name}…`, pct: basePct } : p));
+            await uploadCampaignFile(choice.campaignId, folder, a.file, (pct) => {
+              setPrep((p) =>
+                p
+                  ? {
+                      ...p,
+                      pct: basePct + (pct / 100) * span,
+                      files: p.files.map((f) => (f.key === a.id ? { ...f, pct } : f)),
+                    }
+                  : p,
+              );
+            });
+            sent++;
+          }
+          setPrep((p) => (p ? { ...p, message: "Lancement du montage depuis le lien…", pct: 82 } : p));
+          const gen = await api.campaigns.generate(choice.campaignId, {
+            style: basePlan.style,
+            platform: basePlan.platform,
+            language: basePlan.language,
+            minDur: basePlan.minDur,
+            maxDur: basePlan.maxDur,
+            engine: basePlan.engine || "remotion",
+            sourceUrl: urlMatch[0],
+          });
+          setPrep(null);
+          navigate(`/studio/session/${gen.generation.id}`);
+          return true;
+        }
         const title = (choice.mode === "create" && choice.createName ? choice.createName : "").trim().slice(0, 100);
         const res = await api.projects.create({
           title: title || undefined,
@@ -298,21 +299,21 @@ export default function DashboardPage() {
           clipCount: basePlan.clipCount,
           minDur: basePlan.minDur,
           maxDur: basePlan.maxDur,
-          engine: "remotion",
+          engine: basePlan.engine || "remotion",
           options: { ...options },
         });
         setPrep(null);
         navigate(`/studio/session/${res.project.id}`);
+        return true;
       } catch (e) {
         setPrep(null);
         setPrompt(promptText);
         setError(errMessage(e));
         toast(errMessage(e), "error");
+        return false;
       }
-      return;
     }
 
-    const prepFiles = files.map((a) => ({ key: a.id, name: a.file.name, kind: a.kind, pct: 0 }));
     setPrep({ title: "Clipio prépare votre session", message: "Lecture du brief et du projet…", pct: 6, files: prepFiles });
 
     try {
@@ -323,6 +324,9 @@ export default function DashboardPage() {
       if (choice.mode === "existing" && choice.campaignId) {
         campaignId = choice.campaignId;
         const detail = await api.campaigns.get(campaignId);
+        if (detail.campaign.status === "generating") {
+          throw new ApiError("Une génération est déjà en cours pour ce projet. Attends la fin ou choisis-en un autre.", 409);
+        }
         campaignName = detail.campaign.name;
         hadVideos = detail.files.some((f) => f.folder === "raw" && f.kind === "video");
       } else {
@@ -374,7 +378,7 @@ export default function DashboardPage() {
           minDur: basePlan.minDur,
           maxDur: basePlan.maxDur,
           language: basePlan.language,
-          options: { ...options },
+          ...(auto ? {} : { options: { ...options } }),
         });
       }
 
@@ -411,7 +415,7 @@ export default function DashboardPage() {
         language: basePlan.language,
         minDur: basePlan.minDur,
         maxDur: basePlan.maxDur,
-        engine: "remotion",
+        engine: basePlan.engine || "remotion",
       });
       setAttachments((prev) => {
         for (const a of prev) if (a.preview) URL.revokeObjectURL(a.preview);
@@ -420,80 +424,110 @@ export default function DashboardPage() {
       setLogoFileId(null);
       setPrep((p) => (p ? { ...p, message: "Session lancée ! Ouverture du suivi…", pct: 100 } : p));
       navigate(`/studio/session/${gen.generation.id}`);
+      return true;
     } catch (e) {
       setPrep(null);
       setPrompt(promptText);
       setError(errMessage(e));
       toast(errMessage(e), "error");
+      return false;
     }
   }
 
   async function handleSubmit(text: string): Promise<boolean> {
-    if (prep) return false;
+    if (prep || chatBusy) return false;
+    const msg = text.trim();
+    if (!msg) return false;
     setError("");
     const files = attachmentsRef.current;
-    const videos = files.filter((a) => a.kind === "video");
-    const hasUrl = /https?:\/\/[^\s]+/i.test(text);
-    const manualExisting = projectChoice !== "auto" && projectChoice !== "new" ? campaigns.find((c) => c.id === projectChoice) : null;
-    if (!videos.length && !hasUrl && !manualExisting) {
-      const msg = "Ajoute au moins une vidéo, un lien vidéo, ou choisis un projet qui contient déjà des vidéos.";
-      setError(msg);
-      toast(msg, "error");
+    const hasVideoFiles = files.some((a) => a.kind === "video");
+    const userTurn: ChatTurn = {
+      id: `u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: "user",
+      text: msg,
+    };
+    setChat((prev) => [...prev, userTurn]);
+    setChatBusy(true);
+    let res: AgentChatResponse;
+    try {
+      res = await api.agent.chat({
+        message: msg,
+        state: chatState,
+        auto,
+        hasFiles: hasVideoFiles,
+        campaignId: projectChoice !== "auto" && projectChoice !== "new" ? projectChoice : null,
+        attachToCampaign: projectChoice !== "auto" && projectChoice !== "new",
+        newProject: projectChoice === "new",
+        createName: projectChoice === "new" && newProjectName.trim() ? newProjectName.trim() : null,
+        style: auto ? null : style,
+        platform: auto ? null : platform,
+        minDur: auto ? null : DURATIONS[durationIdx].min,
+        maxDur: auto ? null : DURATIONS[durationIdx].max,
+        language: auto ? null : language,
+      });
+    } catch (e) {
+      const msgErr = errMessage(e);
+      setError(msgErr);
+      toast(msgErr, "error");
+      setChat((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          role: "assistant",
+          text: `Je n'ai pas réussi à répondre : ${msgErr}`,
+        },
+      ]);
+      setChatBusy(false);
       return false;
     }
 
-    setPlanLoading(true);
-    try {
-      const res = await api.agent.plan({
-        ...planInput,
-        prompt: text,
-        hasFiles: files.length > 0,
-      });
-      let p = res.plan;
-      if (projectChoice === "new") {
-        const name = newProjectName.trim() || p.create.name;
-        p = { ...p, action: "create", createName: name, create: { ...p.create, name }, campaignId: undefined, campaignName: undefined };
-        await runPipeline(text, p, { mode: "create", createName: name });
-        return true;
-      }
-      if (projectChoice !== "auto") {
-        const c = campaigns.find((x) => x.id === projectChoice);
-        if (c) {
-          await runPipeline(text, p, { mode: "existing", campaignId: c.id });
-          return true;
-        }
-      }
-      if (p.action === "existing" && p.campaignId) {
-        const target = campaigns.find((c) => c.id === p.campaignId);
-        if (target && target.status === "generating") {
-          const msg = "Une génération est déjà en cours pour ce projet. Attends la fin ou choisis-en un autre.";
-          setError(msg);
-          toast(msg, "error");
-          return false;
-        }
-        await runPipeline(text, p, { mode: "existing", campaignId: p.campaignId });
-        return true;
-      }
-      if (p.action === "create") {
-        await runPipeline(text, p, { mode: "create", createName: p.createName || p.create.name });
-        return true;
-      }
-      // Lien vidéo collé sans fichier joint : on lance directement la vidéo (pas de sélecteur de projet).
-      if (hasUrl && !videos.length) {
-        await runPipeline(text, p, { mode: "create", createName: p.createName || p.create.name });
-        return true;
-      }
-      // Plusieurs campagnes possibles et aucune n'est nommée : Clipio demande laquelle.
-      setChooser({ plan: p, text });
-      setChooserName(p.create.name);
+    setChat((prev) => [
+      ...prev,
+      {
+        id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: "assistant",
+        text: res.reply,
+        choices: res.choices,
+      },
+    ]);
+
+    if (res.action === "reset") {
+      setChatState(null);
+      setPlan(null);
+      setChatBusy(false);
       return true;
-    } catch (e) {
-      setError(errMessage(e));
-      toast(errMessage(e), "error");
-      return false;
-    } finally {
-      setPlanLoading(false);
     }
+
+    setChatState(res.state);
+    setPlan(res.plan);
+
+    if (res.action === "launch" && res.launch) {
+      setChatBusy(false);
+      return await runPipeline(res.state.request || msg, res.plan, {
+        mode: res.launch.mode,
+        campaignId: res.launch.mode === "existing" ? res.launch.campaignId : undefined,
+        createName: res.launch.mode === "create" ? res.launch.createName : undefined,
+        sourceUrl: res.state.sourceUrl,
+      });
+    }
+
+    setChatBusy(false);
+    return true;
+  }
+
+  function sendChoice(value: string) {
+    if (prep || chatBusy) return;
+    setPrompt("");
+    void handleSubmit(value);
+  }
+
+  function resetChat() {
+    if (prep || chatBusy) return;
+    setChat([]);
+    setChatState(null);
+    setPlan(null);
+    setError("");
+    setFocusKey((k) => k + 1);
   }
 
   function onChipClick(chip: string) {
@@ -508,6 +542,7 @@ export default function DashboardPage() {
   const videoCount = attachments.filter((a) => a.kind === "video").length;
   const dur = DURATIONS[durationIdx];
   const currentStyle = STYLES.find((s) => s.id === style);
+  const lastAssistant = [...chat].reverse().find((m) => m.role === "assistant")?.text || "";
 
   return (
     <div className="home">
@@ -546,11 +581,21 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="home-hero-side">
-          <div className="home-clipio-bubble" data-busy={prep ? "true" : "false"}>
-            <ClipioMascot awake={clipioOpen || Boolean(prep)} talking={clipioOpen} mood={prep ? "working" : plan ? "happy" : "idle"} />
+          <div className="home-clipio-bubble" data-busy={prep || chatBusy ? "true" : "false"}>
+            <ClipioMascot
+              awake={clipioOpen || Boolean(prep) || chatBusy}
+              talking={clipioOpen || chatBusy}
+              mood={prep ? "working" : chatBusy ? "thinking" : plan ? "happy" : "idle"}
+            />
             <div>
-              <b>{prep ? "Je travaille…" : plan ? "J'ai compris !" : "Salut, moi c'est Clipio"}</b>
-              <span>{prep ? prep.message : plan ? plan.summary : "Ton agent de clipping. Décris ce que tu veux."}</span>
+              <b>{prep ? "Je travaille…" : chatBusy ? "Je réfléchis…" : lastAssistant ? "Clipio" : "Salut, moi c'est Clipio"}</b>
+              <span>
+                {prep
+                  ? prep.message
+                  : chatBusy
+                    ? "Un instant…"
+                    : lastAssistant || "Ton agent de clipping. Parle-moi comme à un collègue : je garde le fil de la conversation."}
+              </span>
             </div>
           </div>
           <ClipioCompanion
@@ -564,9 +609,9 @@ export default function DashboardPage() {
             description="Ton agent de clipping. Je lis ton brief, je regarde les vidéos et je fabrique les clips."
             tips={[
               "Dépose autant de vidéos que tu veux, des photos et tes briefs.",
-              "Dis-moi le nom du projet : « pour le projet Interview ».",
-              "Pas de projet nommé ? J'en crée un nouveau tout seul.",
-              "Le mode Auto me laisse choisir style, format et rythme.",
+              "Parle-moi normalement : je garde le fil entre chaque message.",
+              "Ajuste en cours de route : « plutôt style podcast », « 30 à 60 s », « sur Instagram ».",
+              "Quand tout te convient, dis « go » ou clique sur « Oui, lance les clips ».",
             ]}
             actions={[
               { label: "Écrire mon prompt", hint: "Ex. « crée des clips viraux pour ces vidéos »", onClick: () => setFocusKey((k) => k + 1), icon: <Sparkles size={15} /> },
@@ -578,21 +623,77 @@ export default function DashboardPage() {
       </header>
 
       <section className="home-composer" aria-label="Demande de clips">
+        {chat.length > 0 && (
+          <div className="home-chat-head">
+            <span>
+              <Sparkles size={13} /> Conversation avec Clipio
+            </span>
+            <button type="button" className="home-link-btn" onClick={resetChat} disabled={chatBusy || Boolean(prep)}>
+              Nouvelle conversation
+            </button>
+          </div>
+        )}
+        {chat.length > 0 && (
+          <div className="home-chat" aria-live="polite">
+            {chat.map((m) => (
+              <div key={m.id} className={`home-chat-msg home-chat-${m.role}`}>
+                {m.role === "assistant" && (
+                  <span className="home-chat-avatar" aria-hidden="true">
+                    <Sparkles size={13} />
+                  </span>
+                )}
+                <div className="home-chat-bubble">
+                  <p>{m.text}</p>
+                  {m.role === "assistant" && m.choices && m.choices.length > 0 && (
+                    <div className="home-chat-choices">
+                      {m.choices.map((c) => (
+                        <button
+                          key={c.value}
+                          type="button"
+                          onClick={() => sendChoice(c.value)}
+                          disabled={chatBusy || Boolean(prep)}
+                        >
+                          {c.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+            {chatBusy && (
+              <div className="home-chat-msg home-chat-assistant">
+                <span className="home-chat-avatar" aria-hidden="true">
+                  <Sparkles size={13} />
+                </span>
+                <div className="home-chat-bubble home-chat-typing" aria-label="Clipio écrit">
+                  <i />
+                  <i />
+                  <i />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         <MetalPromptBar
           value={prompt}
           onChange={(v) => {
             setPrompt(v);
             if (error) setError("");
           }}
-          placeholder="Ex. « crée des clips viraux pour ces vidéos » ou « style podcast pour le projet Interview »…"
+          placeholder={
+            chatState?.started
+              ? "Réponds à Clipio ou ajuste : « style podcast », « 30 à 60 s », « go »…"
+              : "Dis-moi ce que tu veux : « fais des clips viraux pour le projet Interview »…"
+          }
           chips={["Agent", "Auto"]}
           activeChips={auto ? ["Agent", "Auto"] : ["Agent"]}
           onChipClick={onChipClick}
           onAttach={() => fileInputRef.current?.click()}
           attachCount={attachments.length}
           focusKey={focusKey}
-          disabled={Boolean(prep)}
-          hint={auto ? "Mode auto · Entrée pour envoyer" : "Entrée pour envoyer"}
+          disabled={Boolean(prep) || chatBusy}
+          hint={chatBusy ? "Clipio répond…" : auto ? "Mode auto · Entrée pour envoyer" : "Entrée pour envoyer"}
           onSubmit={handleSubmit}
           theme="dark"
         />
@@ -646,22 +747,6 @@ export default function DashboardPage() {
             bienvenus · colle un lien YouTube, TikTok ou Instagram pour créer les clips directement
           </span>
         </div>
-
-        {plan && prompt.trim().length > 2 && (
-          <div className="home-plan" data-loading={planLoading ? "true" : "false"} aria-live="polite">
-            <span className="home-plan-icon">
-              <Sparkles size={15} />
-            </span>
-            <div className="home-plan-text">
-              <b>Clipio prévoit :</b> {plan.summary}
-              {plan.action === "choose" && <span> · Choisis le projet au lancement.</span>}
-              {plan.action === "existing" && plan.campaignId && campaigns.find((c) => c.id === plan.campaignId)?.status === "generating" && (
-                <span className="home-plan-warn"> · Génération en cours sur ce projet</span>
-              )}
-            </div>
-            {plan.auto && <span className="home-plan-tag">Auto</span>}
-          </div>
-        )}
 
         {error && (
           <p className="home-error" role="alert">
@@ -844,55 +929,6 @@ export default function DashboardPage() {
           </Link>
         )}
       </section>
-
-      {chooser && (
-        <div className="home-modal" role="dialog" aria-modal="true" aria-label="Choisir un projet">
-          <div className="home-modal-card">
-            <div className="home-modal-head">
-              <ClipioMascot awake talking mood="thinking" />
-              <div>
-                <b>Dans quel projet je range ces clips ?</b>
-                <span>{chooser.plan.summary}</span>
-              </div>
-              <button type="button" className="home-modal-x" aria-label="Fermer" onClick={() => setChooser(null)}>
-                <X size={18} />
-              </button>
-            </div>
-            <ul className="home-choose-list">
-              {chooser.plan.candidates?.map((c) => (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    disabled={c.status === "generating"}
-                    onClick={() => runPipeline(chooser.text, chooser.plan, { mode: "existing", campaignId: c.id })}
-                  >
-                    <span>
-                      <b>{c.name}</b>
-                      <small>
-                        {c.status === "generating" ? "Génération en cours" : c.status === "done" ? "Clips disponibles" : c.status === "error" ? "Dernière génération en erreur" : "Brouillon"}
-                      </small>
-                    </span>
-                    <span className="home-choose-go">Utiliser ce projet →</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <div className="home-choose-new">
-              <span className="home-settings-label">Ou créer un nouveau projet</span>
-              <div className="home-choose-new-row">
-                <input value={chooserName} onChange={(e) => setChooserName(e.target.value)} maxLength={90} placeholder="Nom du projet" />
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => runPipeline(chooser.text, chooser.plan, { mode: "create", createName: chooserName.trim() || chooser.plan.create.name })}
-                >
-                  Créer et lancer
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {prep && (
         <div className="home-prep" role="dialog" aria-modal="true" aria-label="Préparation de la session">

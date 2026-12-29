@@ -3,6 +3,7 @@
 
 import { Hono } from "hono";
 import type {
+  AgentChatInput,
   AgentPlanInput,
   Campaign,
   CampaignBrief,
@@ -24,7 +25,7 @@ import {
   transcribeAudio,
   type AnalyzedClip,
 } from "./ai";
-import { buildAgentPlan } from "./agent";
+import { buildAgentConversation, buildAgentPlan } from "./agent";
 import { recopyClip } from "./copy";
 import type { Bindings, Row } from "./env";
 import { withNeon } from "./neon";
@@ -321,6 +322,33 @@ app.post("/api/agent/plan", async (c) => {
   return json({ plan });
 });
 
+// Agent Clipio conversationnel : mémoire des choix, questions, confirmation avant lancement.
+app.post("/api/agent/chat", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<AgentChatInput>;
+  const { results } = await c.env.DB.prepare(
+    `SELECT c.*,
+      (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.folder = 'raw' AND f.kind = 'video' AND f.status = 'ready') AS raw_videos
+     FROM campaigns c ORDER BY c.created_at DESC LIMIT 60`,
+  ).all<Row>();
+  const campaigns: Campaign[] = (results || []).map((r) => ({
+    id: String(r.id),
+    slug: String(r.slug),
+    name: String(r.name ?? ""),
+    status: (["draft", "generating", "done", "error"].includes(String(r.status)) ? String(r.status) : "draft") as CampaignStatus,
+    error: r.error ? String(r.error) : null,
+    generationId: r.generation_id ? String(r.generation_id) : null,
+    folder: `campaigns/${String(r.slug)}`,
+    rawVideos: r.raw_videos != null ? Number(r.raw_videos) : 0,
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+  }));
+  const response = buildAgentConversation(
+    { ...body, message: String(body.message ?? "") } as AgentChatInput,
+    campaigns,
+  );
+  return json(response);
+});
+
 // Agent Clipio : refait le copy (titre, accroche, description, légende, hashtags) des clips d'un projet.
 app.post("/api/projects/:id/recopy", async (c) => {
   const id = c.req.param("id");
@@ -405,6 +433,8 @@ app.post("/api/projects/:id/restyle", async (c) => {
       language: project.language,
       minDur: project.minDur,
       maxDur: project.maxDur,
+      // Montage créé depuis un lien : on garde la même source pour le nouveau style.
+      ...(project.sourceUrl && /^https?:\/\//i.test(project.sourceUrl) ? { sourceUrl: project.sourceUrl } : {}),
     });
     if (!out.ok) return error(out.error, out.status);
     const newRow = await runnerProject(env, out.pid);

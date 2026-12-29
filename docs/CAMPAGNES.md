@@ -41,9 +41,11 @@ Le **slug** est dérivé du nom (`Projet produit été` → `projet-produit-ete`
 Sur la page du projet, la zone de dépôt accepte plusieurs vidéos sans limite de nombre ni de taille (stockage par
 morceaux de 4 Mo, jusqu'à 4096 morceaux ≈ 16 Go par fichier). L'interface range les fichiers : vidéos, audio et
 images dans `raw/` ; briefs et documents (`.txt`, `.md`, `.markdown`, `.pdf`, `.doc`, `.docx`, `.rtf`, `.odt`, 25 Mo max)
-dans `refs/`. Les fichiers `.txt` et `.md` déposés comme brief enrichissent aussi le brief libre (`notes`). Les images
-déposées servent de logo / filigrane. Les dossiers `refs/` et `proofs/` restent acceptés par l'API pour les anciens
-projets.
+dans `refs/`. Le texte des fichiers `.txt`, `.md`, `.pdf` et `.docx` déposés comme brief est extrait automatiquement
+(lecture dans le navigateur) et ajouté au brief libre (`notes`), dans la limite de 3 500 caractères par fichier et
+6 000 caractères au total. Les fichiers `.doc`, `.rtf` et `.odt` restent joints dans `refs/` sans extraction
+automatique. Les images déposées servent de logo / filigrane. Les dossiers `refs/` et `proofs/` restent acceptés par
+l'API pour les anciens projets.
 
 **Créer les clips** (un clic) : le studio ne fait que du **clipping de vidéos** (rushes, streams, interviews) —
 aucun montage photo. Un projet sans vidéo est refusé avec un message clair. Montage automatique (coupe des

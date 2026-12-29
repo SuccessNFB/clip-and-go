@@ -169,7 +169,8 @@ export default function BriefFields({
         />
         <small className="field-hint">
           Consigne pour l'analyse quand l'IA est autorisée. En projet strict, les titres et captions viennent
-          uniquement de la transcription de la vidéo. Vous pouvez aussi déposer un brief en fichier (.txt, .md, .pdf, .docx) dans le projet (zone « Briefs & références »).
+          uniquement de la transcription de la vidéo. Vous pouvez aussi déposer un brief en fichier (.txt, .md, .pdf, .docx) :
+          son texte est extrait automatiquement et ajouté aux consignes (zone « Briefs & références »).
         </small>
       </label>
 

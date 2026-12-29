@@ -414,6 +414,15 @@ export function parseGenerateOverrides(raw: unknown): { ok: true; value: Campaig
     if (!Number.isFinite(n)) return { ok: false, error: "Durée invalide." };
     out.maxDur = int(n, 60, 12, 120);
   }
+  if (body.sourceUrl !== undefined) {
+    const link = str(body.sourceUrl).trim();
+    if (link) {
+      if (link.length > 1200 || !/^https?:\/\/[^\s]+$/i.test(link)) {
+        return { ok: false, error: "Collez un lien vidéo valide (YouTube, TikTok, Instagram ou lien .mp4)." };
+      }
+      out.sourceUrl = link;
+    }
+  }
   return { ok: true, value: out };
 }
 
@@ -433,13 +442,16 @@ export async function createCampaignGeneration(
     .first<Row>();
   if (activeGen) return { ok: false, status: 409, error: "Une génération est déjà en cours pour cette campagne." };
 
-  const rawMedia = await env.DB.prepare(
-    "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1",
-  )
-    .bind(id)
-    .first<Row>();
-  if (!rawMedia) {
-    return { ok: false, status: 400, error: "Ce projet ne contient aucune vidéo. Ajoutez au moins une vidéo avant de créer les clips." };
+  const sourceUrl = overrides.sourceUrl || "";
+  if (!sourceUrl) {
+    const rawMedia = await env.DB.prepare(
+      "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1",
+    )
+      .bind(id)
+      .first<Row>();
+    if (!rawMedia) {
+      return { ok: false, status: 400, error: "Ce projet ne contient aucune vidéo. Ajoutez au moins une vidéo avant de créer les clips." };
+    }
   }
 
   const active = await env.DB.prepare(
@@ -461,7 +473,7 @@ export async function createCampaignGeneration(
 
   const pid = newId("prj");
   const now = nowMs();
-  const title = `${String(row.name).slice(0, 90)} — clips`;
+  const title = `${String(row.name).slice(0, 90)} — clips${sourceUrl ? " (lien)" : ""}`;
   const strictBrief = isStrictBrief(brief);
   const briefOpts = brief.options;
   const options = {
@@ -481,7 +493,7 @@ export async function createCampaignGeneration(
     .bind(
       pid,
       title,
-      `campaigns/${String(row.slug)}`,
+      sourceUrl || `campaigns/${String(row.slug)}`,
       platform,
       style,
       language,

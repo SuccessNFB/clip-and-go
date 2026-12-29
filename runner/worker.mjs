@@ -200,7 +200,23 @@ function ytdlpExtraArgs() {
   return args;
 }
 
-async function downloadUrl(url, dir, projectId) {
+// curl_cffi (impersonation navigateur) n'est pas toujours installé (sandbox cloud notamment).
+// On ne tente --impersonate chrome que si yt-dlp annonce une cible Chrome disponible.
+let impersonateCheck = null;
+async function hasChromeImpersonation() {
+  if (!impersonateCheck) {
+    impersonateCheck = run("yt-dlp", ["--list-impersonate-targets"], { allowFail: true, timeoutMs: 15000 })
+      .then((r) => {
+        const text = `${r.stdout || ""}\n${r.stderr || ""}`;
+        const line = text.split("\n").find((l) => /^\s*Chrome\s+/i.test(l)) || "";
+        return Boolean(line) && !/unavailable/i.test(line);
+      })
+      .catch(() => false);
+  }
+  return impersonateCheck;
+}
+
+async function downloadUrl(url, dir) {
   const baseArgs = [
     "--no-playlist",
     "--no-warnings",
@@ -218,11 +234,11 @@ async function downloadUrl(url, dir, projectId) {
   // puis replis successifs (aucune saisie de cookies demandée à l'utilisateur).
   const attempts = [
     [],
-    ["--extractor-args", "youtube:player_client=mweb,tv,web_safari"],
     ["--extractor-args", "youtube:player_client=web_embedded,android_vr,ios"],
+    ["--extractor-args", "youtube:player_client=mweb,tv,web_safari"],
     ["--extractor-args", "youtube:player_client=web,web_creator"],
-    ["--impersonate", "chrome"],
   ];
+  if (await hasChromeImpersonation()) attempts.push(["--impersonate", "chrome"]);
   let lastErr = "";
   for (let i = 0; i < attempts.length; i++) {
     const res = await run("yt-dlp", [...baseArgs, ...attempts[i], url], { allowFail: true, timeoutMs: 12 * 60 * 1000 });
@@ -242,7 +258,9 @@ async function downloadUrl(url, dir, projectId) {
       if (f.startsWith("source.")) await rm(path.join(dir, f), { force: true }).catch(() => {});
     }
     const tail = String(lastErr).trim().split("\n").filter(Boolean).slice(-1)[0] || "";
-    if (!/youtube|sign in|bot|cookies|nsig|player|impersonate/i.test(lastErr)) break;
+    // Erreurs définitives (vidéo privée, supprimée, lien inconnu) : inutile d'essayer d'autres clients.
+    const fatal = /video is unavailable|private video|has been removed|is not available|unsupported url|is not a valid url|not found|404/i.test(lastErr);
+    if (fatal || !/youtube|sign in|bot|cookies|nsig|player|impersonate|drm|too many requests|try again/i.test(lastErr)) break;
     log(`yt-dlp essai ${i + 1} échoué : ${tail.slice(0, 180)}`);
   }
   // Liens directs vers un fichier vidéo : téléchargement HTTP simple.
@@ -252,13 +270,15 @@ async function downloadUrl(url, dir, projectId) {
   const isYouTube = /youtube\.com|youtu\.be/i.test(url);
   const hint = ytdlpMissing
     ? "Le moteur de rendu cloud n'a pas pu lancer yt-dlp. Réessayez dans quelques minutes."
-    : /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
-      ? isYouTube
-        ? "YouTube n'a pas livré cette vidéo depuis le moteur cloud (anti-robot). Réessayez dans un instant ou importez le fichier MP4."
-        : "La plateforme source demande une connexion (anti-robot) pour cette vidéo. Importez le fichier vidéo MP4."
-      : /unsupported url|is not a valid url/i.test(lastErr)
-        ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."
-        : `Téléchargement impossible depuis ce lien. Importez le fichier vidéo MP4. (${String(lastErr).trim().split("\n").slice(-1)[0].slice(0, 160)})`;
+    : /unsupported url|is not a valid url/i.test(lastErr)
+      ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."
+      : /video is unavailable|private video|has been removed|is not available|not found/i.test(lastErr)
+        ? "Cette vidéo est indisponible ou privée sur la plateforme source. Vérifiez le lien ou importez le fichier vidéo MP4."
+        : /sign in|bot|cookies|login|age-restricted|drm/i.test(lastErr)
+          ? isYouTube
+            ? "YouTube n'a pas livré cette vidéo depuis le moteur cloud (anti-robot). Réessayez dans un instant ou importez le fichier MP4."
+            : "La plateforme source demande une connexion (anti-robot) pour cette vidéo. Importez le fichier vidéo MP4."
+          : `Téléchargement impossible depuis ce lien. Importez le fichier vidéo MP4. (${String(lastErr).trim().split("\n").slice(-1)[0].slice(0, 160)})`;
   throw new UserError(hint);
 }
 
@@ -510,7 +530,7 @@ async function processJob(project) {
     const options = { captions: true, hook: true, progress: true, watermark: true, ...(project.options || {}) };
 
     await progress(id, "downloading", 4, "Préparation de la source", 1800);
-    const sourcePath = await downloadUrl(project.sourceUrl, dir, id);
+    const sourcePath = await downloadUrl(project.sourceUrl, dir);
 
     const meta = await probe(sourcePath);
     log(`source ${meta.width}x${meta.height}, ${fmtDur(meta.duration)}, audio=${meta.hasAudio}`);
@@ -616,13 +636,15 @@ async function processJob(project) {
 // campagne, servis par l'API du Worker depuis le stockage privé (D1 + KV).
 // ---------------------------------------------------------------------------
 
-async function materializeCampaignFiles(campaign, campDir) {
+async function materializeCampaignFiles(campaign, campDir, { skipVideo = false } = {}) {
   const list = await api(`/api/runner/campaigns/${campaign.id}/files`, { allowFail: true });
   const files = Array.isArray(list?.files) ? list.files : [];
   const rawDir = path.join(campDir, "raw");
   await mkdir(rawDir, { recursive: true });
   for (const f of files) {
     if (f.folder !== "raw") continue;
+    // Montage depuis un lien : on ne télécharge que les assets utiles (logo, musique…), pas les vidéos raw/.
+    if (skipVideo && f.kind === "video") continue;
     const chunks = Number(f.chunkCount || 0);
     if (!chunks) continue;
     const dest = path.join(rawDir, f.name);
@@ -667,7 +689,7 @@ async function processCampaignJob(project) {
   log(`campagne ${campaign?.slug || "?"} → projet ${id} « ${project.title} »`);
   try {
     if (!campaign?.slug) throw new Error("Campagne introuvable pour ce projet.");
-    await progress(id, "downloading", 4, "Lecture du brief et du dossier raw/", 1800);
+    await progress(id, "downloading", 4, "Lecture du brief et préparation de la source", 1800);
 
     // 1. Seules sources lues : le brief et les fichiers raw/ de cette campagne, servis
     //    par l'API du Worker depuis le stockage privé (D1 + KV). Rien n'est lu dans git.
@@ -676,15 +698,29 @@ async function processCampaignJob(project) {
     // Le style, le moteur, la langue et les durées choisis au lancement (ou via « Changer de style »)
     // sont portés par le projet : ils priment sur le brief de campagne.
     const brief = applyProjectRunSettings(baseBrief, project);
-    await materializeCampaignFiles(campaign, campDir);
-    const rawVideos = await listRawVideos(campDir);
+    // Montage depuis un lien (YouTube, TikTok, Instagram, .mp4) : le moteur télécharge la vidéo
+    // et applique le brief, le logo et les options du projet. Sans lien : vidéos raw/ habituelles.
+    const linkedUrl = /^https?:\/\//i.test(String(project.sourceUrl || "")) ? String(project.sourceUrl) : "";
+    await materializeCampaignFiles(campaign, campDir, { skipVideo: Boolean(linkedUrl) });
+    let rawVideos;
+    if (linkedUrl) {
+      await progress(id, "downloading", 6, "Téléchargement de la vidéo depuis le lien", 1800);
+      const linkDir = path.join(dir, "link");
+      await mkdir(linkDir, { recursive: true });
+      const linkPath = await downloadUrl(linkedUrl, linkDir);
+      const linkStat = await stat(linkPath);
+      rawVideos = [{ name: path.basename(linkPath), path: linkPath, size: linkStat.size }];
+      log(`lien ${linkedUrl} → ${rawVideos[0].name} (${(linkStat.size / 1048576).toFixed(1)} Mo)`);
+    } else {
+      rawVideos = await listRawVideos(campDir);
+    }
     if (!rawVideos.length) {
       throw new UserError(
-        `Le projet « ${campaign.name || campaign.slug} » ne contient aucune vidéo. Ajoutez au moins une vidéo (MP4, MOV, capture de stream…) dans le projet puis relancez la création des clips.`,
+        `Le projet « ${campaign.name || campaign.slug} » ne contient aucune vidéo. Ajoutez au moins une vidéo (MP4, MOV, capture de stream…) ou collez un lien YouTube, TikTok ou Instagram, puis relancez la création des clips.`,
       );
     }
     log(
-      `brief : ${brief.strict ? "PROJET STRICT (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : "projet standard"}, audio original uniquement, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune (son tendance à ajouter dans TikTok)"}, ${rawVideos.length} vidéo(s), tous les passages viraux, style=${brief.style}, moteur=${brief.engine}`,
+      `brief : ${brief.strict ? "PROJET STRICT (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : "projet standard"}, audio original uniquement, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune (son tendance à ajouter dans TikTok)"}, ${linkedUrl ? `source=${linkedUrl}` : `${rawVideos.length} vidéo(s)`}, tous les passages viraux, style=${brief.style}, moteur=${brief.engine}`,
     );
     await progress(id, "downloading", 8, `Brief lu • ${rawVideos.length} vidéo(s)`, 1800);
 
@@ -931,6 +967,7 @@ async function processCampaignJob(project) {
       transcript: transcriptSources,
       skipped: skippedRaw,
       language: brief.language,
+      sourceUrl: linkedUrl || null,
       graphics: {
         engine: rendered[0]?.engine || null,
         engines: rendered.map((r) => r.engine),

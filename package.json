@@ -11,6 +11,7 @@
     "test:compliance": "node scripts/test-compliance.mjs",
     "test:watchdog": "node scripts/test-watchdog.mjs",
     "test:agent": "node scripts/test-agent.mjs",
+    "test:briefs": "node scripts/test-brief-text.mjs",
     "test:neon": "node scripts/test-neon.mjs",
     "deploy": "npm run build && npx vercel --prod --yes --archive=tgz",
     "runner:worker": "node runner/worker.mjs",
@@ -19,9 +20,11 @@
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
     "@vercel/sandbox": "^5.4.1",
+    "fflate": "^0.8.4",
     "hono": "^4.10.0",
     "lucide-react": "^1.96.0",
     "metal-fx": "^2.0.11",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-router-dom": "^7.9.0"

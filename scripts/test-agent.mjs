@@ -20,15 +20,21 @@ async function check(name, fn) {
 
 const dir = await mkdtemp(path.join(tmpdir(), "cg-agent-"));
 await build({
-  entryPoints: [path.resolve("src/worker/agent.ts"), path.resolve("src/worker/copy.ts")],
+  entryPoints: [
+    path.resolve("src/worker/agent.ts"),
+    path.resolve("src/worker/copy.ts"),
+    path.resolve("src/worker/campaigns.ts"),
+  ],
   outdir: dir,
   bundle: true,
   format: "esm",
   platform: "node",
   logLevel: "error",
 });
-const { buildAgentPlan } = await import(pathToFileURL(path.join(dir, "agent.js")).href);
+const { buildAgentPlan, buildAgentConversation } = await import(pathToFileURL(path.join(dir, "agent.js")).href);
 const { recopyClip, extractKeywords } = await import(pathToFileURL(path.join(dir, "copy.js")).href);
+const { parseGenerateOverrides } = await import(pathToFileURL(path.join(dir, "campaigns.js")).href);
+const { buildCompositionHtml } = await import(pathToFileURL(path.resolve("runner/lib/render.mjs")).href);
 
 const camp = (id, name) => ({ id, slug: name.toLowerCase().replace(/\s+/g, "-"), name, status: "done", generationId: "prj_1", folder: "campaigns/x", createdAt: 1, updatedAt: 1 });
 
@@ -136,6 +142,190 @@ try {
     assert.ok(kw.includes("videos"));
     assert.ok(kw.includes("strategie"));
     assert.ok(!kw.includes("les"));
+  });
+
+  // --- Agent conversationnel : mémoire, questions, ajustements, confirmation ---
+  await check("conversation : demande initiale avec média → plan proposé, attend « go »", () => {
+    const res = buildAgentConversation(
+      { message: "fais des clips style podcast sur Instagram de 30 à 60 s", hasFiles: true, auto: true },
+      [],
+    );
+    assert.equal(res.action, "clarify");
+    assert.equal(res.state.started, true);
+    assert.equal(res.plan.style, "clean");
+    assert.equal(res.plan.platform, "reels");
+    assert.equal(res.plan.minDur, 30);
+    assert.equal(res.plan.maxDur, 60);
+    assert.ok(res.choices?.some((c) => c.value === "Oui, lance les clips"));
+    assert.match(res.reply, /Je lance \?/);
+  });
+
+  await check("conversation : ajustement au tour suivant sans relancer, puis « go » lance", () => {
+    const first = buildAgentConversation(
+      { message: "fais des clips style podcast sur Instagram de 30 à 60 s", hasFiles: true, auto: true },
+      [],
+    );
+    const second = buildAgentConversation(
+      { message: "plutôt style street, 20 à 30 s sur YouTube", state: first.state, hasFiles: true, auto: true },
+      [],
+    );
+    assert.equal(second.action, "clarify");
+    assert.equal(second.plan.style, "street");
+    assert.equal(second.plan.platform, "shorts");
+    assert.equal(second.plan.minDur, 20);
+    assert.equal(second.plan.maxDur, 30);
+    assert.equal(second.state.createName, first.state.createName);
+    assert.match(second.state.request, /style podcast/);
+    assert.match(second.state.request, /style street/);
+
+    const third = buildAgentConversation({ message: "go", state: second.state, hasFiles: true, auto: true }, []);
+    assert.equal(third.action, "launch");
+    assert.equal(third.launch.mode, "create");
+    assert.equal(third.launch.createName, first.state.createName);
+    assert.equal(third.plan.style, "street");
+    assert.equal(third.plan.platform, "shorts");
+    assert.doesNotMatch(third.state.request, /\bgo\b/);
+  });
+
+  await check("conversation : plusieurs projets → choix en chat puis lancement sur le projet choisi", () => {
+    const campaigns = [camp("c1", "Interview de Julie"), camp("c2", "Autre")];
+    const first = buildAgentConversation({ message: "fais des clips pour ces vidéos", hasFiles: true, auto: true }, campaigns);
+    assert.equal(first.action, "choose");
+    assert.ok(first.choices.some((c) => /Interview de Julie/.test(c.value)));
+    const second = buildAgentConversation(
+      { message: "Utilise le projet « Interview de Julie »", state: first.state, hasFiles: true, auto: true },
+      campaigns,
+    );
+    assert.equal(second.action, "clarify");
+    assert.equal(second.state.campaignId, "c1");
+    assert.match(second.reply, /projet « Interview de Julie »/);
+    const third = buildAgentConversation({ message: "Oui, lance les clips", state: second.state, hasFiles: true, auto: true }, campaigns);
+    assert.equal(third.action, "launch");
+    assert.equal(third.launch.mode, "existing");
+    assert.equal(third.launch.campaignId, "c1");
+  });
+
+  await check("conversation : demande les vidéos, mémorise le lien collé, puis lance depuis ce lien", () => {
+    const first = buildAgentConversation({ message: "crée des clips style podcast", auto: true }, []);
+    assert.notEqual(first.action, "launch");
+    assert.match(first.reply, /Il me manque juste les vidéos/);
+    const second = buildAgentConversation(
+      { message: "https://www.youtube.com/watch?v=jUF8uR6Z6KLc", state: first.state, auto: true },
+      [],
+    );
+    assert.equal(second.action, "clarify");
+    assert.equal(second.state.sourceUrl, "https://www.youtube.com/watch?v=jUF8uR6Z6KLc");
+    assert.match(second.reply, /depuis ton lien/);
+    const third = buildAgentConversation({ message: "go", state: second.state, auto: true }, []);
+    assert.equal(third.action, "launch");
+    assert.equal(third.launch.mode, "create");
+    assert.equal(third.state.sourceUrl, "https://www.youtube.com/watch?v=jUF8uR6Z6KLc");
+  });
+
+  await check("conversation : réglage manuel « nouveau projet » + nom, reset et aide", () => {
+    const manual = buildAgentConversation(
+      { message: "fais des clips pour ces vidéos", hasFiles: true, auto: false, newProject: true, createName: "Ma série", style: "cinema", platform: "shorts" },
+      [camp("c1", "Autre")],
+    );
+    assert.equal(manual.state.createName, "Ma série");
+    assert.equal(manual.plan.style, "cinema");
+    assert.equal(manual.plan.platform, "shorts");
+    const reset = buildAgentConversation({ message: "annule", state: manual.state, auto: true }, []);
+    assert.equal(reset.action, "reset");
+    assert.equal(reset.state.started, false);
+    const help = buildAgentConversation({ message: "salut", auto: true }, []);
+    assert.equal(help.action, "answer");
+    assert.match(help.reply, /Je suis Clipio/);
+  });
+
+  await check("conversation : changement manuel de projet, nouveau projet et réponse rapide sur nom court", () => {
+    const campaigns = [camp("c1", "A"), camp("c2", "B")];
+    const first = buildAgentConversation({ message: "fais des clips pour ces vidéos", hasFiles: true, auto: true }, campaigns);
+    assert.equal(first.action, "choose");
+    const chosen = buildAgentConversation(
+      { message: "Utilise le projet « A »", state: first.state, hasFiles: true, auto: true },
+      campaigns,
+    );
+    assert.equal(chosen.state.target, "existing");
+    assert.equal(chosen.state.campaignId, "c1");
+    const switched = buildAgentConversation(
+      { message: "plutôt style podcast", state: chosen.state, hasFiles: true, auto: false, campaignId: "c2" },
+      campaigns,
+    );
+    assert.equal(switched.state.campaignId, "c2");
+    assert.equal(switched.plan.style, "clean");
+    const fresh = buildAgentConversation(
+      { message: "change de style", state: switched.state, hasFiles: true, auto: false, newProject: true, createName: "Ma série" },
+      campaigns,
+    );
+    assert.equal(fresh.state.target, "create");
+    assert.equal(fresh.state.createName, "Ma série");
+  });
+
+  await check("conversation : un projet en cours de génération n'est pas relancé", () => {
+    const busy = { ...camp("c1", "Interview"), status: "generating" };
+    const res = buildAgentConversation(
+      { message: "fais des clips pour le projet Interview", hasFiles: true, auto: true },
+      [busy],
+    );
+    assert.notEqual(res.action, "launch");
+    assert.equal(res.action, "clarify");
+    assert.match(res.reply, /déjà une génération en cours/);
+    assert.ok(res.choices?.some((c) => c.value === "Crée un nouveau projet"));
+  });
+
+  await check("conversation : un fichier non vidéo (hasFiles=false) ne compte pas comme source vidéo", () => {
+    const res = buildAgentConversation({ message: "fais des clips avec ce brief", hasFiles: false, auto: true }, []);
+    assert.notEqual(res.action, "launch");
+    assert.match(res.reply, /Il me manque juste les vidéos/);
+  });
+
+  await check("parseGenerateOverrides accepte et valide sourceUrl", () => {
+    const ok = parseGenerateOverrides({ style: "clean", platform: "reels", engine: "ffmpeg", sourceUrl: " https://youtu.be/abc123 ", minDur: 30, maxDur: 60 });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.value.sourceUrl, "https://youtu.be/abc123");
+    assert.equal(ok.value.engine, "ffmpeg");
+    assert.equal(ok.value.style, "clean");
+    assert.equal(ok.value.platform, "reels");
+    const blank = parseGenerateOverrides({ sourceUrl: "   " });
+    assert.equal(blank.ok, true);
+    assert.equal(blank.value.sourceUrl, undefined);
+    const bad = parseGenerateOverrides({ sourceUrl: "javascript:alert(1)" });
+    assert.equal(bad.ok, false);
+    const badProto = parseGenerateOverrides({ sourceUrl: "ftp://example.com/video.mp4" });
+    assert.equal(badProto.ok, false);
+  });
+
+  // --- Logo personnalisé : HyperFrames (HTML de composition) ---
+  const LOGO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3Q6wAAAABJRU5ErkJggg==";
+  const comp = (extra = {}) =>
+    buildCompositionHtml({
+      duration: 5,
+      hook: "Test logo",
+      groups: [],
+      options: { captions: true, hook: true, progress: true, watermark: true },
+      styleId: "neon",
+      layout: "tiktok",
+      ...extra,
+    });
+
+  await check("HyperFrames : logo personnalisé dans la pastille du filigrane (à la place de C&G)", () => {
+    const html = comp({ logoDataUrl: LOGO });
+    assert.ok(html.includes('class="wmLogo"'), "balise img.wmLogo présente");
+    assert.ok(html.includes(`src="${LOGO}"`), "data URL du logo présente");
+    assert.ok(html.includes("#wm .wmLogo"), "style du logo présent");
+    assert.ok(!html.includes('class="wmMark"'), "pastille texte remplacée par le logo");
+  });
+
+  await check("HyperFrames : sans logo, la pastille C&G reste ; filigrane coupé, ni logo ni pastille", () => {
+    const plain = comp();
+    assert.ok(plain.includes('class="wmMark"'));
+    assert.match(plain, /C&amp;G/);
+    assert.ok(!plain.includes('class="wmLogo"'));
+    const noWm = comp({ logoDataUrl: LOGO, options: { captions: true, hook: true, progress: true, watermark: false } });
+    assert.ok(!noWm.includes('id="wm"'));
+    assert.ok(!noWm.includes('class="wmLogo"'));
+    assert.ok(!noWm.includes('class="wmMark"'));
   });
 } finally {
   await rm(dir, { recursive: true, force: true });

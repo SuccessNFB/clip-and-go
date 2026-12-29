@@ -40,6 +40,12 @@ await check("normalizeBrief : strict force voiceover=false", () => {
   assert.equal(b.strict, true);
   assert.equal(b.voiceover, false);
 });
+await check("normalizeBrief : consignes longues conservées jusqu'à 6 000 caractères (briefs en fichiers)", () => {
+  const notes = "x".repeat(9000);
+  const b = normalizeBrief({ notes, strict: true }, "test");
+  assert.equal(b.notes.length, 6000);
+  assert.equal(b.notes, "x".repeat(6000));
+});
 await check("Réglages du projet (style, moteur, langue, durées) prioritaires sur le brief", () => {
   const base = normalizeBrief({ style: "neon", engine: "remotion", language: "fr", minDur: 15, maxDur: 30 }, "test");
   const merged = applyProjectRunSettings(base, {

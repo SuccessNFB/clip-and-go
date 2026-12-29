@@ -4387,6 +4387,59 @@ select {
   margin-top: 14px;
 }
 
+/* Nouveau montage depuis un lien vidéo (YouTube, TikTok, Instagram) */
+.cf-link-gen {
+  margin: 12px 0 4px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--surface2, rgba(255, 252, 247, 0.7));
+  border: 1px dashed rgba(216, 103, 58, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cf-link-gen-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.cf-link-gen-head h3 {
+  margin: 0 0 2px;
+  font-size: 14.5px;
+}
+.cf-link-gen-head p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.cf-link-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cf-link-row input {
+  flex: 1 1 260px;
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line2, rgba(42, 26, 18, 0.16));
+  background: #fffdf9;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.cf-link-row input:focus {
+  outline: 2px solid rgba(216, 103, 58, 0.35);
+  outline-offset: 1px;
+  border-color: rgba(216, 103, 58, 0.55);
+}
+.cf-link-row .btn {
+  flex: none;
+  min-height: 42px;
+}
+
 .cf-layout {
   display: grid;
   grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);

@@ -58,6 +58,50 @@ function FlagFr() {
   );
 }
 
+const SLOGANS = ["DEVIENT VIRAL", "FAIT DES VUES", "ATTIRE DES CLIENTS", "TOURNE À FOND"];
+
+function RotatingWords() {
+  const [idx, setIdx] = useState(0);
+  const [len, setLen] = useState(0);
+  const [phase, setPhase] = useState<"typing" | "hold" | "deleting">("typing");
+  const word = SLOGANS[idx];
+
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      if (len !== word.length) setLen(word.length);
+      return;
+    }
+    let t: number;
+    if (phase === "typing") {
+      if (len < word.length) {
+        t = window.setTimeout(() => setLen(len + 1), len === 0 ? 240 : 68);
+      } else {
+        t = window.setTimeout(() => setPhase("hold"), 1500);
+      }
+    } else if (phase === "hold") {
+      t = window.setTimeout(() => setPhase("deleting"), 1700);
+    } else if (len > 0) {
+      t = window.setTimeout(() => setLen(len - 1), 36);
+    } else {
+      t = window.setTimeout(() => {
+        setIdx((i) => (i + 1) % SLOGANS.length);
+        setPhase("typing");
+      }, 260);
+    }
+    return () => window.clearTimeout(t);
+  }, [idx, len, phase, word.length]);
+
+  return (
+    <span className="lp-type">
+      <span className="lp-sr">{SLOGANS.join(", ")}</span>
+      <span className="lp-type-word" aria-hidden="true">
+        {word.slice(0, len)}
+      </span>
+      <span className="lp-caret" aria-hidden="true" />
+    </span>
+  );
+}
+
 const Check = () => (
   <svg viewBox="0 0 10 8" aria-hidden="true">
     <path d="M1 4l3 3 5-6" fill="none" stroke="#fff" strokeWidth="1.6" />
@@ -370,10 +414,15 @@ export default function Landing({ authed }: { authed: boolean | null }) {
           <div className="lp-wrap">
             <div className="lp-hero-head">
               <h1 className="lp-h-display lp-split">
-                <W i={0} soft>Le</W> <W i={1} soft>clipping,</W>
+                <W i={0} soft>Arrête</W> <W i={1} soft>de</W> <W i={2} soft>monter.</W>
                 <br />
-                <W i={2} soft>redessiné.</W>
+                <W i={3} soft>Poste</W> <W i={4} soft>tes</W> <W i={5} soft>clips.</W>
+                <br />
+                <W i={6} lt>ET ENCAISSE</W>
               </h1>
+              <div className="lp-type-line lp-rv" style={{ "--base": "540ms" } as StyleVars} aria-hidden="false">
+                <RotatingWords />
+              </div>
               <p className="lp-hero-sub lp-rv" style={{ "--base": "650ms" } as StyleVars}>
                 Transformez une longue vidéo en clips courts, sous-titrés et prêts à publier.
               </p>

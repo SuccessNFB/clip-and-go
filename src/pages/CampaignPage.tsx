@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
-import { LOGO_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
+import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, LOGO_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
 import BriefFields, { LANGUAGES, briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import {
   ACTIVE_CLIP_STATUSES,
@@ -25,8 +25,6 @@ const RAW_ACCEPT =
 
 const RAW_ACCEPT_LEGEND =
   "MP4, MOV, MKV, WEBM · MP3, M4A, WAV · vidéos sans limite de taille (plusieurs Go) · logos PNG, JPG, WEBP · briefs .txt, .md, .pdf, .docx";
-
-const BRIEF_EXT_RE = /\.(txt|md|markdown|pdf|doc|docx|rtf|odt)$/i;
 
 const MEDIA_GROUPS: { kind: string; label: string; icon: string }[] = [
   { kind: "video", label: "Vidéos", icon: "film" },
@@ -84,6 +82,8 @@ export default function CampaignPage() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [generatingLink, setGeneratingLink] = useState(false);
   const [busy, setBusy] = useState("");
   const [uploads, setUploads] = useState<UploadRow[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -165,7 +165,8 @@ export default function CampaignPage() {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     setBusy("upload");
-    let briefNotes = "";
+    const baseNotes = form?.notes || "";
+    const briefSources: { file: File; label: string }[] = [];
     for (const file of files) {
       const isDoc = BRIEF_EXT_RE.test(file.name);
       const folder = isDoc ? "refs" : "raw";
@@ -178,31 +179,60 @@ export default function CampaignPage() {
         );
         setUploads((u) => u.filter((x) => x.key !== key));
         toast(`${folder}/${uploaded.name} ajouté au projet`, "success");
-        if (isDoc && /\.(txt|md|markdown)$/i.test(file.name)) {
-          try {
-            const text = (await file.text()).trim();
-            if (text) briefNotes += `${briefNotes ? "\n\n" : ""}Brief joint (${uploaded.name}) :\n${text.slice(0, 3500)}`;
-          } catch {
-            // fichier illisible : ignoré
-          }
-        }
+        if (isDoc && isBriefTextExtractable(file.name)) briefSources.push({ file, label: uploaded.name });
       } catch (err) {
         const msg = err instanceof ApiError ? err.message : "Envoi impossible.";
         setUploads((u) => u.map((x) => (x.key === key ? { ...x, error: msg } : x)));
         toast(msg, "error");
       }
     }
-    if (briefNotes) {
-      setForm((prev) =>
-        prev
-          ? { ...prev, notes: `${prev.notes.trim()}${prev.notes.trim() ? "\n\n" : ""}${briefNotes}`.trim().slice(0, 6000) }
-          : prev,
+    if (briefSources.length) {
+      const { notes, added } = await addBriefFilesToNotes(baseNotes, briefSources, (label, err) =>
+        toast(`Texte de ${label} non extrait : ${err.message}. Le fichier reste joint.`, "error"),
       );
-      setDirty(true);
-      toast("Brief ajouté aux consignes : enregistrez le brief.", "info");
+      if (added) {
+        setForm((prev) => (prev ? { ...prev, notes } : prev));
+        setDirty(true);
+        toast("Brief ajouté aux consignes : enregistrez le brief.", "info");
+      }
     }
     setBusy("");
     await load();
+  }
+
+  /** Relit les briefs déjà présents dans refs/ (PDF, DOCX, .txt, .md) et complète les consignes. */
+  async function extractRefBriefs() {
+    if (genActive || busy) return;
+    const targets = refFiles.filter((f) => isBriefTextExtractable(f.name));
+    if (!targets.length) {
+      toast("Aucun brief lisible (.txt, .md, .pdf, .docx) dans ce projet.", "error");
+      return;
+    }
+    setBusy("briefs");
+    try {
+      const sources: { file: File; label: string }[] = [];
+      for (const f of targets) {
+        const res = await fetch(fileUrl(f), { credentials: "same-origin" });
+        if (!res.ok) {
+          toast(`Texte de ${f.name} non extrait : fichier introuvable.`, "error");
+          continue;
+        }
+        const blob = await res.blob();
+        sources.push({ file: new File([blob], f.name, { type: blob.type || "application/octet-stream" }), label: f.name });
+      }
+      const { notes, added } = await addBriefFilesToNotes(form?.notes || "", sources, (label, err) =>
+        toast(`Texte de ${label} non extrait : ${err.message}.`, "error"),
+      );
+      if (!added) {
+        toast("Le texte de ces briefs est déjà dans les consignes.", "info");
+        return;
+      }
+      setForm((prev) => (prev ? { ...prev, notes } : prev));
+      setDirty(true);
+      toast(`Texte de ${added} brief(s) ajouté aux consignes : enregistrez le brief.`, "success");
+    } finally {
+      setBusy("");
+    }
   }
 
   async function handleLogoFile(file: File) {
@@ -307,6 +337,55 @@ export default function CampaignPage() {
       toast(err instanceof ApiError ? err.message : "Lancement impossible.", "error");
     }
     setGenerating(false);
+  }
+
+  async function generateFromLink(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!detail || generating || generatingLink || genActive) return;
+    const url = linkUrl.trim();
+    let valid = false;
+    try {
+      const parsed = new URL(url);
+      valid = /^https?:$/.test(parsed.protocol) && url.length <= 1200;
+    } catch {
+      valid = false;
+    }
+    if (!valid) {
+      toast("Collez un lien vidéo valide (YouTube, TikTok, Instagram ou lien .mp4).", "error");
+      return;
+    }
+    if (dirty) {
+      toast("Enregistrez d'abord le brief avant de créer les clips.", "error");
+      return;
+    }
+    const settings = gen ?? genFromBrief(detail.campaign.brief, detail.generation);
+    const dur = DURATIONS.find((d) => d.id === settings.durId) || DURATIONS[1];
+    setGeneratingLink(true);
+    try {
+      const res = await api.campaigns.generate(id, {
+        style: settings.style,
+        platform: settings.platform,
+        engine: settings.engine,
+        language: settings.language,
+        minDur: dur.min,
+        maxDur: dur.max,
+        sourceUrl: url,
+      });
+      const detailMsg = res.dispatch?.detail || "";
+      toast(
+        res.dispatch?.ok
+          ? "Lien enregistré : Clipio télécharge la vidéo et lance le montage."
+          : detailMsg
+            ? `Montage depuis le lien en file : ${detailMsg}`
+            : "Montage depuis le lien en file : Clipio démarre dès que possible.",
+        res.dispatch?.ok ? "success" : "info",
+      );
+      setLinkUrl("");
+      await load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Lancement impossible.", "error");
+    }
+    setGeneratingLink(false);
   }
 
   async function removeCampaign() {
@@ -484,6 +563,47 @@ export default function CampaignPage() {
           <span className="cf-badge">{form.sfx ? "SFX activés" : "Sans SFX"}</span>
           <span className="cf-badge">{form.cutSilences ? "Passages vides coupés" : "Coupe désactivée"}</span>
         </div>
+
+        {/* Nouveau montage depuis un lien vidéo, sans déposer de fichier */}
+        <form className="cf-link-gen" onSubmit={generateFromLink}>
+          <div className="cf-link-gen-head">
+            <span className="step-badge">
+              <Icon name="link" size={15} />
+            </span>
+            <div>
+              <h3>Nouveau montage depuis un lien</h3>
+              <p>
+                Collez un lien YouTube, TikTok ou Instagram : Clipio télécharge la vidéo et crée les clips avec le brief,
+                le logo et les options de ce projet.
+              </p>
+            </div>
+          </div>
+          <div className="cf-link-row">
+            <input
+              type="text"
+              inputMode="url"
+              value={linkUrl}
+              onChange={(e) => setLinkUrl(e.target.value)}
+              placeholder="https://www.youtube.com/watch?v=… ou lien TikTok / Instagram"
+              aria-label="Lien YouTube, TikTok ou Instagram"
+              disabled={genActive || generating || generatingLink}
+              maxLength={1200}
+            />
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={genActive || generating || generatingLink || !linkUrl.trim()}
+            >
+              {generatingLink ? <Spinner size={15} /> : <Icon name="link" size={15} />}
+              {generatingLink ? "Lancement…" : "Créer depuis ce lien"}
+            </button>
+          </div>
+          <small className="field-hint">
+            {dirty
+              ? "Brief modifié : enregistrez-le avant de lancer depuis un lien."
+              : "Le montage apparaît dans le suivi ci-dessous. La vidéo téléchargée n'est pas ajoutée aux médias du projet."}
+          </small>
+        </form>
 
         {generation && (
           <div className="cf-gen-state">
@@ -706,11 +826,25 @@ export default function CampaignPage() {
                     <Icon name="file" size={17} /> Briefs &amp; références <span className="cf-count">stockage privé</span>
                   </h2>
                   <p>
-                    Vos briefs en fichiers (.txt, .md, .pdf, .docx) et vos références. Les briefs texte enrichissent les
-                    consignes du projet.
+                    Vos briefs en fichiers (.txt, .md, .pdf, .docx) et vos références. Le texte des briefs .txt, .md, PDF et
+                    DOCX est lu automatiquement et ajouté aux consignes du projet. Pour un brief déjà déposé, utilisez « Lire les
+                    briefs ».
                   </p>
                 </div>
-                <span className="cf-count">{refFiles.length} fichier(s)</span>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  {refFiles.some((f) => isBriefTextExtractable(f.name)) && (
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => void extractRefBriefs()}
+                      disabled={genActive || Boolean(busy)}
+                      title="Extraire le texte des briefs déjà déposés et l'ajouter aux consignes"
+                    >
+                      {busy === "briefs" ? <Spinner size={13} /> : <Icon name="file" size={14} />} Lire les briefs
+                    </button>
+                  )}
+                  <span className="cf-count">{refFiles.length} fichier(s)</span>
+                </div>
               </div>
               <ul className="cf-files">
                 {refFiles.map((f) => (
