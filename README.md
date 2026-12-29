@@ -179,7 +179,7 @@ est le moteur de rendu cloud.
 - 3 projets actifs en file au maximum ;
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
 - **moteur cloud (GitHub Actions)** : le rendu démarre automatiquement à chaque projet (2 à 4 min de démarrage, puis environ 2 à 3 min par clip de 20 s en Remotion 4K, 4 à 6 min pour 30 s, 1 à 2 min avec HyperFrames ou FFmpeg) ; transcription par Workers AI Whisper (gratuit), WhisperX quand il est disponible sur le runner ;
-- **liens vidéo** : TikTok, Instagram (public), X, Vimeo, Twitch, liens directs `.mp4` et fichiers importés fonctionnent dans le cloud ; YouTube demande des cookies (`YT_COOKIES_B64`, voir ci-dessous) car YouTube bloque les IP de datacenter, sinon importez le fichier MP4 ;
+- **liens vidéo** : TikTok, Instagram (public), X, Vimeo, Twitch, liens directs `.mp4` et fichiers importés fonctionnent dans le cloud ; YouTube demande des cookies (à charger dans l'onglet **Créer**, ou secret `YT_COOKIES_B64`, voir ci-dessous) car YouTube bloque les IP de datacenter, sinon importez le fichier MP4 ;
 - les vidéos sources et transcriptions restent dans Neon (base + `kv_store`) : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
   releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet ;
@@ -250,9 +250,13 @@ pour publier les assets dans les Releases.
 datacenter (GitHub Actions, Cloudflare…) avec le message « Sign in to confirm you're not a bot ». Deux solutions :
 1. **Importer le fichier vidéo** depuis l'onglet **Créer** (fonctionne toujours, rendu cloud complet) ;
 2. **Ajouter des cookies YouTube** : connectez-vous à YouTube dans votre navigateur, exportez les cookies au format
-   `cookies.txt` (extension « Get cookies.txt LOCALLY »), puis `bash scripts/set-yt-cookies.sh /chemin/cookies.txt`
-   (enregistre le secret GitHub `YT_COOKIES_B64`). Les liens YouTube sont alors téléchargés par le moteur cloud.
-   Les cookies expirent au bout de quelques semaines : relancez le script pour les renouveler.
+   `cookies.txt` (extension « Get cookies.txt LOCALLY »), puis, au choix :
+   - dans le studio, onglet **Créer** : collez un lien YouTube, la section **YouTube demande des cookies dans le cloud**
+     apparaît → **Charger cookies.txt** (stockage privé Neon, valeur jamais renvoyée au navigateur, lue seulement par
+     le runner cloud) ;
+   - ou en ligne de commande : `bash scripts/set-yt-cookies.sh /chemin/cookies.txt` (secret GitHub `YT_COOKIES_B64`).
+   Les liens YouTube sont alors téléchargés par le moteur cloud (le secret `YT_COOKIES_B64` est prioritaire sur les
+   cookies du studio). Les cookies expirent au bout de quelques semaines : rechargez-les pour les renouveler.
 
 ### Commandes utiles
 
@@ -288,7 +292,7 @@ Routes studio (cookie de session requis) :
 
 Routes runner (Bearer `RUNNER_SECRET`) :
 
-- `GET /api/runner/ping` (heartbeat du run cloud) · `POST /api/runner/claim` · `POST /api/runner/watchdog` (passage manuel du watchdog)
+- `GET /api/runner/ping` (heartbeat du run cloud) · `POST /api/runner/claim` · `POST /api/runner/watchdog` (passage manuel du watchdog) · `GET /api/runner/yt-cookies` (cookies YouTube du studio pour yt-dlp)
 - `GET /api/runner/projects/:id/source?chunk=N`
 - `POST /api/runner/projects/:id/progress` · `/transcribe` · `/tts` · `/analyze` · `/complete` · `/fail`
   (`/tts` → `403` sur campagne stricte ou « Sans voix-off » ; `/analyze` force le mode extractif sans LLM en campagne stricte)
@@ -301,7 +305,7 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 - Un seul code d'accès studio ; cookie `HttpOnly`, `SameSite=Lax`, `Secure`, signé HMAC-SHA256, valable 30 jours.
 - Les routes `/api/runner/*` exigent `Authorization: Bearer <RUNNER_SECRET>` (comparaison à temps constant).
 - Le rendu tourne uniquement dans GitHub Actions (workflow `render-worker.yml` sur le dépôt) : aucun outil local n'est exécuté sur votre ordinateur.
-- La clé API Postiz et les chaînes sont stockées dans la table `settings` (Neon), jamais renvoyées au navigateur.
+- La clé API Postiz, les chaînes et les cookies YouTube (ajoutés depuis l'onglet Créer) sont stockés dans la table `settings` (Neon) ; la clé et les cookies ne sont jamais renvoyés au navigateur (seulement leur présence et leur date de mise à jour).
 - Les imports sont supprimés du stockage Neon après traitement (et à la suppression du projet).
 - Les campagnes (brief, comptes, liens Drive, rushes, références, preuves, manifestes) sont stockées uniquement dans
   Neon (base + `kv_store`) ; l'API du studio exige la session et l'API runner exige `RUNNER_SECRET`. Aucun de ces fichiers n'est

@@ -97,6 +97,8 @@ export interface SettingsResponse {
   hasPostizKey: boolean;
   channels: PostizIntegration[];
   lastPostizTest: number | null;
+  hasYtCookies: boolean;
+  ytCookiesUpdatedAt: number | null;
 }
 
 export type { Campaign, CampaignDetail, CampaignFile };
@@ -136,8 +138,13 @@ export const api = {
 
   settings: {
     get: () => request<SettingsResponse>("/api/settings"),
-    put: (body: { postizBase?: string; postizKey?: string; clearPostizKey?: boolean }) =>
-      request<SettingsResponse>("/api/settings", { method: "PUT", json: body }),
+    put: (body: {
+      postizBase?: string;
+      postizKey?: string;
+      clearPostizKey?: boolean;
+      ytCookiesText?: string;
+      clearYtCookies?: boolean;
+    }) => request<SettingsResponse>("/api/settings", { method: "PUT", json: body }),
   },
 
   postiz: {

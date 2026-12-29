@@ -53,9 +53,16 @@ export default function CreatePage() {
   const [submitting, setSubmitting] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
   const [error, setError] = useState("");
+  const [ytCookies, setYtCookies] = useState<{ has: boolean; updatedAt: number | null }>({ has: false, updatedAt: null });
+  const [savingCookies, setSavingCookies] = useState(false);
+  const ytCookieInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     api.status().then(setStatus).catch(() => undefined);
+    api.settings
+      .get()
+      .then((s) => setYtCookies({ has: s.hasYtCookies, updatedAt: s.ytCookiesUpdatedAt }))
+      .catch(() => undefined);
   }, []);
 
   const maxUploadMb = status?.limits.maxUploadMb ?? 400;
@@ -65,6 +72,40 @@ export default function CreatePage() {
   const platformInfo = PLATFORMS.find((p) => p.id === platform) || PLATFORMS[0];
 
   const sourceReady = sourceTab === "url" ? /^https?:\/\/\S+$/i.test(url.trim()) : !!file;
+  const isYtUrl = /youtube\.com|youtu\.be/i.test(url);
+
+  async function saveYtCookies(f: File | null) {
+    if (!f || savingCookies) return;
+    setSavingCookies(true);
+    try {
+      const text = await f.text();
+      const s = await api.settings.put({ ytCookiesText: text });
+      setYtCookies({ has: s.hasYtCookies, updatedAt: s.ytCookiesUpdatedAt });
+      setError("");
+      toast("Cookies YouTube enregistrés : les liens YouTube sont téléchargés dans le cloud.", "success");
+    } catch (e) {
+      const msg = e instanceof ApiError ? e.message : "Impossible d'enregistrer les cookies YouTube.";
+      setError(msg);
+      toast(msg, "error");
+    } finally {
+      setSavingCookies(false);
+      if (ytCookieInput.current) ytCookieInput.current.value = "";
+    }
+  }
+
+  async function clearYtCookies() {
+    if (savingCookies) return;
+    setSavingCookies(true);
+    try {
+      const s = await api.settings.put({ clearYtCookies: true });
+      setYtCookies({ has: s.hasYtCookies, updatedAt: s.ytCookiesUpdatedAt });
+      toast("Cookies YouTube supprimés.", "success");
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : "Suppression des cookies YouTube impossible.", "error");
+    } finally {
+      setSavingCookies(false);
+    }
+  }
 
   function pickFile(f: File | null) {
     setError("");
@@ -191,23 +232,85 @@ export default function CreatePage() {
             </div>
 
             {sourceTab === "url" ? (
-              <div className="field">
-                <div className="input-icon">
-                  <Icon name="globe" size={18} />
-                  <input
-                    type="url"
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    placeholder="https://www.youtube.com/watch?v=…  •  https://…/video.mp4"
-                    spellCheck={false}
-                    autoComplete="off"
-                  />
+              <>
+                <div className="field">
+                  <div className="input-icon">
+                    <Icon name="globe" size={18} />
+                    <input
+                      type="url"
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      placeholder="https://www.youtube.com/watch?v=…  •  https://…/video.mp4"
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                  </div>
+                  <small className="field-hint">
+                    Liens YouTube, TikTok, Instagram, X, Vimeo, Twitch… et liens directs .mp4. Le téléchargement et le
+                    rendu se font dans le cloud : si un réseau protège son accès, importez le fichier vidéo ci-contre.
+                  </small>
                 </div>
-                <small className="field-hint">
-                  Liens YouTube, TikTok, Instagram, X, Vimeo, Twitch… et liens directs .mp4. Le téléchargement et le
-                  rendu se font dans le cloud : si un réseau protège son accès, importez le fichier vidéo ci-contre.
-                </small>
-              </div>
+                {isYtUrl && (
+                  <div className={`alert ${ytCookies.has ? "alert-ok" : "alert-info"}`} style={{ flexDirection: "column", gap: 8 }}>
+                    <input
+                      ref={ytCookieInput}
+                      type="file"
+                      accept=".txt,text/plain"
+                      className="sr-input"
+                      onChange={(e) => void saveYtCookies(e.target.files?.[0] || null)}
+                    />
+                    {ytCookies.has ? (
+                      <>
+                        <b>
+                          Cookies YouTube actifs
+                          {ytCookies.updatedAt ? ` (mis à jour le ${new Date(ytCookies.updatedAt).toLocaleDateString("fr-FR")})` : ""}
+                        </b>
+                        <p>
+                          Les liens YouTube sont téléchargés dans le cloud avec vos cookies. S'ils expirent (erreur YouTube),
+                          rechargez un nouveau fichier cookies.txt.
+                        </p>
+                        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={savingCookies}
+                            onClick={() => ytCookieInput.current?.click()}
+                          >
+                            {savingCookies ? "Enregistrement…" : "Mettre à jour"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={savingCookies}
+                            onClick={() => void clearYtCookies()}
+                          >
+                            Supprimer
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <b>YouTube demande des cookies dans le cloud</b>
+                        <p>
+                          YouTube bloque les téléchargements depuis les serveurs cloud. Exportez vos cookies YouTube au format
+                          Netscape (<code>cookies.txt</code>, extension « Get cookies.txt LOCALLY »), puis chargez le fichier
+                          ici : il servira pour tous vos liens YouTube. Sinon, importez directement votre fichier MP4.
+                        </p>
+                        <div>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={savingCookies}
+                            onClick={() => ytCookieInput.current?.click()}
+                          >
+                            {savingCookies ? "Enregistrement…" : "Charger cookies.txt"}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </>
             ) : (
               <>
                 <input

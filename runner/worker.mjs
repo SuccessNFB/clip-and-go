@@ -46,13 +46,24 @@ const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || "cloud
 const YT_COOKIES_B64 = (process.env.YT_COOKIES_B64 || "").trim();
 let ytCookiesPath = "";
 async function ensureYtCookies() {
-  if (ytCookiesPath || YT_COOKIES_B64.length < 40) return ytCookiesPath;
+  if (ytCookiesPath) return ytCookiesPath;
+  let b64 = YT_COOKIES_B64;
+  let source = "secret YT_COOKIES_B64";
+  if (b64.length < 40) {
+    // Cookies enregistrés dans le studio (onglet Créer → section YouTube).
+    const remote = await api("/api/runner/yt-cookies", { allowFail: true }).catch(() => null);
+    if (remote && typeof remote.ytCookiesB64 === "string") {
+      b64 = remote.ytCookiesB64.trim();
+      source = "studio";
+    }
+  }
+  if (b64.length < 40) return "";
   try {
     const dir = await mkdtemp(path.join(os.tmpdir(), "cg-yt-"));
     const file = path.join(dir, "cookies.txt");
-    await writeFile(file, Buffer.from(YT_COOKIES_B64, "base64").toString("utf8"), { mode: 0o600 });
+    await writeFile(file, Buffer.from(b64, "base64").toString("utf8"), { mode: 0o600 });
     ytCookiesPath = file;
-    log("cookies YouTube chargés (secret YT_COOKIES_B64)");
+    log(`cookies YouTube chargés (${source})`);
   } catch (e) {
     log(`cookies YouTube illisibles : ${e.message}`);
   }
@@ -256,8 +267,8 @@ async function downloadUrl(url, dir, projectId) {
     : /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
       ? isYouTube
         ? cookiesPath
-          ? "YouTube a refusé les cookies fournis (YT_COOKIES_B64 expirés ou incomplets). Reconnectez-vous à YouTube dans votre navigateur, exportez de nouveaux cookies puis relancez. Vous pouvez aussi importer le fichier MP4."
-          : "YouTube bloque les téléchargements depuis les serveurs cloud (anti-robot). Importez le fichier vidéo MP4, ou ajoutez le secret GitHub YT_COOKIES_B64 (cookies YouTube) pour autoriser les liens YouTube."
+          ? "YouTube a refusé les cookies fournis (expirés ou incomplets). Rechargez vos cookies YouTube dans l'onglet Créer (section YouTube) puis relancez, ou importez le fichier MP4."
+          : "YouTube bloque les téléchargements depuis les serveurs cloud (anti-robot). Ajoutez vos cookies YouTube dans l'onglet Créer (section YouTube) ou importez le fichier vidéo MP4."
         : "La plateforme source demande une connexion (anti-robot) pour cette vidéo. Importez le fichier vidéo MP4."
       : /unsupported url|is not a valid url/i.test(lastErr)
         ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."

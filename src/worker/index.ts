@@ -548,14 +548,19 @@ function channelsFromSettings(s: Record<string, string>): PostizIntegration[] {
   return safeJsonParse<PostizIntegration[]>(s.postiz_integrations, []);
 }
 
-app.get("/api/settings", async (c) => {
-  const s = await getSettings(c.env);
-  return json({
+function settingsPayload(s: Record<string, string>) {
+  return {
     postizBase: s.postiz_base ? postizBaseFromSettings(s) : "https://api.postiz.com",
     hasPostizKey: Boolean(s.postiz_key),
     channels: channelsFromSettings(s),
     lastPostizTest: s.postiz_last_test ? Number(s.postiz_last_test) : null,
-  });
+    hasYtCookies: Boolean(s.yt_cookies_b64),
+    ytCookiesUpdatedAt: s.yt_cookies_updated_at ? Number(s.yt_cookies_updated_at) : null,
+  };
+}
+
+app.get("/api/settings", async (c) => {
+  return json(settingsPayload(await getSettings(c.env)));
 });
 
 app.put("/api/settings", async (c) => {
@@ -576,13 +581,19 @@ app.put("/api/settings", async (c) => {
     await deleteSetting(c.env, "postiz_key");
     await deleteSetting(c.env, "postiz_integrations");
   }
-  const s = await getSettings(c.env);
-  return json({
-    postizBase: s.postiz_base ? postizBaseFromSettings(s) : "https://api.postiz.com",
-    hasPostizKey: Boolean(s.postiz_key),
-    channels: channelsFromSettings(s),
-    lastPostizTest: s.postiz_last_test ? Number(s.postiz_last_test) : null,
-  });
+  if (typeof body.ytCookiesText === "string" && body.ytCookiesText.trim()) {
+    const txt = body.ytCookiesText.trim();
+    if (txt.length < 20 || txt.length > 400000 || !/youtube\.com/i.test(txt) || !/\t/.test(txt)) {
+      return error("Fichier cookies YouTube invalide : exportez cookies.txt au format Netscape depuis votre navigateur.");
+    }
+    await setSetting(c.env, "yt_cookies_b64", bytesToBase64(new TextEncoder().encode(txt)));
+    await setSetting(c.env, "yt_cookies_updated_at", String(nowMs()));
+  }
+  if (body.clearYtCookies === true) {
+    await deleteSetting(c.env, "yt_cookies_b64");
+    await deleteSetting(c.env, "yt_cookies_updated_at");
+  }
+  return json(settingsPayload(await getSettings(c.env)));
 });
 
 app.post("/api/postiz/test", async (c) => {
@@ -777,6 +788,12 @@ async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<
   const brief = safeJsonParse<Record<string, unknown> | null>(camp?.brief, null);
   return brief && typeof brief === "object" ? brief : null;
 }
+
+// Cookies YouTube enregistrés depuis le studio (onglet Créer) : lus uniquement par le runner cloud.
+app.get("/api/runner/yt-cookies", async (c) => {
+  const s = await getSettings(c.env);
+  return json({ ytCookiesB64: s.yt_cookies_b64 || "" });
+});
 
 app.get("/api/runner/ping", async (c) => {
   const now = nowMs();
