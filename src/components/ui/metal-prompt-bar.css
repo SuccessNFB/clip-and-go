@@ -1,0 +1,190 @@
+/* MetalPromptBar — Spectrum UI (Jakub Antalík metal-fx showcase), porté tel quel.
+   Le rendu de référence est le thème sombre de la maquette : carte #171717, bordure
+   blanche à 10 %, puces et bouton trombone en pastilles, anneau de métal liquide
+   autour du bouton d'envoi, reflets sur les puces.
+   Les sélecteurs sont préfixés par `.mpb` pour primer sur les remises à zéro du
+   dashboard (`.db :where(button)`) sans `!important`. */
+
+.mpb {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #171717;
+  padding: 12px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px -12px rgba(0, 0, 0, 0.6);
+  text-align: left;
+  color: #f5f5f5;
+  font-family: inherit;
+}
+
+.mpb *,
+.mpb *::before,
+.mpb *::after {
+  box-sizing: border-box;
+}
+
+.mpb .mpb-textarea {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  margin: 0;
+  padding: 4px 4px 0;
+  resize: none;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 24px;
+  color: #f5f5f5;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  overflow-y: auto;
+}
+
+.mpb .mpb-textarea::placeholder {
+  color: #737373;
+  opacity: 1;
+}
+
+.mpb .mpb-textarea:focus,
+.mpb .mpb-textarea:focus-visible {
+  outline: none;
+  border: 0;
+  box-shadow: none;
+}
+
+.mpb .mpb-row {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mpb .mpb-icon-btn,
+.mpb .mpb-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  margin: 0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 9999px;
+  background: transparent;
+  color: #e5e5e5;
+  font-family: inherit;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.mpb .mpb-icon-btn {
+  width: 36px;
+  flex: none;
+  padding: 0;
+  color: #d4d4d4;
+}
+
+.mpb .mpb-chip {
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  color: #e5e5e5;
+}
+
+.mpb .mpb-icon-btn:hover,
+.mpb .mpb-chip:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mpb .mpb-icon-btn:focus-visible,
+.mpb .mpb-chip:focus-visible,
+.mpb .mpb-send:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 2px;
+}
+
+.mpb .mpb-hint {
+  margin-left: auto;
+  display: none;
+  font-size: 12px;
+  line-height: 1;
+  color: #737373;
+  white-space: nowrap;
+  user-select: none;
+}
+
+@media (min-width: 640px) {
+  .mpb .mpb-hint {
+    display: block;
+  }
+}
+
+/* Sans le texte d'aide (mobile), le bouton d'envoi reste collé au bord droit. */
+@media (max-width: 639.98px) {
+  .mpb .mpb-metal {
+    margin-left: auto;
+  }
+}
+
+.mpb .mpb-metal {
+  display: inline-flex;
+  flex: none;
+}
+
+.mpb .mpb-metal.is-disabled {
+  opacity: 0.7;
+}
+
+.mpb .mpb-send {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: #ffffff;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  transition: transform 120ms ease;
+}
+
+.mpb .mpb-send:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.mpb .mpb-send:disabled {
+  cursor: not-allowed;
+}
+
+.mpb .mpb-send svg,
+.mpb .mpb-icon-btn svg {
+  display: block;
+  flex: none;
+}
+
+@media (max-width: 420px) {
+  .mpb {
+    padding: 10px;
+    border-radius: 20px;
+  }
+  .mpb .mpb-row {
+    gap: 6px;
+  }
+  .mpb .mpb-chip {
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+}

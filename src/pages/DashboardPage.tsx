@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
+import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
 import { Icon, STATUS_LABELS, formatDuration, timeAgo } from "../lib/ui";
 import {
   ACTIVE_CLIP_STATUSES,
@@ -299,7 +300,6 @@ function CampaignRows({ items, loading, failed, query, onClear, onRetry }: { ite
 export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
   const navigate = useNavigate();
   const rootRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const [status, setStatus] = useState<StatusInfo | null>(null);
@@ -313,14 +313,12 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
   const [mode, setMode] = useState<Mode>("assistant");
   const [query, setQuery] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [narrow, setNarrow] = useState<boolean>(() => typeof window !== "undefined" && window.matchMedia("(max-width: 640px)").matches);
   const [accountOpen, setAccountOpen] = useState(false);
 
-  // Composer : lien + réglages transmis à la page de création.
-  const [url, setUrl] = useState("");
+  // Barre de prompt MetalPromptBar : le texte (lien vidéo) + les réglages sont transmis à la page de création.
   const [style, setStyle] = useState<StyleId>("neon");
   const [platform, setPlatform] = useState<PlatformId>("tiktok");
-  const [captions, setCaptions] = useState(true);
+  const [captions] = useState(true);
   const [formError, setFormError] = useState("");
 
   // Fond clair de la landing : on bascule le thème global pendant l'affichage.
@@ -339,14 +337,6 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
       if (theme && prevTheme !== undefined) theme.content = prevTheme;
       document.title = prevTitle;
     };
-  }, []);
-
-  // Placeholder adapté au mobile, y compris après rotation ou redimensionnement.
-  useEffect(() => {
-    const mq = window.matchMedia("(max-width: 640px)");
-    const onChange = () => setNarrow(mq.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
   }, []);
 
   // Données réelles du studio : statut du moteur, rendus, clips, projets.
@@ -501,21 +491,31 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
   const engine = engineInfo(status, failed.status);
   const isLoading = projects === null || clips === null || campaigns === null;
 
-  function launch(e: React.FormEvent) {
-    e.preventDefault();
-    const value = url.trim();
-    if (value && !/^https?:\/\/\S+$/i.test(value)) {
+  function launchPrompt(text: string) {
+    const value = text.trim();
+    if (!/^https?:\/\/\S+$/i.test(value)) {
       setFormError("Collez un lien vidéo complet, qui commence par https://");
-      inputRef.current?.focus();
       return;
     }
     setFormError("");
     const params = new URLSearchParams();
-    if (value) params.set("url", value);
+    params.set("url", value);
     params.set("style", style);
     params.set("platform", platform);
     if (!captions) params.set("captions", "0");
     navigate(`/studio/create?${params.toString()}`);
+  }
+
+  function onPromptChip(chip: string) {
+    if (chip === "Agent") {
+      setStyle("neon");
+      setPlatform("tiktok");
+    } else if (chip === "Auto") {
+      setStyle("terracotta");
+      setPlatform("tiktok");
+    } else if (chip === "Tools") {
+      navigate("/studio/create?tab=upload");
+    }
   }
 
   function onTabKey(e: React.KeyboardEvent) {
@@ -692,83 +692,20 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
                   Collez une vidéo, choisissez un style : vos clips courts, sous-titrés et prêts à publier arrivent ici.
                 </p>
 
-                <form className="db-composer db-anim" style={{ "--base": "560ms" } as StyleVars} onSubmit={launch} noValidate>
-                  <div className="db-composer-top">
-                    <span className="db-composer-badge" aria-hidden="true"><LogoMark /></span>
-                    <input
-                      ref={inputRef}
-                      className="db-input"
-                      type="text"
-                      inputMode="url"
-                      value={url}
-                      onChange={(e) => {
-                        setUrl(e.target.value);
-                        if (formError) setFormError("");
-                      }}
-                      placeholder={narrow ? "Collez un lien vidéo…" : "Collez un lien vidéo — YouTube, TikTok, Instagram…"}
-                      aria-label="Lien de la vidéo à clipper"
-                      aria-invalid={!!formError}
-                      aria-describedby={formError ? "db-form-err" : undefined}
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </div>
+                <div className="db-metal-prompt db-anim" style={{ "--base": "560ms" } as StyleVars}>
+                  <MetalPromptBar
+                    theme="dark"
+                    placeholder="Build anything…"
+                    chips={["Agent", "Auto", "Tools"]}
+                    preset="chromatic"
+                    onSubmit={launchPrompt}
+                    onChipClick={onPromptChip}
+                    onAttach={() => navigate("/studio/create?tab=upload")}
+                  />
                   {formError && (
                     <p className="db-form-err" id="db-form-err" role="alert">{formError}</p>
                   )}
-                  <div className="db-composer-row">
-                    <Link
-                      to="/studio/create?tab=upload"
-                      className="db-chip db-chip-sq"
-                      aria-label="Importer un fichier vidéo"
-                      title="Importer un fichier vidéo"
-                    >
-                      <Icon name="plus" size={16} />
-                    </Link>
-
-                    <label className="db-chip db-chip-select">
-                      <span className="db-chip-label">Style</span>
-                      <select value={style} onChange={(e) => setStyle(e.target.value as StyleId)} aria-label="Style des clips">
-                        {STYLES.map((s) => (
-                          <option key={s.id} value={s.id}>{s.name}</option>
-                        ))}
-                      </select>
-                      <Icon name="chevron" size={12} className="db-chip-chev" />
-                    </label>
-
-                    <label className="db-chip db-chip-select">
-                      <span className="db-chip-label">Plateforme</span>
-                      <select
-                        value={platform}
-                        onChange={(e) => setPlatform(e.target.value as PlatformId)}
-                        aria-label="Plateforme cible"
-                      >
-                        {PLATFORMS.map((p) => (
-                          <option key={p.id} value={p.id}>{p.label}</option>
-                        ))}
-                      </select>
-                      <Icon name="chevron" size={12} className="db-chip-chev" />
-                    </label>
-
-                    <button
-                      type="button"
-                      className={`db-chip db-chip-toggle${captions ? " is-on" : ""}`}
-                      aria-pressed={captions}
-                      onClick={() => setCaptions((v) => !v)}
-                    >
-                      <span className="db-chip-check" aria-hidden="true">
-                        {captions ? <Icon name="check" size={11} /> : null}
-                      </span>
-                      Sous-titres mot-à-mot
-                    </button>
-
-                    <span className="db-grow" />
-
-                    <button type="submit" className="db-send">
-                      <Icon name="zap" size={16} /> Lancer le clipping
-                    </button>
-                  </div>
-                </form>
+                </div>
 
                 <section className="db-quick" aria-label="Raccourcis">
                   <Link to="/studio/create" className="db-card db-anim" style={{ "--i": 3 } as StyleVars}>
