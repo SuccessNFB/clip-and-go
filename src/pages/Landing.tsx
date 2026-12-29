@@ -392,7 +392,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
               <div className="lp-studio" id="lp-studio">
                 <div className="lp-chat">
                   <div className="lp-chat-top lp-msg">
-                    Campagne · Démo podcast
+                    Studio · Aperçu d'un clip
                     <svg viewBox="0 0 10 6" aria-hidden="true">
                       <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
                     </svg>
@@ -585,7 +585,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   </div>
                   <div className="lp-txt">
                     <h3>Un style cohérent, à chaque clip</h3>
-                    <p>Quatre styles signature et votre logo : un seul univers, du premier au dernier mot.</p>
+                    <p>Dix styles signature et votre logo : un seul univers, du premier au dernier mot.</p>
                   </div>
                 </article>
 
@@ -600,8 +600,8 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <div className="lp-txt">
                     <h3>Du brief au fichier final</h3>
                     <p>
-                      Campagnes strictes, musique d'ambiance, SFX libres et publication Postiz : le studio va jusqu'au
-                      bout.
+                      Projets organisés (vidéos, photos, brief), musique du projet ou son tendance TikTok, SFX libres
+                      et export MP4 prêt à publier : le studio va jusqu'au bout.
                     </p>
                   </div>
                 </article>
@@ -637,7 +637,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                       <img src="/landing/clip-street.jpg" alt="Exemple de clip street" />
                     </div>
                     <div className="lp-g-foot">
-                      <span>4 styles signature</span>
+                      <span>10 styles signature</span>
                       <span className="lp-dot-btn"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6M5 2l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></span>
                     </div>
                   </div>
@@ -783,7 +783,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 <W i={1}>au clip.</W>
               </h2>
               <p className="lp-rv" style={{ "--d": 2 } as StyleVars}>
-                Ouvrez le studio, déposez votre rush ou lancez une campagne : vos clips arrivent prêts à publier.
+                Ouvrez le studio, déposez votre rush ou créez un projet : vos clips arrivent prêts à publier.
               </p>
               <div className="lp-cta-bar lp-rv" style={{ "--d": 3 } as StyleVars}>
                 <span>Studio privé · accès par code · 0 €</span>
@@ -835,16 +835,15 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     <li><Link to="/studio">Le studio</Link></li>
                     <li><Link to="/studio/campaigns">Campagnes</Link></li>
                     <li><Link to="/studio/library">Bibliothèque</Link></li>
-                    <li><Link to="/studio/publish">Publier</Link></li>
+                    <li><Link to="/studio/connect">Connexions</Link></li>
                   </ul>
                 </div>
                 <div className="lp-rv" style={{ "--d": 2 } as StyleVars}>
                   <h3>Ressources</h3>
                   <ul>
-                    <li><Ext href={`${REPO}/blob/main/docs/CAMPAGNES.md`}>Guide campagnes</Ext></li>
+                    <li><Ext href={`${REPO}/blob/main/docs/CAMPAGNES.md`}>Guide projets</Ext></li>
                     <li><Ext href={`${REPO}/blob/main/docs/CONFORMITE-IA.md`}>Conformité IA</Ext></li>
                     <li><Ext href={`${REPO}/blob/main/docs/MOTEUR-LOCAL.md`}>Moteur local</Ext></li>
-                    <li><Ext href={`${REPO}/blob/main/docs/POSTIZ.md`}>Publier avec Postiz</Ext></li>
                   </ul>
                 </div>
                 <div className="lp-rv" style={{ "--d": 3 } as StyleVars}>

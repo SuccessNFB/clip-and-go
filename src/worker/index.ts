@@ -69,7 +69,7 @@ const app = new Hono<{ Bindings: Bindings }>();
 
 
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
-const STYLES: StyleId[] = ["neon", "clean", "emerald", "street"];
+const STYLES: StyleId[] = ["neon", "clean", "emerald", "street", "terracotta", "affiche", "sky", "cinema", "violet", "comic"];
 const ENGINES: EngineId[] = ["remotion", "hyperframes", "ffmpeg"];
 
 function mapProject(r: Row, withTranscript = false): Project {
@@ -981,6 +981,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
     ? {
         strict,
         name: str(briefRaw.name).slice(0, 90) || undefined,
+        notes: str(briefRaw.notes).replace(/\s+/g, " ").trim().slice(0, 2000) || undefined,
         cpm: briefRaw.cpm != null && Number.isFinite(Number(briefRaw.cpm)) ? Number(briefRaw.cpm) : null,
         geo: Array.isArray(briefRaw.geo) ? briefRaw.geo.map((x) => String(x).slice(0, 24)).slice(0, 12) : [],
         tags: Array.isArray(briefRaw.tags) ? briefRaw.tags.map((x) => String(x).slice(0, 40)).slice(0, 15) : [],

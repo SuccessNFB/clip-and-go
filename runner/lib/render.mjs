@@ -72,6 +72,255 @@ export const STYLE_TOKENS = {
     shadeBottom: 0.74,
     titleShadow: true,
     watermark: "dark",
+    barW: 232,
+    barH: 16,
+  },
+  // ---- Nouveaux habillages : carte papier, affiche, ciel, cinéma, violet, BD ----
+  terracotta: {
+    accent: "#d8673a",
+    titleText: "#2a1a12",
+    titleCard: "#f6f0e7",
+    hl: "#d8673a",
+    activeBg: "#d8673a",
+    activeText: "#f6f0e7",
+    bar: "#2a1a12",
+    skew: 0,
+    shadeTop: 0.2,
+    shadeBottom: 0.55,
+    titleShadow: false,
+    watermark: "cream",
+    capFont: "display",
+    capCard: "#f6f0e7",
+    capCardRadius: 26,
+    capRadius: 12,
+    capInk: "#2a1a12",
+    capStroke: null,
+    capShadow: false,
+    capActiveShadow: "0 8px 0 rgba(42,26,18,.22)",
+    titleRadius: 28,
+    titleRotate: -1.2,
+    titleCardShadow: "0 16px 0 rgba(42,26,18,.24), 0 34px 60px rgba(42,26,18,.22)",
+    barW: 150,
+    barH: 10,
+  },
+  affiche: {
+    accent: "#d8673a",
+    titleText: "#2a1a12",
+    titleCard: "#f6f0e7",
+    hl: "#d8673a",
+    activeBg: "#d8673a",
+    activeText: "#f6f0e7",
+    bar: "#2a1a12",
+    skew: 0,
+    shadeTop: 0.16,
+    shadeBottom: 0.5,
+    titleShadow: false,
+    watermark: "cream",
+    capFont: "sans",
+    capWeight: 900,
+    capScale: 0.78,
+    capCard: "#f6f0e7",
+    capCardRadius: 10,
+    capRadius: 6,
+    capInk: "#2a1a12",
+    capStroke: null,
+    capShadow: false,
+    capBorder: "4px solid #2a1a12",
+    capCardShadow: "8px 8px 0 #2a1a12",
+    capRotate: -0.6,
+    capPadding: "16px 24px 20px",
+    capActiveShadow: "none",
+    capTracking: -0.5,
+    titleFamily: "sans",
+    titleWeight: 900,
+    titleUppercase: true,
+    titleTracking: -1.5,
+    titleScale: 0.8,
+    titleRadius: 8,
+    titleRotate: 0,
+    titleCardBorder: "5px solid #2a1a12",
+    titleCardShadow: "12px 12px 0 #2a1a12",
+    titleCardPad: "22px 32px 26px",
+    barW: 240,
+    barH: 14,
+    barShadow: "none",
+  },
+  sky: {
+    accent: "#7fa9cf",
+    titleText: "#2a1a12",
+    titleCard: "#a9c6e6",
+    hl: "#b5461f",
+    activeBg: "#2a1a12",
+    activeText: "#f6f0e7",
+    bar: "#f6f0e7",
+    skew: 0,
+    shadeTop: 0.16,
+    shadeBottom: 0.5,
+    titleShadow: false,
+    watermark: "cream",
+    capFont: "display",
+    capCard: "#f6f0e7",
+    capCardRadius: 30,
+    capRadius: 99,
+    capInk: "#2a1a12",
+    capStroke: null,
+    capShadow: false,
+    capActiveShadow: "0 8px 0 rgba(42,26,18,.2)",
+    titleRadius: 34,
+    titleRotate: 1.1,
+    titleCardShadow: "0 18px 0 rgba(42,26,18,.16), 0 34px 60px rgba(42,26,18,.2)",
+    barW: 120,
+    barH: 10,
+  },
+  cinema: {
+    accent: "#e7c48d",
+    titleText: "#f7efe2",
+    titleCard: null,
+    hl: "#e7c48d",
+    activeBg: "#e7c48d",
+    activeText: "#20130c",
+    bar: null,
+    skew: 0,
+    shadeTop: 0.52,
+    shadeBottom: 0.82,
+    titleShadow: true,
+    watermark: "dark",
+    capFont: "sans",
+    capWeight: 600,
+    capScale: 0.8,
+    capInk: "#f7efe2",
+    capStroke: null,
+    capShadow: true,
+    capActiveShadow: "none",
+    capTracking: 1.5,
+    titleTracking: 4,
+  },
+  violet: {
+    accent: "#b9a3ff",
+    titleText: "#ffffff",
+    titleCard: null,
+    hl: "#b9a3ff",
+    activeBg: "#b9a3ff",
+    activeText: "#170f2e",
+    bar: "#b9a3ff",
+    skew: 0,
+    shadeTop: 0.5,
+    shadeBottom: 0.78,
+    titleShadow: true,
+    watermark: "dark",
+    capFont: "display",
+    capInk: "#ffffff",
+    capStroke: "#140b2c",
+    capShadow: true,
+    capRadius: 16,
+    capActiveShadow: "0 10px 0 rgba(10,4,26,.45)",
+  },
+  comic: {
+    accent: "#ffd23f",
+    titleText: "#111111",
+    titleCard: "#ffd23f",
+    hl: "#e8482a",
+    activeBg: "#111111",
+    activeText: "#ffd23f",
+    bar: null,
+    skew: 0,
+    shadeTop: 0.12,
+    shadeBottom: 0.42,
+    titleShadow: false,
+    watermark: "cream",
+    capFont: "sans",
+    capWeight: 900,
+    capScale: 0.76,
+    capInk: "#ffffff",
+    capStroke: "#111111",
+    capShadow: true,
+    capRadius: 10,
+    capActiveShadow: "8px 8px 0 #111111",
+    capTracking: -0.5,
+    titleFamily: "sans",
+    titleWeight: 900,
+    titleUppercase: true,
+    titleTracking: -1,
+    titleScale: 0.78,
+    titleRadius: 12,
+    titleRotate: -2,
+    titleCardBorder: "8px solid #111111",
+    titleCardShadow: "14px 14px 0 #111111",
+    titleCardPad: "20px 30px 24px",
+  },
+};
+
+// Couleur de texte lisible sur chaque accent (badges, pastilles du filigrane).
+const ON_ACCENT = {
+  neon: "#08090c",
+  clean: "#08090c",
+  emerald: "#04140f",
+  street: "#120b06",
+  terracotta: "#f6f0e7",
+  affiche: "#f6f0e7",
+  sky: "#12222f",
+  cinema: "#20130c",
+  violet: "#170f2e",
+  comic: "#111111",
+};
+for (const k of Object.keys(STYLE_TOKENS)) STYLE_TOKENS[k].onAccent = ON_ACCENT[k];
+
+/** Décor propre à chaque nouvel habillage (HyperFrames : HTML + CSS injectés dans la composition). */
+export const STYLE_DECOR = {
+  terracotta: {
+    html: `<div class="dc dc-tc-sun" data-in="0.05"></div><div class="dc dc-tc-ring" data-in="0.15"></div><div class="dc dc-tc-sky" data-in="0.1"></div><div class="dc dc-tc-strip" data-in="0.22"></div>`,
+    css: `.dc{position:absolute;pointer-events:none;z-index:6;}
+.dc[data-in]{opacity:var(--e,0);}
+.dc.dc-tc-sun{right:-80px;top:520px;width:300px;height:300px;border-radius:50%;background:#d8673a;opacity:calc(var(--e,0) * .96);transform:translateX(calc((1 - var(--e,0)) * 150px));}
+.dc.dc-tc-ring{right:36px;top:602px;width:140px;height:140px;border-radius:50%;border:16px solid rgba(246,240,231,.92);transform:translateX(calc((1 - var(--e,0)) * 150px));}
+.dc.dc-tc-sky{left:-70px;bottom:540px;width:220px;height:220px;border-radius:50%;background:#a9c6e6;opacity:calc(var(--e,0) * .95);transform:translateX(calc((1 - var(--e,0)) * -150px));}
+.dc.dc-tc-strip{left:54px;bottom:158px;width:132px;height:10px;border-radius:99px;background:#f6f0e7;transform:translateY(calc((1 - var(--e,0)) * 30px));}`,
+  },
+  affiche: {
+    html: `<div class="dc dc-af-frame"></div><div class="dc dc-af-rule t" data-in="0.1"></div><div class="dc dc-af-rule b" data-in="0.18"></div><div class="dc dc-af-sq s1" data-in="0.08"></div><div class="dc dc-af-sq s2" data-in="0.16"></div>`,
+    css: `.dc{position:absolute;pointer-events:none;z-index:6;}
+.dc[data-in]{opacity:var(--e,0);}
+.dc.dc-af-frame{inset:26px;border:8px solid #f6f0e7;outline:3px solid #2a1a12;outline-offset:-11px;border-radius:4px;}
+.dc.dc-af-sq{width:74px;height:74px;background:#d8673a;}
+.dc.dc-af-sq.s1{left:26px;top:26px;transform:translate(-50%,-50%) scale(var(--e,0));}
+.dc.dc-af-sq.s2{right:26px;bottom:26px;transform:translate(50%,50%) scale(var(--e,0));}
+.dc.dc-af-rule{left:26px;right:26px;height:10px;background:#d8673a;transform-origin:left center;transform:scaleX(var(--e,0));}
+.dc.dc-af-rule.t{top:26px;}
+.dc.dc-af-rule.b{bottom:26px;transform-origin:right center;}`,
+  },
+  sky: {
+    html: `<div class="dc dc-sk-sun" data-in="0.05"></div><div class="dc dc-sk-c1" data-in="0.12"></div><div class="dc dc-sk-c2" data-in="0.2"></div>`,
+    css: `.dc{position:absolute;pointer-events:none;z-index:6;}
+.dc[data-in]{opacity:var(--e,0);}
+.dc.dc-sk-sun{right:44px;top:250px;width:150px;height:150px;border-radius:50%;background:#f6f0e7;box-shadow:0 0 0 22px rgba(246,240,231,.28), 0 18px 40px rgba(42,26,18,.18);transform:translateY(calc((1 - var(--e,0)) * -40px)) scale(calc(.6 + .4 * var(--e,0)));}
+.dc.dc-sk-c1{left:40px;bottom:470px;width:150px;height:46px;border-radius:99px;background:#a9c6e6;box-shadow:38px -24px 0 6px #a9c6e6, 84px -8px 0 -4px #a9c6e6;transform:translateX(calc((1 - var(--e,0)) * -120px));}
+.dc.dc-sk-c2{right:60px;bottom:610px;width:110px;height:36px;border-radius:99px;background:rgba(246,240,231,.92);box-shadow:30px -18px 0 4px rgba(246,240,231,.92);transform:translateX(calc((1 - var(--e,0)) * 120px));}`,
+  },
+  cinema: {
+    html: `<div class="dc dc-cn-top"><i></i></div><div class="dc dc-cn-bot"><i></i></div>`,
+    css: `.dc{position:absolute;pointer-events:none;z-index:8;}
+.dc.dc-cn-top{left:0;right:0;top:0;height:42px;background:linear-gradient(180deg,#0c0705,#0c0705 78%,rgba(12,7,5,0));}
+.dc.dc-cn-top i{position:absolute;left:54px;right:54px;bottom:6px;height:2px;background:#e7c48d;opacity:.8;}
+.dc.dc-cn-bot{left:0;right:0;bottom:0;height:56px;background:linear-gradient(0deg,#0c0705,#0c0705 62%,rgba(12,7,5,0));}
+.dc.dc-cn-bot i{position:absolute;left:54px;right:54px;top:10px;height:2px;background:#e7c48d;opacity:.8;}`,
+  },
+  violet: {
+    html: `<div class="dc dc-vi-g1" data-in="0.05"></div><div class="dc dc-vi-g2" data-in="0.15"></div><div class="dc dc-vi-ring" data-in="0.18"></div><div class="dc dc-vi-ring r2" data-in="0.26"></div>`,
+    css: `.dc{position:absolute;pointer-events:none;z-index:6;}
+.dc[data-in]{opacity:var(--e,0);}
+.dc.dc-vi-g1{left:-160px;top:-140px;width:620px;height:620px;border-radius:50%;background:radial-gradient(circle at 50% 50%, rgba(185,163,255,.85), rgba(185,163,255,0) 68%);opacity:calc(var(--e,0) * .8);transform:scale(calc(.7 + .3 * var(--e,0)));}
+.dc.dc-vi-g2{right:-180px;bottom:320px;width:560px;height:560px;border-radius:50%;background:radial-gradient(circle at 50% 50%, rgba(240,166,255,.7), rgba(240,166,255,0) 68%);opacity:calc(var(--e,0) * .8);transform:scale(calc(.7 + .3 * var(--e,0)));}
+.dc.dc-vi-ring{right:56px;top:290px;width:92px;height:92px;border-radius:50%;border:6px solid #b9a3ff;box-shadow:0 0 26px rgba(185,163,255,.65);transform:scale(calc(.5 + .5 * var(--e,0)));}
+.dc.dc-vi-ring.r2{right:118px;top:412px;width:38px;height:38px;border:4px solid #f0a6ff;}`,
+  },
+  comic: {
+    html: `<div class="dc dc-co-frame"></div><div class="dc dc-co-dots" data-in="0.06"></div><div class="dc dc-co-burst" data-in="0.14"><b>!</b></div>`,
+    css: `.dc{position:absolute;pointer-events:none;z-index:6;}
+.dc[data-in]{opacity:var(--e,0);}
+.dc.dc-co-frame{inset:0;border:14px solid #111111;}
+.dc.dc-co-dots{right:0;top:0;width:300px;height:420px;background-image:radial-gradient(#ffd23f 36%, transparent 38%);background-size:26px 26px;opacity:calc(var(--e,0) * .9);-webkit-mask-image:linear-gradient(215deg,#000 0%, transparent 72%);mask-image:linear-gradient(215deg,#000 0%, transparent 72%);transform:translate(calc((1 - var(--e,0)) * 80px), calc((1 - var(--e,0)) * -80px));}
+.dc.dc-co-burst{left:46px;bottom:480px;width:136px;height:136px;background:#ffd23f;clip-path:polygon(50% 0%,61% 21%,83% 12%,80% 36%,100% 50%,80% 64%,83% 88%,61% 79%,50% 100%,39% 79%,17% 88%,20% 64%,0% 50%,20% 36%,17% 12%,39% 21%);display:flex;align-items:center;justify-content:center;transform:rotate(calc((1 - var(--e,0)) * -40deg + 8deg)) scale(calc(.4 + .6 * var(--e,0)));}
+.dc.dc-co-burst b{font-family:'Inter',sans-serif;font-weight:900;font-size:64px;color:#111111;line-height:1;transform:rotate(8deg);}`,
   },
 };
 
@@ -443,7 +692,9 @@ export function buildTitleHtml(hook) {
 // ---------------------------------------------------------------------------
 
 export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout }) {
-  const tok = STYLE_TOKENS[styleId] || STYLE_TOKENS.neon;
+  const sid = styleId in STYLE_TOKENS ? styleId : "neon";
+  const tok = STYLE_TOKENS[sid];
+  const deco = STYLE_DECOR[sid] || null;
   const D = Number(duration.toFixed(3));
   const title = buildTitleHtml(hook || "");
   const showTitle = options.hook !== false && Boolean(hook);
@@ -454,24 +705,48 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
   const captionsBottom = layout === "cover" ? 430 : 330;
   const wmTop = layout === "cover" ? 64 : 46;
 
+  // Typographie du titre (Anton par défaut, Inter 900 pour les styles « affiche »).
+  const titleFamily = tok.titleFamily === "sans" ? "'Inter',sans-serif" : "'Anton',sans-serif";
+  const titleWeight = tok.titleWeight ?? (tok.titleFamily === "sans" ? 900 : 400);
+  const titleSize = Math.max(40, Math.round(title.fontSize * (tok.titleScale ?? 1)));
+  const titleTracking = tok.titleTracking ?? 0.5;
+  const titleUpper = tok.titleUppercase ? "text-transform:uppercase;" : "";
+  const titleShadowCss = tok.titleShadow ? "text-shadow:0 8px 0 rgba(0,0,0,.55),0 0 38px rgba(0,0,0,.55);" : "";
+  const titleSkewCss = tok.skew ? `transform:skewX(${tok.skew}deg);` : "";
+  const titleRadius = tok.titleRadius ?? 22;
+  const titleRotate = tok.titleRotate ?? (tok.titleCard ? -1.2 : 0);
+  const titlePad = tok.titleCardPad ?? "24px 34px 32px";
   const titleCardCss = tok.titleCard
-    ? `#titleCard{display:inline-block;padding:24px 34px 32px;border-radius:22px;background:${tok.titleCard};box-shadow:0 16px 0 rgba(0,0,0,.28);transform:rotate(-1.2deg);}`
-    : `#titleCard{display:inline-block;padding:0 12px;}`;
-  const titleInnerCss = tok.titleCard
-    ? `#titleInner{font-family:'Anton',sans-serif;font-size:${title.fontSize}px;line-height:.98;text-align:center;color:${tok.titleText};letter-spacing:.5px;}`
-    : `#titleInner{font-family:'Anton',sans-serif;font-size:${title.fontSize}px;line-height:.98;text-align:center;color:${tok.titleText};letter-spacing:.5px;text-shadow:0 8px 0 rgba(0,0,0,.55),0 0 38px rgba(0,0,0,.55);transform:skewX(${tok.skew}deg);}`;
+    ? `#titleCard{display:inline-block;padding:${titlePad};border-radius:${titleRadius}px;background:${tok.titleCard};${tok.titleCardBorder ? `border:${tok.titleCardBorder};` : ""}box-shadow:${tok.titleCardShadow ?? "0 16px 0 rgba(0,0,0,.28)"};transform:rotate(${titleRotate}deg);}`
+    : `#titleCard{display:inline-block;padding:0 12px;${titleRotate ? `transform:rotate(${titleRotate}deg);` : ""}}`;
+  const titleInnerCss = `#titleInner{font-family:${titleFamily};font-weight:${titleWeight};font-size:${titleSize}px;line-height:.98;text-align:center;color:${tok.titleText};letter-spacing:${titleTracking}px;${titleUpper}${titleShadowCss}${titleSkewCss}}`;
+  const barW = tok.barW ?? (sid === "street" ? 232 : 152);
+  const barH = tok.barH ?? (sid === "street" ? 16 : 12);
   const barCss = tok.bar
-    ? `#titleBar{width:${styleId === "street" ? 230 : 150}px;height:${styleId === "street" ? 16 : 12}px;border-radius:8px;background:${tok.bar};margin:18px auto 0;box-shadow:0 6px 0 rgba(0,0,0,.35);}`
+    ? `#titleBar{width:${barW}px;height:${barH}px;border-radius:${Math.min(8, Math.round(barH / 2))}px;background:${tok.bar};margin:18px auto 0;box-shadow:${tok.barShadow ?? "0 6px 0 rgba(0,0,0,.35)"};}`
     : `#titleBar{display:none;}`;
   const wmCss =
     tok.watermark === "cream"
-      ? `#wm{background:rgba(21,19,15,.86);color:#f4ead8;} #wm .wmMark{background:${tok.accent};color:#fff;}`
-      : `#wm{background:rgba(0,0,0,.46);color:#fff;} #wm .wmMark{background:${tok.accent};color:#08090c;}`;
+      ? `#wm{background:rgba(21,19,15,.86);color:#f4ead8;} #wm .wmMark{background:${tok.accent};color:${tok.onAccent || "#ffffff"};}`
+      : `#wm{background:rgba(0,0,0,.46);color:#fff;} #wm .wmMark{background:${tok.accent};color:${tok.onAccent || "#08090c"};}`;
+
+  // Sous-titres : police, carte, contour et pastille du mot actif pilotés par le style.
+  const capFamily = tok.capFont === "sans" ? "'Inter',sans-serif" : "'Anton',sans-serif";
+  const capWeight = tok.capWeight ?? (tok.capFont === "sans" ? 800 : 400);
+  const capInk = tok.capInk || "#ffffff";
+  const capStrokeCss = tok.capStroke ? `-webkit-text-stroke:10px ${tok.capStroke};paint-order:stroke fill;` : "";
+  const capTextShadowCss = tok.capShadow === false ? "" : "text-shadow:0 10px 24px rgba(0,0,0,.55);";
+  const capWordRadius = tok.capRadius ?? 14;
+  const capCardCss = tok.capCard
+    ? `background:${tok.capCard};padding:${tok.capPadding ?? "16px 22px 20px"};border-radius:${tok.capCardRadius ?? 24}px;${tok.capBorder ? `border:${tok.capBorder};` : ""}${tok.capCardShadow ? `box-shadow:${tok.capCardShadow};` : ""}${tok.capRotate ? `transform:rotate(${tok.capRotate}deg);` : ""}`
+    : "padding:0;";
+  const capBoxFontCss = `font-family:${capFamily};font-weight:${capWeight};letter-spacing:${tok.capTracking ?? 0.5}px;`;
 
   const data = {
     duration: D,
     groups,
     titleFont: title.fontSize,
+    capScale: tok.capScale ?? 1,
   };
 
   return `<!doctype html>
@@ -483,7 +758,9 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
 <script src="assets/gsap.min.js"></script>
 <style>
 @font-face{font-family:'Anton';src:url('assets/anton.woff2') format('woff2');font-weight:400;font-style:normal;font-display:block;}
+@font-face{font-family:'Inter';src:url('assets/inter-600.woff2') format('woff2');font-weight:600;font-style:normal;font-display:block;}
 @font-face{font-family:'Inter';src:url('assets/inter-800.woff2') format('woff2');font-weight:800;font-style:normal;font-display:block;}
+@font-face{font-family:'Inter';src:url('assets/inter-900.woff2') format('woff2');font-weight:900;font-style:normal;font-display:block;}
 *{box-sizing:border-box;}
 html,body{margin:0;padding:0;width:1080px;height:1920px;overflow:hidden;background:#000;}
 #cdg-root{position:relative;width:1080px;height:1920px;overflow:hidden;background:#000;font-family:'Inter',sans-serif;}
@@ -502,12 +779,13 @@ ${titleInnerCss}
 #titleInner .hl{color:${tok.hl};}
 ${barCss}
 #capWrap{position:absolute;left:0;right:0;bottom:${captionsBottom}px;display:flex;justify-content:center;padding:0 40px;z-index:35;opacity:0;}
-#capBox{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;font-family:'Anton',sans-serif;font-weight:400;font-size:84px;line-height:1.02;text-align:center;text-transform:uppercase;letter-spacing:.5px;max-width:1000px;}
-#capBox .w{display:inline-block;color:#ffffff;-webkit-text-stroke:10px #000000;paint-order:stroke fill;text-shadow:0 10px 24px rgba(0,0,0,.55);padding:4px 10px 8px;margin:2px 3px;transform-origin:50% 60%;will-change:transform;border-radius:14px;}
-#capBox .w.on{background:${tok.activeBg};color:${tok.activeText};-webkit-text-stroke:0px transparent;text-shadow:none;box-shadow:0 10px 0 rgba(0,0,0,.3);padding:4px 18px 8px;}
+#capBox{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;${capBoxFontCss}font-size:84px;line-height:1.02;text-align:center;text-transform:uppercase;max-width:1000px;${capCardCss}}
+#capBox .w{display:inline-block;color:${capInk};${capStrokeCss}${capTextShadowCss}padding:4px 10px 8px;margin:2px 3px;transform-origin:50% 60%;will-change:transform;border-radius:${capWordRadius}px;}
+#capBox .w.on{background:${tok.activeBg};color:${tok.activeText};-webkit-text-stroke:0px transparent;text-shadow:none;box-shadow:${tok.capActiveShadow === "none" ? "none" : (tok.capActiveShadow ?? "0 10px 0 rgba(0,0,0,.3)")};padding:4px 18px 8px;}
 #progress{position:absolute;left:0;right:0;bottom:0;height:12px;background:rgba(255,255,255,.18);z-index:60;}
 #progFill{display:block;height:100%;width:0;background:${tok.accent};}
 #safe{display:none;}
+${deco ? deco.css : ""}
 </style>
 </head>
 <body>
@@ -515,6 +793,7 @@ ${barCss}
   <video id="bgvideo" class="clip" src="assets/base.mp4" playsinline data-start="0" data-duration="${D}" data-track-index="0" data-has-audio="true" data-volume="1"></video>
   <div id="shade" class="clip" data-start="0" data-duration="${D}" data-track-index="1"></div>
   <div id="ui" class="clip" data-start="0" data-duration="${D}" data-track-index="2">
+    ${deco ? deco.html : ""}
     ${showWatermark ? `<div id="wm"><span class="wmMark">C&amp;G</span><span>CLIP &amp; GO <em>by SuccessNFB</em></span></div>` : ""}
     ${showTitle ? `<div id="titleWrap"><div id="titleCard"><div id="titleInner">${title.html}</div><div id="titleBar"></div></div></div>` : ""}
     ${showCaptions ? `<div id="capWrap"><div id="capBox"></div></div>` : ""}
@@ -533,6 +812,7 @@ window.__timelines = window.__timelines || {};
   var capBox = document.getElementById("capBox");
   var currentGroup = -2;
   var wordEls = [];
+  var decoEls = [].slice.call(document.querySelectorAll("[data-in]"));
 
   function clamp01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
   function easeOut(x) { x = clamp01(x); return 1 - Math.pow(1 - x, 3); }
@@ -547,7 +827,7 @@ window.__timelines = window.__timelines || {};
     var len = 0;
     for (var k = 0; k < g.words.length; k++) len += g.words[k].t.length;
     var fs = len > 30 ? 62 : len > 23 ? 70 : len > 16 ? 78 : 86;
-    capBox.style.fontSize = fs + "px";
+    capBox.style.fontSize = Math.round(fs * (DATA.capScale || 1)) + "px";
     for (var i = 0; i < g.words.length; i++) {
       var el = document.createElement("span");
       el.className = "w";
@@ -560,6 +840,11 @@ window.__timelines = window.__timelines || {};
   function render(t) {
     t = Math.max(0, Math.min(DATA.duration, t));
     if (PROG) PROG.style.width = (Math.min(1, t / DATA.duration) * 100).toFixed(2) + "%";
+    for (var di = 0; di < decoEls.length; di++) {
+      var de = decoEls[di];
+      var dd = parseFloat(de.getAttribute("data-in")) || 0;
+      de.style.setProperty("--e", easeOut(clamp01((t - dd) / 0.55)).toFixed(3));
+    }
     if (TITLE_ON && titleWrap) {
       var e = easeOut(clamp01(t / 0.42));
       titleWrap.style.opacity = String(clamp01(t / 0.24));
@@ -612,7 +897,9 @@ window.__timelines = window.__timelines || {};
 
 async function copyFontsAndScripts(assetsDir) {
   await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/anton/files/anton-latin-400-normal.woff2"), path.join(assetsDir, "anton.woff2"));
+  await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/inter/files/inter-latin-600-normal.woff2"), path.join(assetsDir, "inter-600.woff2"));
   await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/inter/files/inter-latin-800-normal.woff2"), path.join(assetsDir, "inter-800.woff2"));
+  await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/inter/files/inter-latin-900-normal.woff2"), path.join(assetsDir, "inter-900.woff2"));
   await copyFile(path.join(RUNNER_DIR, "node_modules/gsap/dist/gsap.min.js"), path.join(assetsDir, "gsap.min.js"));
 }
 
@@ -754,7 +1041,11 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
           styleId: styleId in STYLE_TOKENS ? styleId : "neon",
           tokens: STYLE_TOKENS[styleId] || STYLE_TOKENS.neon,
           layout,
-          title: buildTitleData(clip.hook || clip.title || ""),
+          title: (() => {
+            const td = buildTitleData(clip.hook || clip.title || "");
+            const tok = STYLE_TOKENS[styleId] || STYLE_TOKENS.neon;
+            return { ...td, fontSize: Math.max(40, Math.round(td.fontSize * (tok.titleScale ?? 1))) };
+          })(),
           hook: String(clip.hook || clip.title || ""),
           groups,
           options: options || {},

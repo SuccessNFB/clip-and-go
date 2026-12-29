@@ -6,13 +6,17 @@ import { Icon, Logo } from "../lib/ui";
 import type { StatusInfo } from "../shared/types";
 
 const NAV = [
-  { to: "/studio", label: "Créer", icon: "sparkles", end: true },
-  { to: "/studio/campaigns", label: "Campagnes", icon: "layers" },
-  { to: "/studio/projects", label: "Projets", icon: "folder" },
+  { to: "/studio", label: "Accueil", icon: "home", end: true },
+  { to: "/studio/create", label: "Créer", icon: "sparkles" },
+  { to: "/studio/campaigns", label: "Projets", icon: "layers" },
+  { to: "/studio/projects", label: "Rendus", icon: "folder" },
   { to: "/studio/library", label: "Bibliothèque", icon: "film" },
-  { to: "/studio/publish", label: "Publier", icon: "calendar" },
   { to: "/studio/connect", label: "Connexions", icon: "plug" },
 ];
+
+// Barre mobile : six entrées lisibles. L'accueil (tableau de bord) reste accessible par le logo
+// en haut à gauche ; Connexions reste dans la barre latérale desktop et le tiroir du dashboard.
+const MOBILE_NAV = NAV.filter((n) => n.to !== "/studio");
 
 export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
   const [status, setStatus] = useState<StatusInfo | null>(null);
@@ -127,10 +131,10 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
 
       <div className="studio-main">
         <header className="studio-top">
-          <Link to="/" className="studio-top-logo">
+          <Link to="/studio" className="studio-top-logo" aria-label="Tableau de bord">
             <Logo />
           </Link>
-          <Link to="/studio" className="btn btn-primary btn-sm">
+          <Link to="/studio/create" className="btn btn-primary btn-sm">
             <Icon name="plus" size={15} /> Nouveau
           </Link>
         </header>
@@ -140,7 +144,7 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
       </div>
 
       <nav className="mobile-nav" aria-label="Navigation mobile">
-        {NAV.map((n) => (
+        {MOBILE_NAV.map((n) => (
           <NavLink key={n.to} to={n.to} end={n.end} className={({ isActive }) => `mob-link ${isActive ? "active" : ""}`}>
             <Icon name={n.icon} size={20} />
             <span>{n.label}</span>

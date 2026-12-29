@@ -50,11 +50,11 @@ export default function ProjectsPage() {
     <div className="page">
       <div className="page-head">
         <div>
-          <span className="kicker">Studio · Projets</span>
-          <h1 className="page-title">Vos projets</h1>
+          <span className="kicker">Studio · Rendus</span>
+          <h1 className="page-title">Vos rendus</h1>
           <p className="page-sub">Suivez le traitement, ouvrez vos clips et relancez un rendu en un clic.</p>
         </div>
-        <Link to="/studio" className="btn btn-primary">
+        <Link to="/studio/create" className="btn btn-primary">
           <Icon name="plus" size={17} /> Nouveau projet
         </Link>
       </div>
@@ -78,7 +78,7 @@ export default function ProjectsPage() {
           </span>
           <h2>Aucun projet pour le moment</h2>
           <p>Collez un lien vidéo ou importez un fichier pour générer vos premiers clips.</p>
-          <Link to="/studio" className="btn btn-primary">
+          <Link to="/studio/create" className="btn btn-primary">
             <Icon name="sparkles" size={17} /> Créer mon premier clip
           </Link>
         </div>

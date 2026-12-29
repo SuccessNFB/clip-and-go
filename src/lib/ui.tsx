@@ -7,6 +7,8 @@ import type { ClipStatus, PlatformId, StyleId } from "../shared/types";
 
 const ICONS: Record<string, string> = {
   sparkles: "M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Zm6.5 10.5.9 2.4 2.4.9-2.4.9-.9 2.4-.9-2.4-2.4-.9 2.4-.9.9-2.4Z",
+  home: "M3 10.5 12 3l9 7.5V21h-6v-6H9v6H3V10.5Z",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14Zm9 3-4.2-4.2",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z",
   film: "M3 5h18v14H3V5Zm0 4h18M3 15h18M8 5v14m8-14v14",
   calendar: "M4 5h16v15H4V5Zm0 5h16M8 3v4m8-4v4",
@@ -68,9 +70,10 @@ export function Logo({ compact = false, light = false }: { compact?: boolean; li
   return (
     <span className={`logo ${light ? "logo-light" : ""}`}>
       <span className="logo-mark" aria-hidden="true">
-        <svg viewBox="0 0 32 32" width="30" height="30">
-          <rect x="2" y="2" width="28" height="28" rx="8" fill="#d4ff3f" />
-          <path d="M12 10.5 21.5 16 12 21.5v-11Z" fill="#07080b" />
+        <svg viewBox="0 0 40 40" width="30" height="30">
+          <rect width="40" height="40" rx="13" fill="#3b2116" />
+          <path d="M15.8 12.3 28.6 20l-12.8 7.7V12.3Z" fill="#f6f0e7" />
+          <circle cx="31.2" cy="9" r="4" fill="#d8673a" stroke="#f6f0e7" strokeWidth="1.4" />
         </svg>
       </span>
       {!compact && (
@@ -207,22 +210,12 @@ export function PlatformTag({ platform }: { platform?: PlatformId | string }) {
   return <span className={`platform-tag pt-${cls}`}>{label}</span>;
 }
 
-export function StyleSwatch({ styleId, size = 44 }: { styleId: StyleId; size?: number }) {
-  const map: Record<string, { bg: string; a: string; t: string }> = {
-    neon: { bg: "#0b0c10", a: "#d4ff3f", t: "#ffffff" },
-    clean: { bg: "#f4ead8", a: "#ff5a36", t: "#15130f" },
-    emerald: { bg: "#071612", a: "#34e3a0", t: "#ffffff" },
-    street: { bg: "#140c06", a: "#ff8a1f", t: "#fff6ea" },
-  };
-  const s = map[styleId] || map.neon;
+/** Tuile de style aux couleurs de la landing (crème, « Aa » encre, point terre cuite). */
+export function StyleSwatch({ size = 44 }: { styleId?: StyleId; size?: number }) {
   return (
-    <span
-      className="style-swatch"
-      style={{ width: size, height: size, background: s.bg, borderColor: s.a }}
-      aria-hidden="true"
-    >
-      <span style={{ background: s.a }} />
-      <b style={{ color: s.t }}>Aa</b>
+    <span className="style-swatch" style={{ width: size, height: size, fontSize: Math.max(11, Math.round(size * 0.42)) }} aria-hidden="true">
+      <b>Aa</b>
+      <span />
     </span>
   );
 }

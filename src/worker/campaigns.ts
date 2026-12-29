@@ -21,7 +21,7 @@ import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 import { ghHeaders, githubRepo } from "./github";
 
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
-const STYLES: StyleId[] = ["neon", "clean", "emerald", "street"];
+const STYLES: StyleId[] = ["neon", "clean", "emerald", "street", "terracotta", "affiche", "sky", "cinema", "violet", "comic"];
 const ENGINES: EngineId[] = ["remotion", "hyperframes", "ffmpeg"];
 const UPLOAD_FOLDERS: CampaignFolder[] = ["raw", "refs", "proofs"];
 const VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
@@ -74,7 +74,7 @@ export function slugifyCampaign(name: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 40)
     .replace(/-+$/g, "");
-  return s || "campagne";
+  return s || "projet";
 }
 
 async function uniqueSlug(env: Env, base: string): Promise<string> {
@@ -102,6 +102,7 @@ function mapCampaign(r: Row): Campaign {
     folder: `campaigns/${String(r.slug)}`,
     filesCount: r.files_count != null ? Number(r.files_count) : undefined,
     rawVideos: r.raw_videos != null ? Number(r.raw_videos) : undefined,
+    rawPhotos: r.raw_photos != null ? Number(r.raw_photos) : undefined,
     createdAt: Number(r.created_at ?? 0),
     updatedAt: Number(r.updated_at ?? 0),
   };
@@ -252,6 +253,7 @@ function normalizeBriefInput(
 
   const logo = has("logo") ? sanitizeRelPath(input.logo) : prev ? prev.logo : "";
   const music = has("music") ? sanitizeRelPath(input.music) : prev ? prev.music : "";
+  const notes = has("notes") ? str(input.notes).trim().slice(0, 2000) : prev?.notes ?? "";
 
   let driveUrl = prev ? prev.driveUrl : "";
   if (has("driveUrl")) {
@@ -293,6 +295,7 @@ function normalizeBriefInput(
     version: 1,
     slug: meta.slug,
     name: meta.name,
+    notes,
     createdAt: meta.createdAt,
     updatedAt: meta.updatedAt,
     strict,
@@ -371,7 +374,8 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const { results } = await c.env.DB.prepare(
       `SELECT c.*,
         (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready') AS files_count,
-        (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready' AND f.folder = 'raw' AND f.kind = 'video') AS raw_videos
+        (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready' AND f.folder = 'raw' AND f.kind = 'video') AS raw_videos,
+        (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready' AND f.folder = 'raw' AND f.kind = 'image' AND f.name != COALESCE(json_extract(c.brief, '$.logo'), '')) AS raw_photos
        FROM campaigns c ORDER BY c.created_at DESC LIMIT 60`,
     ).all<Row>();
     return json({
@@ -402,7 +406,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       .bind(id, slug, name, JSON.stringify(brief), now, now)
       .run();
     const row = await getCampaignRow(env, id);
-    const campaign: Campaign = { ...mapCampaign(row || {}), brief, filesCount: 0, rawVideos: 0 };
+    const campaign: Campaign = { ...mapCampaign(row || {}), brief, filesCount: 0, rawVideos: 0, rawPhotos: 0 };
     return json({ campaign }, 201);
   });
 
@@ -523,7 +527,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
           ? "images (JPG, PNG, WEBP)"
           : folder === "refs"
             ? "images et vidéos"
-            : "vidéos, images ou audio";
+            : "vidéos, images (JPG, PNG, WEBP, GIF) ou audio (MP3, WAV, M4A, AAC, OGG, FLAC)";
       return error(`Type de fichier non accepté dans ${folder}/ : ${allowed}.`);
     }
     const rawSize = Number(body.size);
@@ -687,13 +691,13 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       .first<Row>();
     if (activeGen) return error("Une génération est déjà en cours pour cette campagne.", 409);
 
-    const rawVideo = await env.DB.prepare(
-      "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1",
+    const rawMedia = await env.DB.prepare(
+      "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind IN ('video', 'image') AND status = 'ready' LIMIT 1",
     )
       .bind(id)
       .first<Row>();
-    if (!rawVideo) {
-      return error("Le dossier raw/ ne contient aucune vidéo. Glissez au moins un rush vidéo dans raw/ avant de générer.");
+    if (!rawMedia) {
+      return error("Ce projet ne contient ni vidéo ni photo. Glissez au moins une vidéo ou une photo avant de créer les clips.");
     }
 
     const active = await env.DB.prepare(

@@ -1,10 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
-import { Icon, useToast } from "../lib/ui";
+import { Icon } from "../lib/ui";
 import ClipCard from "../components/ClipCard";
 import ClipModal from "../components/ClipModal";
-import ScheduleModal from "../components/ScheduleModal";
 import type { Clip, ClipWithProject } from "../shared/types";
 
 const FILTERS = [
@@ -15,13 +14,11 @@ const FILTERS = [
 ];
 
 export default function LibraryPage() {
-  const toast = useToast();
   const [clips, setClips] = useState<ClipWithProject[] | null>(null);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState("all");
   const [sort, setSort] = useState<"recent" | "score">("recent");
   const [selected, setSelected] = useState<ClipWithProject | null>(null);
-  const [scheduling, setScheduling] = useState<ClipWithProject | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -60,9 +57,9 @@ export default function LibraryPage() {
         <div>
           <span className="kicker">Studio · Bibliothèque</span>
           <h1 className="page-title">Tous vos clips</h1>
-          <p className="page-sub">Retrouvez chaque clip rendu, ajustez sa légende et publiez-le sur vos réseaux.</p>
+          <p className="page-sub">Retrouvez chaque clip rendu, ajustez son titre et sa légende, puis téléchargez le MP4.</p>
         </div>
-        <Link to="/studio" className="btn btn-primary">
+        <Link to="/studio/create" className="btn btn-primary">
           <Icon name="plus" size={17} /> Nouveau projet
         </Link>
       </div>
@@ -108,36 +105,22 @@ export default function LibraryPage() {
           <h2>{total === 0 ? "Votre bibliothèque est vide" : "Aucun clip pour ce filtre"}</h2>
           <p>
             {total === 0
-              ? "Lancez un premier projet : dès que le rendu est terminé, chaque clip apparaît ici, prêt à être téléchargé ou programmé."
+              ? "Lancez un premier projet : dès que le rendu est terminé, chaque clip apparaît ici, prêt à être téléchargé."
               : "Changez de filtre ou créez un nouveau projet sur une autre plateforme."}
           </p>
-          <Link to="/studio" className="btn btn-primary">
+          <Link to="/studio/create" className="btn btn-primary">
             <Icon name="sparkles" size={17} /> Créer des clips
           </Link>
         </div>
       ) : (
         <div className="clip-grid">
           {shown.map((c) => (
-            <ClipCard key={c.id} clip={c} onOpen={setSelected} onSchedule={setScheduling} />
+            <ClipCard key={c.id} clip={c} onOpen={setSelected} />
           ))}
         </div>
       )}
 
-      <ClipModal
-        clip={selected}
-        onClose={() => setSelected(null)}
-        onUpdated={onUpdated}
-        onSchedule={(c) => {
-          setSelected(null);
-          setScheduling(c);
-        }}
-        onDeleted={onDeleted}
-      />
-      <ScheduleModal
-        clip={scheduling}
-        onClose={() => setScheduling(null)}
-        onScheduled={() => toast("Retrouvez la publication dans l'onglet Publier.", "info")}
-      />
+      <ClipModal clip={selected} onClose={() => setSelected(null)} onUpdated={onUpdated} onDeleted={onDeleted} />
     </div>
   );
 }

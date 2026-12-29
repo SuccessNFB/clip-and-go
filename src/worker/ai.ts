@@ -98,6 +98,8 @@ export async function transcribeAudio(
 /** Contexte issu de campaigns/<slug>/brief.json (campagnes uniquement). */
 export interface CampaignContext {
   name?: string;
+  /** Brief libre du projet (consignes, ton, sujets à mettre en avant). */
+  notes?: string;
   cpm?: number | null;
   geo?: string[];
   tags?: string[];
@@ -205,7 +207,8 @@ function clock(sec: number): string {
 function campaignPrompt(campaign?: CampaignContext | null): string {
   if (!campaign) return "";
   const lines: string[] = [];
-  if (campaign.name) lines.push(`- Campaign: "${campaign.name}".`);
+  if (campaign.name) lines.push(`- Project: "${campaign.name}".`);
+  if (campaign.notes) lines.push(`- Project brief (follow these instructions for selection, hooks and captions): "${campaign.notes}"`);
   if (campaign.cpm != null && Number.isFinite(Number(campaign.cpm))) {
     lines.push(
       `- Target CPM: ${campaign.cpm} € per 1000 views. Favor clips with the strongest first-3-second hook and high completion/retention, broad enough for the target geography.`,

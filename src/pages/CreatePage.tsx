@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, uploadFileChunks } from "../lib/api";
 import { wakeLocalRunner } from "../lib/localRunner";
 import { Icon, Spinner, StyleSwatch, formatBytes, useToast } from "../lib/ui";
@@ -21,22 +21,36 @@ const VIDEO_EXT = /\.(mp4|mov|m4v|mkv|webm|avi|mpg|mpeg|ts|3gp)$/i;
 
 export default function CreatePage() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const toast = useToast();
   const fileInput = useRef<HTMLInputElement>(null);
 
+  // Préremplissage depuis le tableau de bord (/studio/create?url=…&style=…&platform=…&captions=0).
+  const qsStyle = searchParams.get("style");
+  const qsPlatform = searchParams.get("platform");
+
   const [status, setStatus] = useState<StatusInfo | null>(null);
-  const [sourceTab, setSourceTab] = useState<"url" | "upload">("url");
-  const [url, setUrl] = useState("");
+  const [sourceTab, setSourceTab] = useState<"url" | "upload">(searchParams.get("tab") === "upload" ? "upload" : "url");
+  const [url, setUrl] = useState(() => searchParams.get("url") || "");
   const [file, setFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [title, setTitle] = useState("");
-  const [platform, setPlatform] = useState<PlatformId>("tiktok");
-  const [style, setStyle] = useState<StyleId>("neon");
+  const [platform, setPlatform] = useState<PlatformId>(() =>
+    PLATFORMS.some((p) => p.id === qsPlatform) ? (qsPlatform as PlatformId) : "tiktok",
+  );
+  const [style, setStyle] = useState<StyleId>(() =>
+    STYLES.some((s) => s.id === qsStyle) ? (qsStyle as StyleId) : "neon",
+  );
   const [language, setLanguage] = useState("auto");
   const [clipCount, setClipCount] = useState(5);
   const [durId, setDurId] = useState("std");
   const [engine, setEngine] = useState<EngineId>("remotion");
-  const [options, setOptions] = useState({ captions: true, hook: true, progress: true, watermark: true });
+  const [options, setOptions] = useState(() => ({
+    captions: searchParams.get("captions") !== "0",
+    hook: true,
+    progress: true,
+    watermark: true,
+  }));
   const [submitting, setSubmitting] = useState(false);
   const [uploadPct, setUploadPct] = useState(0);
   const [error, setError] = useState("");
@@ -351,12 +365,12 @@ export default function CreatePage() {
                   type="button"
                   className={`style-opt ${style === s.id ? "active" : ""}`}
                   onClick={() => setStyle(s.id)}
-                  style={{ borderColor: style === s.id ? s.accent : undefined }}
+                  style={{ borderColor: style === s.id ? "var(--lime)" : undefined }}
                 >
                   <span className="style-opt-preview" style={{ background: s.bg, color: s.ink }}>
                     <i className="sop-bar" style={{ background: s.accent }} />
                     <b style={{ color: s.ink }}>{s.preview.split(" ")[0]}</b>
-                    <em style={{ background: s.accent, color: s.id === "street" ? "#120b06" : "#08090c" }}>
+                    <em style={{ background: s.accent, color: s.onAccent }}>
                       {s.preview.split(" ").slice(1).join(" ")}
                     </em>
                     <span className="sop-cap">sous-titres mot-à-mot</span>

@@ -5,7 +5,6 @@ import { wakeLocalRunner } from "../lib/localRunner";
 import { Icon, PlatformTag, StatusPill, StyleSwatch, formatBytes, formatDuration, timeAgo, useToast } from "../lib/ui";
 import ClipCard from "../components/ClipCard";
 import ClipModal from "../components/ClipModal";
-import ScheduleModal from "../components/ScheduleModal";
 import { ACTIVE_CLIP_STATUSES, engineShort, type Clip, type ClipWithProject } from "../shared/types";
 
 const STEPS: { key: string; label: string; statuses: string[]; icon: string }[] = [
@@ -26,7 +25,6 @@ export default function ProjectPage() {
   const [notFound, setNotFound] = useState(false);
   const [busy, setBusy] = useState("");
   const [selected, setSelected] = useState<ClipWithProject | null>(null);
-  const [scheduling, setScheduling] = useState<ClipWithProject | null>(null);
   const [showAllTranscript, setShowAllTranscript] = useState(false);
   const reqSeq = useRef(0);
 
@@ -222,7 +220,7 @@ export default function ProjectPage() {
               <button className="btn btn-primary btn-sm" onClick={retry} disabled={!!busy}>
                 <Icon name="refresh" size={16} /> Relancer le traitement
               </button>
-              <Link to="/studio" className="btn btn-ghost btn-sm">Créer un nouveau projet</Link>
+              <Link to="/studio/create" className="btn btn-ghost btn-sm">Créer un nouveau projet</Link>
             </div>
           </div>
         </div>
@@ -270,8 +268,8 @@ export default function ProjectPage() {
         <div className="result-banner card card-pad">
           <span className="result-icon"><Icon name="check" size={20} /></span>
           <div>
-            <h2>{readyClips.length} clip{readyClips.length > 1 ? "s" : ""} prêt{readyClips.length > 1 ? "s" : ""} à publier</h2>
-            <p>Ouvrez un clip pour ajuster le titre et la légende, téléchargez le MP4 ou programmez la publication avec Postiz.</p>
+            <h2>{readyClips.length} clip{readyClips.length > 1 ? "s" : ""} prêt{readyClips.length > 1 ? "s" : ""} à télécharger</h2>
+            <p>Ouvrez un clip pour ajuster le titre et la légende, puis téléchargez le MP4 et publiez-le sur vos réseaux.</p>
           </div>
           <Link to="/studio/library" className="btn btn-outline btn-sm">Voir la bibliothèque</Link>
         </div>
@@ -286,7 +284,7 @@ export default function ProjectPage() {
           {readyClips.length > 0 && (
             <div className="clip-grid">
               {readyClips.map((c) => (
-                <ClipCard key={c.id} clip={c} onOpen={setSelected} onSchedule={setScheduling} />
+                <ClipCard key={c.id} clip={c} onOpen={setSelected} />
               ))}
             </div>
           )}
@@ -319,21 +317,7 @@ export default function ProjectPage() {
         </details>
       )}
 
-      <ClipModal
-        clip={selected}
-        onClose={() => setSelected(null)}
-        onUpdated={onClipUpdated}
-        onSchedule={(c) => {
-          setSelected(null);
-          setScheduling(c);
-        }}
-        onDeleted={onClipDeleted}
-      />
-      <ScheduleModal
-        clip={scheduling}
-        onClose={() => setScheduling(null)}
-        onScheduled={load}
-      />
+      <ClipModal clip={selected} onClose={() => setSelected(null)} onUpdated={onClipUpdated} onDeleted={onClipDeleted} />
     </div>
   );
 }

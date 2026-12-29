@@ -63,7 +63,12 @@ function useOverlayFonts() {
     const done = () => {
       if (!cancelled) continueRender(handle);
     };
-    Promise.all([document.fonts.load("400 96px Anton"), document.fonts.load("800 24px Inter")])
+    Promise.all([
+      document.fonts.load("400 96px Anton"),
+      document.fonts.load("600 24px Inter"),
+      document.fonts.load("800 24px Inter"),
+      document.fonts.load("900 24px Inter"),
+    ])
       .then(() => document.fonts.ready)
       .then(done)
       .catch(done);
@@ -76,7 +81,9 @@ function useOverlayFonts() {
 const FontFaces: React.FC = () => (
   <style>{`
 @font-face{font-family:'Anton';src:url('${staticFile("anton.woff2")}') format('woff2');font-weight:400;font-style:normal;font-display:block;}
+@font-face{font-family:'Inter';src:url('${staticFile("inter-600.woff2")}') format('woff2');font-weight:600;font-style:normal;font-display:block;}
 @font-face{font-family:'Inter';src:url('${staticFile("inter-800.woff2")}') format('woff2');font-weight:800;font-style:normal;font-display:block;}
+@font-face{font-family:'Inter';src:url('${staticFile("inter-900.woff2")}') format('woff2');font-weight:900;font-style:normal;font-display:block;}
 html,body,#remotion-root{margin:0;padding:0;background:transparent !important;}
 `}</style>
 );
@@ -97,7 +104,7 @@ const Watermark: React.FC<{ tokens: ThemeTokens; top: number; logoSrc?: string |
   const dark = tokens.watermark !== "cream";
   const bg = dark ? "rgba(8,9,12,0.68)" : "rgba(21,19,15,0.88)";
   const fg = dark ? "#ffffff" : "#f4ead8";
-  const markFg = dark ? "#08090c" : "#ffffff";
+  const markFg = dark ? tokens.onAccent || "#08090c" : tokens.onAccent || "#ffffff";
   return (
     <div
       style={{
@@ -342,6 +349,117 @@ const StyleAccents: React.FC<{
     );
   }
 
+  if (styleId === "terracotta") {
+    return (
+      <>
+        {/* Soleil terre cuite, anneau crème et pastille ciel, façon composition LP */}
+        <div style={{ position: "absolute", right: -80, top: 520, width: 300, height: 300, borderRadius: "50%", background: "#d8673a", opacity: enter, transform: `translateX(${((1 - enter) * 150).toFixed(1)}px)` }} />
+        <div style={{ position: "absolute", right: 36, top: 602, width: 140, height: 140, borderRadius: "50%", border: "16px solid rgba(246,240,231,.92)", opacity: enter, transform: `translateX(${((1 - enter) * 150).toFixed(1)}px)` }} />
+        <div style={{ position: "absolute", left: -70, bottom: 540, width: 220, height: 220, borderRadius: "50%", background: "#a9c6e6", opacity: enter, transform: `translateX(${((1 - enter) * -150).toFixed(1)}px)` }} />
+        <div style={{ position: "absolute", left: 54, bottom: 158, width: 132, height: 10, borderRadius: 999, background: "#f6f0e7", opacity: enter, transform: `translateY(${((1 - enter) * 30).toFixed(1)}px)` }} />
+        {sweep}
+      </>
+    );
+  }
+
+  if (styleId === "affiche") {
+    const r1 = easeOutCubic((t - 0.1) / 0.55);
+    const r2 = easeOutCubic((t - 0.18) / 0.55);
+    return (
+      <>
+        {/* Cadre imprimé, filets terre cuite et carrés d'angle */}
+        <div style={{ position: "absolute", inset: 26, border: "8px solid #f6f0e7", outline: "3px solid #2a1a12", outlineOffset: -11, borderRadius: 4 }} />
+        <div style={{ position: "absolute", left: 26, right: 26, top: 26, height: 10, background: "#d8673a", transformOrigin: "left center", transform: `scaleX(${r1.toFixed(4)})` }} />
+        <div style={{ position: "absolute", left: 26, right: 26, bottom: 26, height: 10, background: "#d8673a", transformOrigin: "right center", transform: `scaleX(${r2.toFixed(4)})` }} />
+        <div style={{ position: "absolute", left: -11, top: -11, width: 74, height: 74, background: "#d8673a", transform: `scale(${enter.toFixed(3)})` }} />
+        <div style={{ position: "absolute", right: -11, bottom: -11, width: 74, height: 74, background: "#d8673a", transform: `scale(${enter.toFixed(3)})` }} />
+      </>
+    );
+  }
+
+  if (styleId === "sky") {
+    return (
+      <>
+        {/* Soleil crème et nuages doux */}
+        <div style={{ position: "absolute", right: 44, top: 250, width: 150, height: 150, borderRadius: "50%", background: "#f6f0e7", boxShadow: "0 0 0 22px rgba(246,240,231,.28), 0 18px 40px rgba(42,26,18,.18)", opacity: enter, transform: `translateY(${((1 - enter) * -40).toFixed(1)}px) scale(${(0.6 + 0.4 * enter).toFixed(3)})` }} />
+        <div style={{ position: "absolute", left: 40, bottom: 470, width: 150, height: 46, borderRadius: 999, background: "#a9c6e6", boxShadow: "38px -24px 0 6px #a9c6e6, 84px -8px 0 -4px #a9c6e6", opacity: enter, transform: `translateX(${((1 - enter) * -120).toFixed(1)}px)` }} />
+        <div style={{ position: "absolute", right: 60, bottom: 610, width: 110, height: 36, borderRadius: 999, background: "rgba(246,240,231,.92)", boxShadow: "30px -18px 0 4px rgba(246,240,231,.92)", opacity: enter, transform: `translateX(${((1 - enter) * 120).toFixed(1)}px)` }} />
+        {sweep}
+      </>
+    );
+  }
+
+  if (styleId === "cinema") {
+    return (
+      <>
+        {/* Bandes letterbox et filets dorés */}
+        <div style={{ position: "absolute", left: 0, right: 0, top: 0, height: 42, background: "linear-gradient(180deg,#0c0705,#0c0705 78%,rgba(12,7,5,0))", zIndex: 8 }}>
+          <div style={{ position: "absolute", left: 54, right: 54, bottom: 6, height: 2, background: "#e7c48d", opacity: 0.8 }} />
+        </div>
+        <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 56, background: "linear-gradient(0deg,#0c0705,#0c0705 62%,rgba(12,7,5,0))", zIndex: 8 }}>
+          <div style={{ position: "absolute", left: 54, right: 54, top: 10, height: 2, background: "#e7c48d", opacity: 0.8 }} />
+        </div>
+      </>
+    );
+  }
+
+  if (styleId === "violet") {
+    const g = easeOutCubic(t / 0.6);
+    return (
+      <>
+        {/* Halos violets et roses + anneaux orbitaux */}
+        <div style={{ position: "absolute", left: -160, top: -140, width: 620, height: 620, borderRadius: "50%", background: "radial-gradient(circle at 50% 50%, rgba(185,163,255,.85), rgba(185,163,255,0) 68%)", opacity: g * 0.8, transform: `scale(${(0.7 + 0.3 * g).toFixed(3)})` }} />
+        <div style={{ position: "absolute", right: -180, bottom: 320, width: 560, height: 560, borderRadius: "50%", background: "radial-gradient(circle at 50% 50%, rgba(240,166,255,.7), rgba(240,166,255,0) 68%)", opacity: g * 0.8, transform: `scale(${(0.7 + 0.3 * g).toFixed(3)})` }} />
+        <div style={{ position: "absolute", right: 56, top: 290, width: 92, height: 92, borderRadius: "50%", border: "6px solid #b9a3ff", boxShadow: "0 0 26px rgba(185,163,255,.65)", opacity: enter, transform: `scale(${(0.5 + 0.5 * enter).toFixed(3)})` }} />
+        <div style={{ position: "absolute", right: 118, top: 412, width: 38, height: 38, borderRadius: "50%", border: "4px solid #f0a6ff", opacity: enter }} />
+        {sweep}
+      </>
+    );
+  }
+
+  if (styleId === "comic") {
+    // Trame demi-teinte, cadre noir épais et éclat « ! » façon BD.
+    const burstP = springAt(frame, Math.round(0.14 * fps), fps);
+    return (
+      <>
+        <div style={{ position: "absolute", inset: 0, border: "14px solid #111111" }} />
+        <div
+          style={{
+            position: "absolute",
+            right: 0,
+            top: 0,
+            width: 300,
+            height: 420,
+            backgroundImage: "radial-gradient(#ffd23f 36%, transparent 38%)",
+            backgroundSize: "26px 26px",
+            opacity: enter * 0.9,
+            WebkitMaskImage: "linear-gradient(215deg,#000 0%, transparent 72%)",
+            maskImage: "linear-gradient(215deg,#000 0%, transparent 72%)",
+            transform: `translate(${((1 - enter) * 80).toFixed(1)}px, ${((1 - enter) * -80).toFixed(1)}px)`,
+          }}
+        />
+        <div
+          style={{
+            position: "absolute",
+            left: 46,
+            bottom: 480,
+            width: 136,
+            height: 136,
+            background: "#ffd23f",
+            clipPath: "polygon(50% 0%,61% 21%,83% 12%,80% 36%,100% 50%,80% 64%,83% 88%,61% 79%,50% 100%,39% 79%,17% 88%,20% 64%,0% 50%,20% 36%,17% 12%,39% 21%)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            transform: `rotate(${(-40 * (1 - burstP) + 8).toFixed(1)}deg) scale(${(0.4 + 0.6 * burstP).toFixed(3)})`,
+          }}
+        >
+          <b style={{ fontFamily: sans, fontWeight: 900, fontSize: 64, color: "#111111", lineHeight: 1, transform: "rotate(8deg)" }}>!</b>
+        </div>
+        {sweep}
+      </>
+    );
+  }
+
   // street : ruban de bandes obliques dans la marge droite + éclat d'accent.
   return (
     <>
@@ -403,6 +521,11 @@ const Title: React.FC<{
   const wordDelay = 0.055;
   const barStart = 0.14 + totalWords * wordDelay;
   const barP = easeOutCubic((t - barStart) / 0.45);
+  const titleFont = tokens.titleFamily === "sans" ? sans : display;
+  const titleWeight = tokens.titleWeight ?? (tokens.titleFamily === "sans" ? 900 : 400);
+  const titleTracking = tokens.titleTracking ?? 0.5;
+  const cardRotate = tokens.titleRotate ?? (isCard ? -1.2 : 0);
+  const barH = tokens.barH ?? (styleId === "street" ? 16 : 12);
 
   let wordIndex = 0;
   return (
@@ -427,11 +550,20 @@ const Title: React.FC<{
           display: "inline-flex",
           flexDirection: "column",
           alignItems: "center",
-          padding: isCard ? "26px 36px 30px" : "0 12px",
-          borderRadius: 22,
+          padding: isCard ? tokens.titleCardPad || "26px 36px 30px" : "0 12px",
+          borderRadius: isCard ? tokens.titleRadius ?? 22 : 0,
           background: tokens.titleCard || "transparent",
-          boxShadow: isCard ? "0 18px 0 rgba(0,0,0,.26), 0 34px 70px rgba(0,0,0,.28)" : undefined,
-          transform: isCard ? "rotate(-1.2deg)" : tokens.skew ? `skewX(${tokens.skew}deg)` : undefined,
+          border: isCard && tokens.titleCardBorder ? tokens.titleCardBorder : undefined,
+          boxSizing: "border-box",
+          maxWidth: 972,
+          boxShadow: isCard ? tokens.titleCardShadow || "0 18px 0 rgba(0,0,0,.26), 0 34px 70px rgba(0,0,0,.28)" : undefined,
+          transform: isCard
+            ? `rotate(${cardRotate}deg)`
+            : tokens.skew
+              ? `skewX(${tokens.skew}deg)`
+              : cardRotate
+                ? `rotate(${cardRotate}deg)`
+                : undefined,
         }}
       >
         {title.lines.map((line, li) => (
@@ -441,11 +573,12 @@ const Title: React.FC<{
               display: "flex",
               justifyContent: "center",
               flexWrap: "nowrap",
-              fontFamily: display,
-              fontWeight: 400,
+              fontFamily: titleFont,
+              fontWeight: titleWeight,
               fontSize: title.fontSize,
               lineHeight: 0.98,
-              letterSpacing: 0.5,
+              letterSpacing: titleTracking,
+              textTransform: tokens.titleUppercase ? "uppercase" : undefined,
               color: tokens.titleText,
               textShadow:
                 !isCard && tokens.titleShadow ? "0 8px 0 rgba(0,0,0,.55), 0 0 38px rgba(0,0,0,.55)" : undefined,
@@ -503,12 +636,12 @@ const Title: React.FC<{
         {tokens.bar ? (
           <div
             style={{
-              width: styleId === "street" ? 232 : 152,
-              height: styleId === "street" ? 16 : 12,
-              borderRadius: 8,
+              width: tokens.barW ?? (styleId === "street" ? 232 : 152),
+              height: barH,
+              borderRadius: Math.min(8, Math.round(barH / 2)),
               background: tokens.bar,
               marginTop: 18,
-              boxShadow: "0 6px 0 rgba(0,0,0,.35)",
+              boxShadow: tokens.barShadow === "none" ? undefined : tokens.barShadow || "0 6px 0 rgba(0,0,0,.35)",
               transform: `scaleX(${barP.toFixed(4)})`,
               transformOrigin: "center",
             }}
@@ -544,7 +677,13 @@ const Captions: React.FC<{
   const localSec = t - g.start;
   const groupIn = easeOutCubic((localSec + 0.03) / 0.1);
   const chars = g.words.reduce((n, w) => n + w.t.length, 0);
-  const fontSize = chars > 30 ? 60 : chars > 23 ? 68 : chars > 16 ? 76 : 84;
+  const baseFont = chars > 30 ? 60 : chars > 23 ? 68 : chars > 16 ? 76 : 84;
+  const fontSize = Math.round(baseFont * (tokens.capScale ?? 1));
+  const capFont = tokens.capFont === "sans" ? sans : display;
+  const capWeight = tokens.capWeight ?? (tokens.capFont === "sans" ? 800 : 400);
+  const capInk = tokens.capInk || "#ffffff";
+  const capCard = Boolean(tokens.capCard);
+  const activeShadow = tokens.capActiveShadow === "none" ? undefined : tokens.capActiveShadow || "0 10px 0 rgba(0,0,0,.3)";
   let active = -1;
   for (let j = 0; j < g.words.length; j++) {
     if (t >= g.words[j].s - 0.02) active = j;
@@ -571,37 +710,45 @@ const Captions: React.FC<{
           flexWrap: "wrap",
           justifyContent: "center",
           alignItems: "center",
-          fontFamily: display,
-          fontWeight: 400,
+          fontFamily: capFont,
+          fontWeight: capWeight,
           fontSize,
           lineHeight: 1.02,
           textAlign: "center",
           textTransform: "uppercase",
-          letterSpacing: 0.5,
+          letterSpacing: tokens.capTracking ?? 0.5,
           maxWidth: 1000,
+          boxSizing: "border-box",
+          background: tokens.capCard || undefined,
+          padding: capCard ? tokens.capPadding || "16px 22px 20px" : undefined,
+          borderRadius: capCard ? tokens.capCardRadius ?? 24 : undefined,
+          border: capCard && tokens.capBorder ? tokens.capBorder : undefined,
+          boxShadow: capCard && tokens.capCardShadow ? tokens.capCardShadow : undefined,
+          transform: capCard && tokens.capRotate ? `rotate(${tokens.capRotate}deg)` : undefined,
         }}
       >
         {g.words.map((w, k) => {
           const isOn = k === active;
           const local = frame - Math.round(w.s * fps);
           const pop = isOn && local > 0 ? spring({ frame: Math.min(local, 14), fps, config: { damping: 10, stiffness: 190, mass: 0.5 } }) : 0;
+          const stroke = tokens.capStroke ? `10px ${tokens.capStroke}` : undefined;
           return (
             <span
               key={k}
               style={{
                 display: "inline-block",
                 whiteSpace: "pre",
-                color: isOn ? tokens.activeText : "#ffffff",
-                WebkitTextStroke: isOn ? "0px transparent" : "10px #000000",
+                color: isOn ? tokens.activeText : capInk,
+                WebkitTextStroke: isOn ? "0px transparent" : stroke,
                 paintOrder: "stroke fill",
-                textShadow: isOn ? "none" : "0 10px 24px rgba(0,0,0,.55)",
+                textShadow: isOn || tokens.capShadow === false ? "none" : "0 10px 24px rgba(0,0,0,.55)",
                 background: isOn ? tokens.activeBg : "transparent",
                 padding: "4px 14px 8px",
                 margin: "2px 3px",
                 transformOrigin: "50% 60%",
                 transform: isOn ? `scale(${(1 + 0.13 * (1 - pop)).toFixed(4)})` : "scale(1)",
-                borderRadius: 14,
-                boxShadow: isOn ? "0 10px 0 rgba(0,0,0,.3)" : undefined,
+                borderRadius: tokens.capRadius ?? 14,
+                boxShadow: isOn ? activeShadow : undefined,
               }}
             >
               {w.t}

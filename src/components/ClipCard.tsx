@@ -5,11 +5,9 @@ import { Icon, PlatformTag, ScoreBadge, formatDuration } from "../lib/ui";
 export default function ClipCard({
   clip,
   onOpen,
-  onSchedule,
 }: {
   clip: ClipWithProject;
   onOpen: (clip: ClipWithProject) => void;
-  onSchedule?: (clip: ClipWithProject) => void;
 }) {
   const [hover, setHover] = useState(false);
 
@@ -75,11 +73,6 @@ export default function ClipCard({
             <a className="btn btn-ghost btn-xs" href={clip.videoUrl} download target="_blank" rel="noreferrer">
               <Icon name="download" size={14} /> MP4
             </a>
-          )}
-          {onSchedule && (
-            <button className="btn btn-outline btn-xs" onClick={() => onSchedule(clip)}>
-              <Icon name="calendar" size={14} /> Publier
-            </button>
           )}
         </div>
       </div>

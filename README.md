@@ -43,8 +43,9 @@ dans l'éditeur de projet), et une copie du template Cloudflare HyperFrames est 
 👉 **Quoi brancher pour publier sur chaque réseau : [docs/POSTIZ.md](docs/POSTIZ.md)** (et dans l'application,
 onglet **Connexions**).
 
-👉 **Campagnes (brief et fichiers en stockage privé Cloudflare — rien dans le dépôt public —, campagne stricte,
-option « Sans voix-off », Remotion 4K, WhisperX / earshot / Openverse) : [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
+👉 **Projets (vidéos, photos et brief en stockage privé Cloudflare — rien dans le dépôt public —, un clic « Créer les clips » :
+montage, habillage, motion captions, design ; musique du projet ou son tendance TikTok ajouté à la publication) :
+[docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
 
 👉 **Conformité anti-IA en campagne stricte (AutoClip, video-use, LLM, TTS, recadrage) :
 [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md)**.
@@ -171,9 +172,9 @@ le cerveau du studio et le moteur local (Mac) son moteur de rendu, GitHub Action
 
 | Onglet | Rôle |
 | --- | --- |
-| **Créer** | Lien vidéo ou import (MP4, MOV, MKV, WEBM — 400 Mo max), plateforme cible, 3 à 10 clips, durée (15–30 s à 45–75 s), 4 styles, langue, moteur, options d'habillage. |
-| **Campagnes** | Espace **privé** du studio : brief en base D1 (`brief.json`), fichiers `raw/`, `refs/`, `proofs/` et manifestes de rendu en Cloudflare KV — rien n'est commité dans le dépôt GitHub public. Brief éditable (CPM, géo, tags, logo, interdictions, comptes, lien Drive, preuve J+3), **campagne stricte** par défaut (`"strict": true` : zéro IA ajoutée — pas de texte LLM, pas de voix-off IA, pas de recadrage IA), option « Sans voix-off » (`"voiceover": false`), dépôt d'images et de vidéos par glisser-déposer, génération qui ne lit que le brief et `raw/`, habillage Remotion 4K avec le logo de la campagne. Guides : [docs/CAMPAGNES.md](docs/CAMPAGNES.md) · [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md). |
-| **Projets** | Suivi en temps réel (file, téléchargement, transcription, analyse, rendu), reprise, suppression. |
+| **Créer** | Lien vidéo ou import (MP4, MOV, MKV, WEBM — 400 Mo max), plateforme cible, 3 à 10 clips, durée (15–30 s à 45–75 s), 10 styles, langue, moteur, options d'habillage. |
+| **Projets** | Espace **privé** organisé : brief (`brief.json` en D1), vidéos, photos et musique dans `raw/` (Cloudflare KV) — rien dans le dépôt GitHub public. Un clic sur **Créer les clips** lance le montage (coupe des silences, montages photos animés), l'habillage et le design (10 styles, Remotion 4K), les motion captions synchronisées, les SFX et la musique du projet (ou silence pour ajouter le son tendance TikTok à la publication). Analyse extractive sans IA par défaut (`"strict": true`). Guides : [docs/CAMPAGNES.md](docs/CAMPAGNES.md) · [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md). |
+| **Rendus** | Suivi en temps réel des générations (file, téléchargement, transcription, analyse, rendu), reprise, suppression. |
 | **Bibliothèque** | Tous les clips rendus, filtres par plateforme, tri par date ou score, lecteur, édition du titre / hook / légende / hashtags, téléchargement MP4, copie de légende, suppression. |
 | **Publier** | Connexion Postiz (Cloud ou self-hosted), test de la clé, liste des chaînes, file de publication (programmé / publié / erreur). |
 | **Connexions** | Guide intégré : ce qui est déjà branché + quoi brancher pour chaque réseau (TikTok, Instagram, YouTube, X, LinkedIn…). |

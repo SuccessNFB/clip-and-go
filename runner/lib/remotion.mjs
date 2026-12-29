@@ -49,7 +49,9 @@ async function ensurePublicDir() {
   await mkdir(PUBLIC_DIR, { recursive: true });
   const fonts = [
     ["@fontsource/anton/files/anton-latin-400-normal.woff2", "anton.woff2"],
+    ["@fontsource/inter/files/inter-latin-600-normal.woff2", "inter-600.woff2"],
     ["@fontsource/inter/files/inter-latin-800-normal.woff2", "inter-800.woff2"],
+    ["@fontsource/inter/files/inter-latin-900-normal.woff2", "inter-900.woff2"],
   ];
   for (const [src, dst] of fonts) {
     const dest = path.join(PUBLIC_DIR, dst);

@@ -1,7 +1,17 @@
 // Types partagés entre le Worker et l'interface React.
 
 export type PlatformId = "tiktok" | "reels" | "shorts";
-export type StyleId = "neon" | "clean" | "emerald" | "street";
+export type StyleId =
+  | "neon"
+  | "clean"
+  | "emerald"
+  | "street"
+  | "terracotta"
+  | "affiche"
+  | "sky"
+  | "cinema"
+  | "violet"
+  | "comic";
 export type EngineId = "remotion" | "hyperframes" | "ffmpeg";
 
 /** Moteurs de rendu : Remotion (habillage motion design 4K, défaut), HyperFrames, FFmpeg. */
@@ -165,6 +175,8 @@ export interface CampaignBrief {
   version: number;
   slug: string;
   name: string;
+  /** Brief libre : texte affiché en motion captions sur les montages photos (et consignes pour l'IA si autorisée). */
+  notes: string;
   createdAt: string;
   updatedAt: string;
   /**
@@ -208,6 +220,7 @@ export function isStrictBrief(brief: { strict?: unknown; voiceover?: unknown } |
 /** Champs modifiables du brief depuis l'interface. */
 export interface CampaignBriefInput {
   name?: string;
+  notes?: string;
   strict?: boolean;
   voiceover?: boolean;
   cpm?: number | null;
@@ -241,6 +254,7 @@ export interface Campaign {
   brief?: CampaignBrief;
   filesCount?: number;
   rawVideos?: number;
+  rawPhotos?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -324,21 +338,27 @@ export const PLATFORMS: { id: PlatformId; label: string; ratio: string; hint: st
   { id: "shorts", label: "YouTube Shorts", ratio: "9:16", hint: "Titre optimisé recherche" },
 ];
 
-export const STYLES: {
+export interface StyleMeta {
   id: StyleId;
   name: string;
   description: string;
   accent: string;
+  /** Couleur de texte lisible posée sur la couleur d'accent (badges, pastilles). */
+  onAccent: string;
   bg: string;
   ink: string;
   font: string;
   preview: string;
-}[] = [
+}
+
+/** Catalogue des habillages de clips (Remotion + HyperFrames + secours FFmpeg). */
+export const STYLES: StyleMeta[] = [
   {
     id: "neon",
     name: "Neon Punch",
     description: "Fond noir, accents lime, gros titres. Le style qui claque sur TikTok.",
     accent: "#d4ff3f",
+    onAccent: "#08090c",
     bg: "#08090c",
     ink: "#ffffff",
     font: "Anton",
@@ -349,6 +369,7 @@ export const STYLES: {
     name: "Podcast Clean",
     description: "Crème et encre, typographie éditoriale. Idéal interviews et conseils.",
     accent: "#ff5a36",
+    onAccent: "#08090c",
     bg: "#f4ead8",
     ink: "#15130f",
     font: "Anton",
@@ -359,6 +380,7 @@ export const STYLES: {
     name: "Bold Finance",
     description: "Vert émeraude sur nuit, chiffres et mots-clés surlignés.",
     accent: "#34e3a0",
+    onAccent: "#04140f",
     bg: "#06120f",
     ink: "#ffffff",
     font: "Anton",
@@ -369,12 +391,82 @@ export const STYLES: {
     name: "Street Energy",
     description: "Orange brûlé, blanc cassé, énergie brute. Parfait pour le sport et le vlog.",
     accent: "#ff8a1f",
+    onAccent: "#120b06",
     bg: "#120b06",
     ink: "#fff6ea",
     font: "Anton",
     preview: "STREET ENERGY",
   },
+  {
+    id: "terracotta",
+    name: "Terre Cuite",
+    description: "Crème, encre brune et terre cuite : l'élégance de CLIP & GO, réchauffée d'un ciel bleu.",
+    accent: "#d8673a",
+    onAccent: "#f6f0e7",
+    bg: "#f6f0e7",
+    ink: "#2a1a12",
+    font: "Anton",
+    preview: "TERRE CUITE",
+  },
+  {
+    id: "affiche",
+    name: "Affiche Brute",
+    description: "Typographie noire et épaisse sur papier crème, cadre imprimé et terre cuite. Un look d'affiche manifeste.",
+    accent: "#d8673a",
+    onAccent: "#f6f0e7",
+    bg: "#f6f0e7",
+    ink: "#2a1a12",
+    font: "Inter",
+    preview: "AFFICHE BRUTE",
+  },
+  {
+    id: "sky",
+    name: "Ciel Bleu",
+    description: "Bleu ciel et crème, cartes douces et lumière claire. Parfait pour les formats lifestyle et conseils.",
+    accent: "#7fa9cf",
+    onAccent: "#12222f",
+    bg: "#a9c6e6",
+    ink: "#2a1a12",
+    font: "Anton",
+    preview: "CIEL BLEU",
+  },
+  {
+    id: "cinema",
+    name: "Cinéma Doré",
+    description: "Nuit chaude, touches dorées, bandes letterbox et typographie espacée. Pour les récits et les ambiances.",
+    accent: "#e7c48d",
+    onAccent: "#20130c",
+    bg: "#140d09",
+    ink: "#f7efe2",
+    font: "Anton",
+    preview: "CINEMA DORE",
+  },
+  {
+    id: "violet",
+    name: "Violet Électrique",
+    description: "Halos violets et roses sur nuit profonde, cartes arrondies et énergie créative.",
+    accent: "#b9a3ff",
+    onAccent: "#170f2e",
+    bg: "#140f24",
+    ink: "#ffffff",
+    font: "Anton",
+    preview: "VIOLET ELECTRIQUE",
+  },
+  {
+    id: "comic",
+    name: "Comic Pop",
+    description: "Jaune punch, contours noirs épais et ombres dures : l'énergie BD qui arrête le pouce.",
+    accent: "#ffd23f",
+    onAccent: "#111111",
+    bg: "#ffd23f",
+    ink: "#111111",
+    font: "Inter",
+    preview: "COMIC POP",
+  },
 ];
+
+/** Identifiants valides, pour la validation côté Worker et runner. */
+export const STYLE_IDS: StyleId[] = STYLES.map((s) => s.id);
 
 export const DURATIONS: { id: string; label: string; min: number; max: number }[] = [
   { id: "short", label: "15 – 30 s", min: 15, max: 30 },

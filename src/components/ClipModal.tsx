@@ -20,13 +20,11 @@ export default function ClipModal({
   clip,
   onClose,
   onUpdated,
-  onSchedule,
   onDeleted,
 }: {
   clip: ClipWithProject | null;
   onClose: () => void;
   onUpdated: (clip: Clip) => void;
-  onSchedule: (clip: ClipWithProject) => void;
   onDeleted: (id: string) => void;
 }) {
   const toast = useToast();
@@ -140,9 +138,6 @@ export default function ClipModal({
                 <Icon name="download" size={16} /> Télécharger le MP4
               </a>
             )}
-            <button className="btn btn-outline btn-sm" onClick={() => onSchedule(clip)}>
-              <Icon name="calendar" size={16} /> Programmer / Publier
-            </button>
           </div>
         </div>
 

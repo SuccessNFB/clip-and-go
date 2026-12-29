@@ -2,11 +2,11 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Icon, timeAgo } from "../lib/ui";
-import { isStrictBrief, type Campaign } from "../shared/types";
+import { STYLES, type Campaign } from "../shared/types";
 
 const STATUS: Record<string, { label: string; cls: string }> = {
   draft: { label: "Brouillon", cls: "pill-muted" },
-  generating: { label: "Génération…", cls: "pill-run" },
+  generating: { label: "Création…", cls: "pill-run" },
   done: { label: "Clips prêts", cls: "pill-ok" },
   error: { label: "Erreur", cls: "pill-err" },
 };
@@ -37,16 +37,15 @@ export default function CampaignsPage() {
     <div className="page">
       <div className="page-head">
         <div>
-          <span className="kicker">Studio · Campagnes</span>
-          <h1 className="page-title">Campagnes</h1>
+          <span className="kicker">Studio · Projets</span>
+          <h1 className="page-title">Projets</h1>
           <p className="page-sub">
-            Chaque campagne est stockée dans l'espace <strong>privé</strong> du studio : son brief, ses dossiers{" "}
-            <code>raw/</code>, <code>refs/</code>, <code>proofs/</code> et ses rendus. La génération ne lit que le brief et
-            le dossier <code>raw/</code> de la campagne. Rien n'est publié dans le dépôt GitHub.
+            Rangez vos vidéos, vos photos et votre brief dans un projet. Un clic sur « Créer les clips » génère le
+            montage, l'habillage, les motion captions et le design, en un seul geste.
           </p>
         </div>
         <Link to="/studio/campaigns/new" className="btn btn-primary">
-          <Icon name="plus" size={16} /> Nouvelle campagne
+          <Icon name="plus" size={16} /> Nouveau projet
         </Link>
       </div>
 
@@ -69,14 +68,13 @@ export default function CampaignsPage() {
           <span className="dropzone-icon">
             <Icon name="layers" size={24} />
           </span>
-          <h2>Créez votre première campagne</h2>
+          <h2>Créez votre premier projet</h2>
           <p>
-            Un nom, un brief (CPM, géo, tags, logo, interdictions, comptes, lien Drive, preuve J+3, option « Sans voix-off »)
-            et l'espace privé de la campagne est créé avec son brief pré-rempli. Vous déposez ensuite vos images et vidéos
-            dans <code>raw/</code>, <code>refs/</code> et <code>proofs/</code>, conservés hors du dépôt public.
+            Un projet regroupe vos vidéos, vos photos et votre brief dans un espace privé. Déposez vos fichiers, puis
+            cliquez sur « Créer les clips » : montage, habillage, motion captions et design sont générés automatiquement.
           </p>
           <Link to="/studio/campaigns/new" className="btn btn-primary">
-            <Icon name="plus" size={16} /> Nouvelle campagne
+            <Icon name="plus" size={16} /> Nouveau projet
           </Link>
         </div>
       )}
@@ -86,6 +84,7 @@ export default function CampaignsPage() {
           {campaigns.map((c) => {
             const st = STATUS[c.status] || STATUS.draft;
             const brief = c.brief;
+            const styleName = brief ? STYLES.find((s) => s.id === brief.style)?.name || brief.style : "";
             return (
               <Link key={c.id} to={`/studio/campaigns/${c.id}`} className="proj-card cf-card">
                 <div className="proj-top">
@@ -99,25 +98,29 @@ export default function CampaignsPage() {
                   </div>
                 </div>
                 <h2 className="proj-title">{c.name}</h2>
-                <code className="cf-path">privé · {c.slug}/</code>
+                {brief?.notes && <p className="cf-card-brief">{brief.notes.slice(0, 110)}{brief.notes.length > 110 ? "…" : ""}</p>}
                 <div className="cf-badges">
-                  {brief && isStrictBrief(brief) && (
-                    <span className="cf-badge off">
-                      <Icon name="shield" size={13} /> Campagne stricte
+                  {styleName && (
+                    <span className="cf-badge">
+                      <Icon name="sparkles" size={13} /> {styleName}
                     </span>
                   )}
-                  {brief && (
-                    <span className={`cf-badge ${brief.voiceover === false ? "off" : "on"}`}>
-                      <Icon name={brief.voiceover === false ? "shield" : "zap"} size={13} />
-                      {brief.voiceover === false ? "Sans voix-off" : "Voix-off IA"}
+                  {brief && <span className="cf-badge">{brief.clipCount} clip(s) max</span>}
+                  {c.rawVideos ? (
+                    <span className="cf-badge">
+                      <Icon name="film" size={13} /> {c.rawVideos} vidéo(s)
                     </span>
-                  )}
-                  {brief?.cpm != null && <span className="cf-badge">CPM {brief.cpm} €</span>}
-                  {brief?.platform && <span className="cf-badge">{brief.platform}</span>}
+                  ) : null}
+                  {c.rawPhotos ? (
+                    <span className="cf-badge">
+                      <Icon name="image" size={13} /> {c.rawPhotos} photo(s)
+                    </span>
+                  ) : null}
+                  {brief && !brief.music && <span className="cf-badge off">Sans musique · son TikTok</span>}
                 </div>
                 <div className="proj-meta">
                   <span>{c.filesCount ?? 0} fichier(s)</span>
-                  <span>{c.rawVideos ?? 0} rush(es) raw/</span>
+                  {brief?.platform && <span>{brief.platform}</span>}
                 </div>
                 {c.status === "error" && c.error && <p className="proj-error">{c.error}</p>}
                 <div className="proj-foot">

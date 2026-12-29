@@ -18,13 +18,13 @@ export default function NewCampaignPage() {
     if (submitting) return;
     setError("");
     if (form.name.trim().length < 2) {
-      setError("Donnez un nom à la campagne (2 caractères minimum).");
+      setError("Donnez un nom à votre projet (2 caractères minimum).");
       return;
     }
     setSubmitting(true);
     try {
       const res = await api.campaigns.create({ ...formToBriefInput(form), name: form.name.trim() });
-      toast(`Espace privé créé avec son brief.json`, "success");
+      toast("Projet créé avec son brief", "success");
       navigate(`/studio/campaigns/${res.campaign.id}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Création impossible. Réessayez.");
@@ -37,13 +37,12 @@ export default function NewCampaignPage() {
       <div className="page-head">
         <div>
           <Link to="/studio/campaigns" className="kicker kicker-link">
-            ← Campagnes
+            ← Projets
           </Link>
-          <h1 className="page-title">Nouvelle campagne</h1>
+          <h1 className="page-title">Nouveau projet</h1>
           <p className="page-sub">
-            Un espace <strong>privé</strong> (dossier logique <code>campaigns/&lt;slug&gt;/</code>) est créé dans le stockage
-            du studio avec <code>raw/</code>, <code>refs/</code>, <code>proofs/</code> et un <code>brief.json</code>{" "}
-            pré-rempli. Rien n'est publié dans le dépôt GitHub. Vous déposerez vos fichiers juste après.
+            Donnez un nom et un style à votre projet. Vous déposerez ensuite vos vidéos, vos photos et votre musique dans
+            l'espace privé du projet, puis un clic créera les clips.
           </p>
         </div>
       </div>
@@ -54,8 +53,8 @@ export default function NewCampaignPage() {
             <div className="card-head">
               <span className="step-badge">1</span>
               <div>
-                <h2>Brief de la campagne</h2>
-                <p>Tous ces champs sont écrits dans brief.json et restent modifiables sur la page de la campagne.</p>
+                <h2>Brief du projet</h2>
+                <p>Tous ces champs restent modifiables sur la page du projet.</p>
               </div>
             </div>
             <BriefFields form={form} onChange={onChange} />
@@ -67,32 +66,19 @@ export default function NewCampaignPage() {
             <h3>Ce qui sera créé</h3>
             <ul className="cf-tree">
               <li>
-                <code>brief.json</code> — brief de la campagne (base privée du studio)
+                <code>brief.json</code> — nom, brief, style, musique
               </li>
               <li>
-                <code>raw/</code> — rushes (seul dossier lu avec le brief)
+                <code>raw/</code> — vidéos, photos et musique du projet
               </li>
               <li>
-                <code>refs/</code> — références visuelles
-              </li>
-              <li>
-                <code>renders/</code> — manifeste des rendus
-              </li>
-              <li>
-                <code>proofs/</code> — preuves J+3
+                <code>clips</code> — générés en un clic (montage, habillage, motion captions, design)
               </li>
             </ul>
             <div className="cf-badges">
-              {form.strict && (
-                <span className="cf-badge off">
-                  <Icon name="shield" size={13} /> Campagne stricte
-                </span>
-              )}
-              <span className={`cf-badge ${form.strict || form.noVoiceover ? "off" : "on"}`}>
-                <Icon name={form.strict || form.noVoiceover ? "shield" : "zap"} size={13} />
-                {form.strict || form.noVoiceover ? "Sans voix-off" : "Voix-off IA autorisée"}
+              <span className="cf-badge off">
+                <Icon name="bolt" size={13} /> {form.music.trim() ? "Musique du projet" : "Sans musique · son tendance TikTok"}
               </span>
-              {form.cpm.trim() !== "" && <span className="cf-badge">CPM {form.cpm} €</span>}
             </div>
             {error && (
               <p className="form-error">
@@ -100,7 +86,7 @@ export default function NewCampaignPage() {
               </p>
             )}
             <button type="submit" className="btn btn-primary btn-block" disabled={submitting}>
-              {submitting ? "Création dans le stockage privé…" : "Créer la campagne"}
+              {submitting ? "Création du projet…" : "Créer le projet"}
             </button>
             <Link to="/studio/campaigns" className="btn btn-ghost btn-block">
               Annuler

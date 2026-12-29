@@ -18,21 +18,30 @@ campagne.** Rien d'autre n'est utilisé pour choisir les moments, écrire les l�
 configuration technique du moteur mise à part). Le runner les récupère par l'API du Worker (Bearer `RUNNER_SECRET`)
 dans un dossier temporaire du runner : il ne lit jamais le dépôt git pour les données de campagne.
 
-## Créer une campagne
+## Créer un projet (espace organisé)
 
-Studio → **Campagnes** → **Nouvelle campagne**. Le studio demande un nom, le brief, puis :
+Studio → **Projets** → **Nouveau projet**. Le studio demande un nom, un brief, un style, puis :
 
 1. crée l'espace privé `campaigns/<slug>/` dans le stockage du studio (base D1 + KV) — **aucun commit GitHub** ;
-2. pré-remplit le brief (dates, preuve J+3 à +3 jours, valeurs par défaut) ;
-3. vous redirige vers la page de la campagne pour déposer vos fichiers et lancer la génération.
+2. enregistre le brief (nom, brief libre, style, musique, options de montage) ;
+3. vous redirige vers la page du projet pour déposer vidéos, photos et musique, puis cliquer sur **Créer les clips**.
 
-Le **slug** est dérivé du nom (`Démo Campagne Sans Voix-off` → `demo-campagne-sans-voix-off`), avec un suffixe
+Le **slug** est dérivé du nom (`Projet produit été` → `projet-produit-ete`), avec un suffixe
 `-2`, `-3`… si un slug existe déjà.
 
-## Déposer des images et des vidéos
+## Déposer des vidéos, des photos et de la musique
 
-Sur la page de la campagne, chaque dossier (`raw/`, `refs/`, `proofs/`) a sa zone de dépôt :
-glissez-déposez ou cliquez pour choisir un ou plusieurs fichiers.
+Sur la page du projet, la zone de dépôt envoie les fichiers dans `raw/` : glissez-déposez ou cliquez pour
+choisir un ou plusieurs fichiers. L'interface les range par type (Vidéos, Photos, Musique / audio). Les dossiers
+`refs/` et `proofs/` restent acceptés par l'API pour les anciens projets.
+
+**Créer les clips** (un clic) : montage automatique (coupe des silences, montages photos animés), habillage et design
+du style choisi, motion captions synchronisées. Les photos utilisent le texte du **brief** comme titre et captions.
+
+**Son tendance TikTok** : quand « Musique du clip » est sur *Aucune musique* (défaut), les clips vidéo gardent
+l'audio original et les montages photos sont silencieux : il suffit d'ajouter le son tendance dans TikTok au moment
+de publier. Pour une musique intégrée au clip, déposer un fichier audio (MP3, M4A, WAV) dans le projet et le
+sélectionner dans le brief : il est mixé à faible volume sous la voix, et plein volume sur les montages photos.
 
 | Dossier | Contenu accepté | Stockage |
 | --- | --- | --- |
@@ -54,8 +63,9 @@ Exemple de fichier pré-rempli :
 ```json
 {
   "version": 1,
-  "slug": "demo-campagne-sans-voix-off",
-  "name": "Démo Campagne Sans Voix-off",
+  "slug": "projet-produit-ete",
+  "name": "Projet produit été",
+  "notes": "3 astuces pour vendre sans publicité.",
   "createdAt": "2026-12-28T18:26:01.000Z",
   "updatedAt": "2026-12-28T18:26:01.000Z",
   "strict": true,
@@ -93,7 +103,7 @@ Exemple de fichier pré-rempli :
 | `accounts` | Comptes de diffusion (`{network, handle}`) : transmis au LLM pour le ton. |
 | `driveUrl` | Lien du dossier Drive de travail (information, conservé dans le brief). |
 | `proofJ3` | Preuve à J+3 : `dueDate` (date attendue, pré-remplie à +3 jours), `done` (fournie), `note`. Les captures se déposent dans `proofs/`. |
-| `platform`, `style`, `engine`, `language`, `clipCount`, `minDur`, `maxDur` | Réglages de rendu (TikTok/Reels/Shorts, 4 styles, `remotion` par défaut, `hyperframes` ou `ffmpeg`, langue, 1–10 clips, durées). |
+| `platform`, `style`, `engine`, `language`, `clipCount`, `minDur`, `maxDur` | Réglages de rendu (TikTok/Reels/Shorts, 10 styles, `remotion` par défaut, `hyperframes` ou `ffmpeg`, langue, 1–10 clips, durées). |
 | `cutSilences` | `true` : coupe les passages vides (silences ≥ 0,55 s + mots parasites) avant l'analyse. |
 | `sfx` | `true` : ajoute des effets sonores (whoosh à l'arrivée du titre, pop sur l'accroche). |
 | `music` | Fichier audio du dossier `raw/` à mixer en fond (boucle, volume bas, fondu). Vide = aucune musique. |
