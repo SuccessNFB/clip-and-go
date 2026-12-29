@@ -648,11 +648,11 @@ function violatesForbidden(c: WorkingClip, forbidden: string[]): boolean {
 }
 
 /** Sélectionne des clips distincts (sans chevauchement) et hors interdictions, en complétant `into`. */
-function pickDistinct(candidates: WorkingClip[], ctx: AnalyzeContext, forbidden: string[], into: WorkingClip[] = []): WorkingClip[] {
+function pickDistinct(candidates: WorkingClip[], ctx: AnalyzeContext, forbidden: string[], into: WorkingClip[] = [], maxOverlap = 0.25): WorkingClip[] {
   for (const c of candidates) {
     if (into.length >= ctx.clipCount) break;
     if (violatesForbidden(c, forbidden)) continue;
-    if (into.some((x) => overlapRatio(x, c) > 0.25 || Math.abs(x.startSec - c.startSec) < 2)) continue;
+    if (into.some((x) => overlapRatio(x, c) > maxOverlap || Math.abs(x.startSec - c.startSec) < 2)) continue;
     into.push(c);
   }
   return into;
@@ -697,11 +697,57 @@ function toAnalyzedClips(selected: WorkingClip[], ctx: AnalyzeContext): Analyzed
  * Titre, accroche, citation et texte de légende sont des phrases mot pour mot de la transcription ;
  * seuls les hashtags sont complétés (brief, mots du texte, plateforme).
  */
+/**
+ * Complète la sélection avec des fenêtres extractives dans les zones libres (sans chevauchement),
+ * pour utiliser la durée disponible jusqu'au nombre de clips demandé.
+ */
+function fillGaps(utts: Utterance[], ctx: AnalyzeContext, forbidden: string[], selected: WorkingClip[], total: number): void {
+  if (selected.length >= ctx.clipCount) return;
+  const target = (ctx.minDur + ctx.maxDur) / 2;
+  const minLen = Math.max(5, ctx.minDur * 0.8);
+  const gaps: [number, number][] = [];
+  let cursor = 0;
+  for (const c of [...selected].sort((a, b) => a.startSec - b.startSec)) {
+    if (c.startSec - cursor >= minLen) gaps.push([cursor, c.startSec]);
+    cursor = Math.max(cursor, c.endSec);
+  }
+  if (total - cursor >= minLen) gaps.push([cursor, total]);
+  for (const [gs, ge] of gaps) {
+    let s = gs;
+    while (selected.length < ctx.clipCount && ge - s >= minLen) {
+      const remaining = ge - s;
+      const want = remaining <= ctx.maxDur ? remaining : Math.max(ctx.minDur, target);
+      let end = NaN;
+      let bestDiff = Infinity;
+      for (const u of utts) {
+        if (u.e <= s + minLen * 0.5) continue;
+        if (u.s > s + ctx.maxDur + 0.5) break;
+        const d = u.e - s;
+        if (d > ctx.maxDur + 0.5) break;
+        const diff = Math.abs(d - want);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          end = u.e;
+        }
+      }
+      if (!Number.isFinite(end) || end - s < minLen || end - s > ctx.maxDur + 0.5) break;
+      const c = materialize({}, { s: round(s, 2), e: round(Math.min(ge, end), 2) }, utts, ctx);
+      if (c && !violatesForbidden(c, forbidden) && !selected.some((x) => overlapRatio(x, c) > 0.25)) {
+        selected.push(c);
+      }
+      s = Math.max(end + 0.01, s + 1);
+    }
+  }
+}
+
 function extractStrictClips(utts: Utterance[], ctx: AnalyzeContext, total: number): AnalyzedClip[] {
   const forbidden = forbiddenTerms(ctx);
   const heur = heuristicCandidates(ctx, ctx.clipCount);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  const selected = pickDistinct(heur, ctx, forbidden);
+  // En strict, pas de chevauchement : les zones libres sont complétées juste après.
+  const selected = pickDistinct(heur, ctx, forbidden, [], 0.02);
+  // Complète avec les zones libres de la durée disponible.
+  fillGaps(utts, ctx, forbidden, selected, total);
   // Dernier filet de sécurité : fenêtres régulières.
   if (selected.length === 0) {
     const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
@@ -783,6 +829,7 @@ export async function analyzeClips(
     heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
     pickDistinct(heur, ctx, forbidden, selected);
   }
+  fillGaps(utts, ctx, forbidden, selected, total);
 
   // Dernier filet de sécurité : fenêtres régulières.
   if (selected.length === 0) {

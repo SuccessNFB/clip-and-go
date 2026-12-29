@@ -845,7 +845,8 @@ async function processCampaignJob(project) {
     // Montages photos : zoom lent sur chaque photo, titre + motion captions tirés du brief,
     // habillage et design du style choisi. Sans musique, le clip reste silencieux pour
     // recevoir le son tendance TikTok au moment de la publication.
-    const photoSlots = Math.min(photoTarget, Math.max(0, Math.min(brief.clipCount, 10) - totalClips));
+    const photoSlotCap = rawPhotos.length <= 1 ? rawPhotos.length : Math.min(Math.max(1, Math.floor(rawPhotos.length / 2)), MAX_PHOTO_CLIPS);
+    const photoSlots = Math.min(Math.max(0, Math.min(brief.clipCount, 10) - totalClips), photoSlotCap);
     if (rawPhotos.length && photoSlots > 0) {
       const groups = Array.from({ length: photoSlots }, () => []);
       rawPhotos.forEach((p, i) => {
@@ -886,7 +887,7 @@ async function processCampaignJob(project) {
             hashtags: brief.tags,
             quote: null,
             reason: "Montage photos du projet",
-            score: 80,
+            score: 50,
             words,
           };
           const res = await renderClip({
