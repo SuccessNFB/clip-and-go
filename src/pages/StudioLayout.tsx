@@ -55,9 +55,12 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
   const online = status?.runner.online ?? false;
   const localEnabled = status?.runner.localEnabled ?? false;
   // Le Worker peut confirmer le mode local par heartbeat même si la sonde directe est bloquée.
-  const remoteLocal = localEnabled && online && status?.runner.mode === "local";
+  const remoteLocal = localEnabled && status?.runner.localOnline === true;
   const localOnline = !!local || remoteLocal;
   const localMode = localEnabled || !!local;
+  // Mac arrêté (ou hors de portée) : le cloud GitHub Actions prend le relais automatiquement.
+  const cloudFallback = localMode && !localOnline && status?.github.dispatchConfigured !== false;
+  const cloudOnline = Boolean(status?.runner.cloudOnline);
   // Sonde locale OK mais dernier ping Worker en échec : le moteur ne peut pas prendre de projet.
   const workerUnreachable = !!local && local.workerConnected === false;
 
@@ -81,7 +84,7 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
           ))}
         </nav>
         <div className="side-foot">
-          {localMode ? (
+          {localMode && !cloudFallback ? (
             <div className="engine-card">
               <div className="engine-row">
                 <span className={`dot ${localOnline && !workerUnreachable ? "on" : ""}`} />
@@ -116,11 +119,19 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
           ) : (
             <div className="engine-card">
               <div className="engine-row">
-                <span className={`dot ${online ? "on" : ""}`} />
+                <span className={`dot ${cloudOnline || (!localMode && online) ? "on" : ""}`} />
                 <b>Moteur cloud</b>
               </div>
-              <span className="engine-state">{online ? "En ligne" : "Démarrage à la demande"}</span>
-              <small>{online ? "prêt à rendre vos clips" : "réveillé dès qu'un projet est prêt"}</small>
+              <span className="engine-state">
+                {cloudOnline || (!localMode && online) ? "En ligne" : "Démarrage à la demande"}
+              </span>
+              <small>
+                {localMode
+                  ? "Votre Mac est arrêté : le rendu se fait dans le cloud (GitHub Actions)."
+                  : cloudOnline || online
+                    ? "prêt à rendre vos clips"
+                    : "réveillé dès qu'un projet est prêt"}
+              </small>
             </div>
           )}
           <button className="side-logout" onClick={onLogout}>

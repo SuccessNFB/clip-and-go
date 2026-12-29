@@ -40,8 +40,8 @@ export default function CampaignsPage() {
           <span className="kicker">Studio · Projets</span>
           <h1 className="page-title">Projets</h1>
           <p className="page-sub">
-            Rangez vos vidéos, vos photos et votre brief dans un projet. Un clic sur « Créer les clips » génère le
-            montage, l'habillage, les motion captions et le design, en un seul geste.
+            Rangez vos vidéos (rushes, captures de stream) et votre brief dans un projet. Un clic sur « Créer les
+            clips » génère le montage, l'habillage, les motion captions et le design, en un seul geste.
           </p>
         </div>
         <Link to="/studio/campaigns/new" className="btn btn-primary">
@@ -70,7 +70,7 @@ export default function CampaignsPage() {
           </span>
           <h2>Créez votre premier projet</h2>
           <p>
-            Un projet regroupe vos vidéos, vos photos et votre brief dans un espace privé. Déposez vos fichiers, puis
+            Un projet regroupe vos vidéos, votre musique et votre brief dans un espace privé. Déposez votre vidéo, puis
             cliquez sur « Créer les clips » : montage, habillage, motion captions et design sont générés automatiquement.
           </p>
           <Link to="/studio/campaigns/new" className="btn btn-primary">
@@ -109,11 +109,6 @@ export default function CampaignsPage() {
                   {c.rawVideos ? (
                     <span className="cf-badge">
                       <Icon name="film" size={13} /> {c.rawVideos} vidéo(s)
-                    </span>
-                  ) : null}
-                  {c.rawPhotos ? (
-                    <span className="cf-badge">
-                      <Icon name="image" size={13} /> {c.rawPhotos} photo(s)
                     </span>
                   ) : null}
                   {brief && !brief.music && <span className="cf-badge off">Sans musique · son TikTok</span>}

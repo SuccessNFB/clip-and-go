@@ -54,8 +54,26 @@ function addPathDir(dir) {
 /** Complète le PATH (lancement par LaunchAgent ou double-clic : PATH minimal). */
 function setupPath() {
   addPathDir(path.dirname(process.execPath));
-  for (const dir of ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]) {
+  const home = os.homedir();
+  for (const dir of [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    path.join(home, ".local/bin"),
+  ]) {
     addPathDir(dir);
+  }
+  // yt-dlp / whisperx installés avec pip --user (LaunchAgent : PATH minimal au démarrage).
+  try {
+    const pyBase = path.join(home, "Library/Python");
+    for (const version of fs.readdirSync(pyBase)) {
+      addPathDir(path.join(pyBase, version, "bin"));
+    }
+  } catch {
+    // ignore
   }
   // ffmpeg/ffprobe fournis par le runtime Freebuff (pas d'installation Homebrew nécessaire).
   const ffBase = path.join(os.homedir(), ".config/freebuff-desktop/runtimes/ffmpeg");

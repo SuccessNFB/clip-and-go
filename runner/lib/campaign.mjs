@@ -17,7 +17,6 @@ import path from "node:path";
 import { run } from "./render.mjs";
 
 export const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|webm|avi)$/i;
-export const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|m4a|aac|ogg|flac)$/i;
 const FILLER_RE = /^(euh+|heu+m?|hum+|hmm+|heum|um+|uh+|erm+|mm+|mmm+|ben|bah)$/i;
 const PLATFORMS = ["tiktok", "reels", "shorts"];
@@ -65,7 +64,7 @@ export function normalizeBrief(raw, fallbackSlug = "") {
   return {
     slug: String(b.slug || fallbackSlug || ""),
     name: String(b.name || b.slug || fallbackSlug || "Projet").slice(0, 120),
-    // Brief libre : sert de texte aux motion captions des montages photos.
+    // Brief libre : consignes pour l'IA quand elle est autorisée.
     notes: String(b.notes || "").replace(/\s+/g, " ").trim().slice(0, 2000),
     // En campagne stricte, la voix-off IA est toujours désactivée.
     strict,
@@ -103,22 +102,6 @@ export async function listRawVideos(campaignDir) {
   const out = [];
   for (const name of names.sort((a, b) => a.localeCompare(b, "fr"))) {
     if (name.startsWith(".") || !VIDEO_EXT_RE.test(name)) continue;
-    const p = path.join(rawDir, name);
-    const st = await stat(p).catch(() => null);
-    if (st && st.isFile() && st.size > 1024) out.push({ name, path: p, size: st.size });
-  }
-  return out;
-}
-
-/** Liste les photos du dossier raw/ (le logo du projet est ignoré : il sert de filigrane). */
-export async function listRawPhotos(campaignDir, excludeNames = []) {
-  const rawDir = path.join(campaignDir, "raw");
-  if (!existsSync(rawDir)) return [];
-  const excluded = new Set(excludeNames.map((n) => rawBasename(n)).filter(Boolean));
-  const names = await readdir(rawDir);
-  const out = [];
-  for (const name of names.sort((a, b) => a.localeCompare(b, "fr"))) {
-    if (name.startsWith(".") || !IMAGE_EXT_RE.test(name) || excluded.has(name)) continue;
     const p = path.join(rawDir, name);
     const st = await stat(p).catch(() => null);
     if (st && st.isFile() && st.size > 1024) out.push({ name, path: p, size: st.size });

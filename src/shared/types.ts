@@ -175,7 +175,7 @@ export interface CampaignBrief {
   version: number;
   slug: string;
   name: string;
-  /** Brief libre : texte affiché en motion captions sur les montages photos (et consignes pour l'IA si autorisée). */
+  /** Brief libre : consignes pour l'IA quand elle est autorisée (ignoré en projet strict). */
   notes: string;
   createdAt: string;
   updatedAt: string;
@@ -254,7 +254,6 @@ export interface Campaign {
   brief?: CampaignBrief;
   filesCount?: number;
   rawVideos?: number;
-  rawPhotos?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -318,7 +317,18 @@ export interface ScheduledPost {
 export interface StatusInfo {
   appName: string;
   appUrl: string;
-  runner: { online: boolean; lastSeen: number | null; mode?: "local" | "cloud"; localEnabled?: boolean };
+  runner: {
+    online: boolean;
+    lastSeen: number | null;
+    mode?: "local" | "cloud";
+    localEnabled?: boolean;
+    /** Moteur local (Mac) joignable dans les 3 dernières minutes. */
+    localOnline?: boolean;
+    /** Run cloud (GitHub Actions) joignable dans les 3 dernières minutes. */
+    cloudOnline?: boolean;
+    /** Mac arrêté : le cloud prend le relais automatiquement. */
+    cloudFallback?: boolean;
+  };
   postiz: { configured: boolean; base: string; channels: PostizIntegration[] };
   github: { dispatchConfigured: boolean; repo: string };
   /** Watchdog Cloudflare (Cron Trigger toutes les 5 min) : dernier passage et dernière reprise. */

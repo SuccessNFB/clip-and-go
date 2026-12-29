@@ -43,8 +43,8 @@ dans l'éditeur de projet), et une copie du template Cloudflare HyperFrames est 
 👉 **Quoi brancher pour publier sur chaque réseau : [docs/POSTIZ.md](docs/POSTIZ.md)** (et dans l'application,
 onglet **Connexions**).
 
-👉 **Projets (vidéos, photos et brief en stockage privé Cloudflare — rien dans le dépôt public —, un clic « Créer les clips » :
-montage, habillage, motion captions, design ; musique du projet ou son tendance TikTok ajouté à la publication) :
+👉 **Projets (vidéos et brief en stockage privé Cloudflare — rien dans le dépôt public —, un clic « Créer les clips » :
+clipping, habillage, motion captions, design ; musique du projet ou son tendance TikTok ajouté à la publication) :
 [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
 
 👉 **Conformité anti-IA en campagne stricte (AutoClip, video-use, LLM, TTS, recadrage) :
@@ -94,9 +94,12 @@ studio affiche « Moteur local — Prêt sur ce Mac » et chaque génération d�
 [docs/MOTEUR-LOCAL.md](docs/MOTEUR-LOCAL.md).
 
 Dès que l'agent local se présente (`GET /api/runner/ping?mode=local`, Bearer `LOCAL_RUNNER_SECRET`), le Worker
-enregistre `runner_mode=local` et `local_runner_enabled=1` : `triggerRunner()` et le watchdog ne lancent plus aucun
-workflow GitHub. Si le Mac est éteint ou l'agent arrêté, le studio le dit clairement (« Moteur local arrêté : lancez
-« CLIP & GO Moteur local » sur votre Mac ») au lieu de réveiller GitHub Actions. Retour à GitHub Actions :
+enregistre `runner_mode=local` et `local_runner_enabled=1` : quand le Mac est en ligne, `triggerRunner()` et le
+watchdog ne lancent aucun workflow GitHub. **Secours automatique** : si le Mac est éteint ou l'agent arrêté (ou
+hors du domicile), `triggerRunner()` et le watchdog réveillent le workflow GitHub Actions (`GITHUB_DISPATCH_TOKEN`
+requis) pour que les clips sortent depuis un téléphone n'importe où ; la présence cloud est suivie à part
+(`cloud_runner_last_seen`) pour ne pas interrompre un rendu cloud en cours. Sans jeton GitHub, le studio affiche
+« Moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac ». Retour définitif à GitHub Actions :
 `bash scripts/revert-github-actions.sh`. Sur un clone neuf sans agent local, le comportement GitHub Actions précédent
 reste le défaut.
 
@@ -120,9 +123,11 @@ Le déclenchement planifié GitHub Actions (`schedule`) a été retiré : il peu
    relance `workflow_dispatch` ; sinon il réveille simplement le workflow. Un runner sain qui travaille sur un autre
    projet (verrou vivant) n'est jamais interrompu.
 
-Quand le moteur local est activé (`local_runner_enabled=1`), le watchdog **ne contacte jamais l'API GitHub** : les
-projets en file sont réclamés par l'agent local tout seul ; le watchdog se contente de signaler « runner actif »,
-« moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac » ou « moteur local en ligne mais inactif ».
+Quand le moteur local est activé (`local_runner_enabled=1`) et en ligne, le watchdog **ne contacte pas l'API GitHub** :
+les projets en file sont réclamés par l'agent local tout seul ; il signale « runner actif » ou « moteur local en ligne
+mais inactif ». Si le moteur local est arrêté (heartbeat > 3 min), le watchdog bascule sur le secours cloud : il ne
+relance rien si un run cloud est déjà en cours (`cloud_runner_last_seen` frais ou run GitHub actif), sinon il réveille
+le workflow GitHub Actions (« moteur local arrêté : rendu cloud réveillé »).
 
 La reprise a lieu au passage suivant du watchdog (toutes les 5 min ; un léger retard Cloudflare est possible) ;
 quand un runner doit être relancé, s'y ajoute le démarrage GitHub Actions (2 à 4 min). Le dernier passage est
@@ -173,7 +178,7 @@ le cerveau du studio et le moteur local (Mac) son moteur de rendu, GitHub Action
 | Onglet | Rôle |
 | --- | --- |
 | **Créer** | Lien vidéo ou import (MP4, MOV, MKV, WEBM — 400 Mo max), plateforme cible, 3 à 10 clips, durée (15–30 s à 45–75 s), 10 styles, langue, moteur, options d'habillage. |
-| **Projets** | Espace **privé** organisé : brief (`brief.json` en D1), vidéos, photos et musique dans `raw/` (Cloudflare KV) — rien dans le dépôt GitHub public. Un clic sur **Créer les clips** lance le montage (coupe des silences, montages photos animés), l'habillage et le design (10 styles, Remotion 4K), les motion captions synchronisées, les SFX et la musique du projet (ou silence pour ajouter le son tendance TikTok à la publication). Analyse extractive sans IA par défaut (`"strict": true`). Guides : [docs/CAMPAGNES.md](docs/CAMPAGNES.md) · [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md). |
+| **Projets** | Espace **privé** organisé : brief (`brief.json` en D1), vidéos et musique dans `raw/` (Cloudflare KV) — rien dans le dépôt GitHub public. Clipping de vidéos uniquement (aucun montage photo) : un clic sur **Créer les clips** lance la coupe des silences, l'habillage et le design (10 styles, Remotion 4K), les motion captions synchronisées, les SFX et la musique du projet (ou silence pour ajouter le son tendance TikTok à la publication). Analyse extractive sans IA par défaut (`"strict": true`). Guides : [docs/CAMPAGNES.md](docs/CAMPAGNES.md) · [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md). |
 | **Rendus** | Suivi en temps réel des générations (file, téléchargement, transcription, analyse, rendu), reprise, suppression. |
 | **Bibliothèque** | Tous les clips rendus, filtres par plateforme, tri par date ou score, lecteur, édition du titre / hook / légende / hashtags, téléchargement MP4, copie de légende, suppression. |
 | **Publier** | Connexion Postiz (Cloud ou self-hosted), test de la clé, liste des chaînes, file de publication (programmé / publié / erreur). |
@@ -183,7 +188,7 @@ le cerveau du studio et le moteur local (Mac) son moteur de rendu, GitHub Action
 
 - 3 projets actifs en file au maximum ;
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
-- **moteur local (Mac)** : le Mac doit être allumé et l'agent lancé (LaunchAgent ou `.command`) ; `whisperx` absent → transcription par Workers AI Whisper (gratuit) ; `yt-dlp` absent → imports par lien indisponibles tant qu'il n'est pas installé (`brew install yt-dlp`), les imports de fichiers et campagnes fonctionnent ;
+- **moteur local (Mac)** : prioritaire quand le Mac est allumé et l'agent lancé (LaunchAgent ou `.command`) ; Mac éteint ou hors du domicile → secours automatique par GitHub Actions (2 à 4 min de démarrage, `GITHUB_DISPATCH_TOKEN` requis) ; `whisperx` absent → transcription par Workers AI Whisper (gratuit) ; `yt-dlp` absent → imports par lien indisponibles tant qu'il n'est pas installé (`brew install yt-dlp`), les imports de fichiers et campagnes fonctionnent ;
 - rendu : sur ce Mac, quelques minutes par clip avec Remotion Motion 4K (2160×3840 supersamplé, bundle mis en cache par session) ; sur un runner GitHub hébergé (secours), compter 2 à 4 minutes par clip de 20 s et 4 à 6 minutes pour 30 s, 1 à 2 minutes avec HyperFrames ;
 - les vidéos sources et transcriptions restent dans D1/KV : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
@@ -236,7 +241,7 @@ Secrets du Worker (`npx wrangler secret put NOM`) :
 | `SESSION_SECRET` | Clé HMAC des cookies de session (30 jours) |
 | `RUNNER_SECRET` | Jeton Bearer du runner cloud / GitHub Actions (`/api/runner/*`) |
 | `LOCAL_RUNNER_SECRET` | Jeton Bearer dédié au moteur local (Mac), également accepté sur `/api/runner/*` (additif) |
-| `GITHUB_DISPATCH_TOKEN` | Jeton GitHub pour `workflow_dispatch` sur `render-worker.yml` (secours si moteur local désactivé) |
+| `GITHUB_DISPATCH_TOKEN` | Jeton GitHub pour `workflow_dispatch` sur `render-worker.yml` (moteur cloud, et secours automatique quand le moteur local est arrêté) |
 
 Variables du dépôt GitHub (Actions) :
 

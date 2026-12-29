@@ -41,7 +41,7 @@ export default function NewCampaignPage() {
           </Link>
           <h1 className="page-title">Nouveau projet</h1>
           <p className="page-sub">
-            Donnez un nom et un style à votre projet. Vous déposerez ensuite vos vidéos, vos photos et votre musique dans
+            Donnez un nom et un style à votre projet. Vous déposerez ensuite vos vidéos et votre musique dans
             l'espace privé du projet, puis un clic créera les clips.
           </p>
         </div>
@@ -69,7 +69,7 @@ export default function NewCampaignPage() {
                 <code>brief.json</code> — nom, brief, style, musique
               </li>
               <li>
-                <code>raw/</code> — vidéos, photos et musique du projet
+                <code>raw/</code> — vidéos, musique et logo du projet
               </li>
               <li>
                 <code>clips</code> — générés en un clic (montage, habillage, motion captions, design)

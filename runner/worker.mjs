@@ -20,7 +20,6 @@ import {
 import {
   applyCutPlan,
   buildCutPlan,
-  listRawPhotos,
   listRawVideos,
   normalizeBrief,
   remapWords,
@@ -28,7 +27,6 @@ import {
   transcribeWithWhisperX,
 } from "./lib/campaign.mjs";
 import { buildSfxBank, sfxCuesForClip } from "./lib/sfx.mjs";
-import { buildPhotoSlideshow, MAX_PHOTO_CLIPS, photoCaptionWords, PHOTO_SEC } from "./lib/photo-montage.mjs";
 
 // Mode "local" : agent lancé sur le Mac de l'utilisateur (voir runner/local.mjs).
 // Il reste en veille, ne s'arrête jamais pour inactivité et peut être réveillé par /render.
@@ -638,17 +636,15 @@ async function processCampaignJob(project) {
     const brief = normalizeBrief(pack?.brief, campaign.slug);
     await materializeCampaignFiles(campaign, campDir);
     const rawVideos = await listRawVideos(campDir);
-    // Le logo du projet (filigrane) n'est jamais utilisé comme photo du montage.
-    const rawPhotos = await listRawPhotos(campDir, [brief.logo]);
-    if (!rawVideos.length && !rawPhotos.length) {
+    if (!rawVideos.length) {
       throw new UserError(
-        `Le projet « ${campaign.name || campaign.slug} » ne contient ni vidéo ni photo. Déposez au moins une vidéo ou une photo dans raw/ puis relancez la création des clips.`,
+        `Le projet « ${campaign.name || campaign.slug} » ne contient aucune vidéo. Ajoutez au moins une vidéo (MP4, MOV, capture de stream…) dans le projet puis relancez la création des clips.`,
       );
     }
     log(
-      `brief : ${brief.strict ? "PROJET STRICT (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : `voix-off=${brief.voiceover ? "autorisée" : "désactivée (Sans voix-off)"}`}, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune (son tendance à ajouter dans TikTok)"}, ${rawVideos.length} vidéo(s), ${rawPhotos.length} photo(s), ${brief.clipCount} clip(s), style=${brief.style}, moteur=${brief.engine}`,
+      `brief : ${brief.strict ? "PROJET STRICT (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : `voix-off=${brief.voiceover ? "autorisée" : "désactivée (Sans voix-off)"}`}, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune (son tendance à ajouter dans TikTok)"}, ${rawVideos.length} vidéo(s), ${brief.clipCount} clip(s), style=${brief.style}, moteur=${brief.engine}`,
     );
-    await progress(id, "downloading", 8, `Brief lu • ${rawVideos.length} vidéo(s) • ${rawPhotos.length} photo(s)`, 1800);
+    await progress(id, "downloading", 8, `Brief lu • ${rawVideos.length} vidéo(s)`, 1800);
 
     // 2. Banque SFX (earshot puis Openverse) + musique d'ambiance définie dans le brief (raw/ uniquement).
     const sfxBank = brief.sfx ? await buildSfxBank(dir, (m) => log(m)) : {};
@@ -668,16 +664,12 @@ async function processCampaignJob(project) {
     let anyCut = false;
     let lastError = null;
     let firstDuration = 0;
-    let photoClipsRendered = 0;
     const transcriptSources = [];
     // Rushes ignorés (sans audio, illisibles, trop longs…) : tracés dans le manifeste privé.
     const skippedRaw = rawVideos.slice(4).map((r) => ({ file: r.name, reason: "limite de 4 rushes par génération" }));
 
-    // Projet mixte vidéos + photos : une part des clips est réservée aux montages photos.
-    const photoTarget = rawPhotos.length
-      ? Math.min(brief.clipCount, rawPhotos.length === 1 ? 1 : Math.max(1, Math.floor(rawPhotos.length / 2)), MAX_PHOTO_CLIPS)
-      : 0;
-    const videoBudget = rawVideos.length ? Math.max(1, Math.min(brief.clipCount, 10) - photoTarget) : 0;
+    // Clipping uniquement : toutes les places de clips vont aux vidéos.
+    const videoBudget = Math.max(1, Math.min(brief.clipCount, 10));
 
     for (const raw of rawVideos.slice(0, 4)) {
       const remaining = Math.min(videoBudget - totalClips, 10 - totalClips);
@@ -842,83 +834,6 @@ async function processCampaignJob(project) {
       if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
     }
 
-    // Montages photos : zoom lent sur chaque photo, titre + motion captions tirés du brief,
-    // habillage et design du style choisi. Sans musique, le clip reste silencieux pour
-    // recevoir le son tendance TikTok au moment de la publication.
-    const photoSlotCap = rawPhotos.length <= 1 ? rawPhotos.length : Math.min(Math.max(1, Math.floor(rawPhotos.length / 2)), MAX_PHOTO_CLIPS);
-    const photoSlots = Math.min(Math.max(0, Math.min(brief.clipCount, 10) - totalClips), photoSlotCap);
-    if (rawPhotos.length && photoSlots > 0) {
-      const groups = Array.from({ length: photoSlots }, () => []);
-      rawPhotos.forEach((p, i) => {
-        const g = Math.min(photoSlots - 1, Math.floor((i * photoSlots) / rawPhotos.length));
-        groups[g].push(p.path);
-      });
-      for (let gi = 0; gi < groups.length; gi++) {
-        const group = groups[gi];
-        if (!group.length) continue;
-        const idx = idxOffset++;
-        const pct = 48 + Math.round((rendered.length / Math.max(1, brief.clipCount)) * 42);
-        await progress(id, "rendering", Math.min(94, pct), `Montage photos ${gi + 1}/${groups.length} • habillage ${brief.style} • motion captions`, 1800);
-        try {
-          const dur = Math.min(brief.maxDur, Math.max(8, group.length * PHOTO_SEC));
-          const perPhoto = Math.max(0.5, Math.floor((dur / group.length) * 100) / 100);
-          const slideshow = path.join(dir, `photos-${idx}.mp4`);
-          await buildPhotoSlideshow({ photos: group, out: slideshow, perPhoto, dir, log: (m) => log(m) });
-          const slideMeta = await probe(slideshow);
-          const durActual = Math.max(1, slideMeta.duration || dur);
-          const { hook, words } = photoCaptionWords(brief.notes, durActual);
-          const title = hook || brief.name || "Montage";
-          const audioMix =
-            musicPath || brief.sfx
-              ? {
-                  voiceover: null,
-                  music: musicPath ? { path: musicPath, gain: 0.85 } : null,
-                  sfx: brief.sfx ? sfxCuesForClip(sfxBank, durActual) : [],
-                }
-              : null;
-          const photoClip = {
-            idx,
-            startSec: 0,
-            endSec: durActual,
-            hook: title,
-            title,
-            description: title,
-            caption: brief.notes || title,
-            hashtags: brief.tags,
-            quote: null,
-            reason: "Montage photos du projet",
-            score: 50,
-            words,
-          };
-          const res = await renderClip({
-            source: slideshow,
-            meta: { ...slideMeta, width: 1080, height: 1920 },
-            clip: photoClip,
-            workDir: dir,
-            styleId: brief.style,
-            options: { captions: true, hook: true, progress: true, watermark: true },
-            engine: brief.engine,
-            quality: QUALITY,
-            audioMix,
-            logoDataUrl,
-            log: (m) => log(`clip ${idx + 1} (photos): ${m}`),
-          });
-          rendered.push({ ...res, ...photoClip, words: undefined });
-          photoClipsRendered++;
-          log(
-            `clip ${idx + 1} (photos) rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, ${group.length} photo(s)${musicPath ? " + musique" : " + silence (son à ajouter dans TikTok)"})`,
-          );
-          await rm(path.join(dir, `base-${idx}.mp4`), { force: true }).catch(() => {});
-          await rm(path.join(dir, `base-mix-${idx}.mp4`), { force: true }).catch(() => {});
-          await rm(path.join(dir, `comp-${idx}`), { recursive: true, force: true }).catch(() => {});
-          await rm(slideshow, { force: true }).catch(() => {});
-        } catch (e) {
-          lastError = e;
-          log(`clip ${idx + 1} (photos) en échec`, e.message);
-        }
-      }
-    }
-
     if (!rendered.length) {
       throw new Error(`Aucun clip n'a pu être rendu. ${lastError ? String(lastError.message).slice(0, 300) : ""}`);
     }
@@ -972,7 +887,6 @@ async function processCampaignJob(project) {
       tts: brief.voiceover ? (ttsUsed > 0 ? "used" : "unavailable") : "disabled",
       ttsClips: ttsUsed,
       originalAudio: true,
-      photoClips: photoClipsRendered,
       music: musicPath ? `raw/${path.basename(musicPath)}` : null,
       sfx: Object.values(sfxBank).filter(Boolean).map((s) => `${s.source}:${s.kind}`),
       sfxCredits: [sfxBank.whoosh?.credit, sfxBank.pop?.credit].filter(Boolean),

@@ -23,9 +23,10 @@ export function ghHeaders(env: Bindings, extra: Record<string, string> = {}): Re
 
 /**
  * Réveille le moteur de rendu.
- * - Moteur local (Mac) configuré : on ne lance jamais GitHub Actions ; on confirme s'il est en ligne,
- *   sinon on explique qu'il faut lancer « CLIP & GO Moteur local » sur le Mac.
- * - Sinon : workflow_dispatch sur le workflow GitHub Actions de rendu.
+ * - Moteur local (Mac) en ligne : rendu sur le Mac, sans GitHub Actions.
+ * - Moteur local configuré mais arrêté (Mac éteint, en déplacement) : secours automatique par le
+ *   cloud (workflow_dispatch GitHub Actions) si un jeton GitHub est configuré.
+ * - Moteur cloud : workflow_dispatch sur le workflow GitHub Actions de rendu.
  */
 export interface TriggerResult {
   ok: boolean;
@@ -36,29 +37,33 @@ export interface TriggerResult {
 
 export async function triggerRunner(env: Bindings): Promise<TriggerResult> {
   const engine = engineState(await getSettings(env));
-  if (engine.localEnabled) {
-    if (engine.localOnline) return { ok: true, mode: "local", detail: "Moteur local actif : rendu sur votre Mac." };
-    return {
-      ok: false,
-      mode: "local",
-      detail: "Moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac.",
-    };
+  if (engine.localEnabled && engine.localOnline) {
+    return { ok: true, mode: "local", detail: "Moteur local actif : rendu sur votre Mac." };
   }
   if (!env.GITHUB_DISPATCH_TOKEN) {
     return {
       ok: false,
-      mode: "cloud",
-      detail: "Jeton GitHub non configuré : le moteur local (Mac) prend le relais s'il est lancé.",
+      mode: engine.localEnabled ? "local" : "cloud",
+      detail: engine.localEnabled
+        ? "Moteur local arrêté et jeton GitHub non configuré : lancez « CLIP & GO Moteur local » sur votre Mac."
+        : "Jeton GitHub non configuré : le moteur local (Mac) prend le relais s'il est lancé.",
     };
   }
   const repo = githubRepo(env);
+  const fallback = engine.localEnabled;
   try {
     const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/render-worker.yml/dispatches`, {
       method: "POST",
       headers: ghHeaders(env, { "content-type": "application/json" }),
       body: JSON.stringify({ ref: "main" }),
     });
-    if (res.ok || res.status === 204) return { ok: true, mode: "cloud" };
+    if (res.ok || res.status === 204) {
+      return {
+        ok: true,
+        mode: "cloud",
+        detail: fallback ? "Moteur local arrêté : rendu dans le cloud (GitHub Actions)." : undefined,
+      };
+    }
     const txt = await res.text();
     return { ok: false, mode: "cloud", detail: `GitHub ${res.status}: ${txt.slice(0, 180)}` };
   } catch (e) {

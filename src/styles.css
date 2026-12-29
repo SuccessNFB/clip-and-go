@@ -5649,3 +5649,72 @@ select {
   padding: 14px 26px;
   font-size: 16px;
 }
+
+/* ---------- Mobile : confort d'usage (téléphone, une main) ---------- */
+@media (max-width: 720px) {
+  .cf-folder-head {
+    gap: 6px 10px;
+  }
+  .cf-folder-head > div {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .cf-folder-head h2 {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+  /* « stockage privé » redondant avec la pastille sous le titre : on garde le compteur de fichiers. */
+  .cf-folder-head h2 .cf-count {
+    display: none;
+  }
+  .cf-folder-head p {
+    margin-top: 2px;
+  }
+  .cf-file {
+    padding: 10px;
+  }
+  .cf-file-actions {
+    gap: 6px;
+  }
+  .cf-file-actions .btn {
+    min-width: 40px;
+    min-height: 40px;
+    justify-content: center;
+  }
+  .cf-media-title {
+    font-size: 12px;
+    flex-wrap: wrap;
+  }
+  .cf-gen-actions {
+    gap: 10px;
+  }
+  .cf-gen-actions .btn-lg {
+    flex: 1 1 auto;
+    min-height: 50px;
+  }
+  .cf-drop {
+    min-height: 96px;
+  }
+  /* 16px : évite le zoom automatique d'iOS quand on touche un champ. */
+  .field input,
+  .field select,
+  .field textarea {
+    font-size: 16px;
+  }
+  .toasts {
+    bottom: 86px;
+  }
+}
+@media (max-width: 420px) {
+  .studio-content {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .page-head .btn {
+    min-height: 44px;
+  }
+  .side-link,
+  .mob-link {
+    min-height: 44px;
+  }
+}

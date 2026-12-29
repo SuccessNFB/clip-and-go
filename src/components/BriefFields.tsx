@@ -28,7 +28,7 @@ const LANGUAGES = [
 
 export interface BriefForm {
   name: string;
-  /** Brief libre : texte affiché en motion captions sur les montages photos. */
+  /** Brief libre : consignes pour l'analyse quand l'IA est autorisée (ignoré en projet strict). */
   notes: string;
   /** Projet strict : true → aucun texte LLM, aucune voix-off IA, aucun recadrage IA. */
   strict: boolean;
@@ -146,7 +146,7 @@ export default function BriefFields({
       )}
 
       <label className="field">
-        <span>Brief / texte des captions</span>
+        <span>Brief / consignes (optionnel)</span>
         <textarea
           rows={4}
           value={form.notes}
@@ -155,8 +155,8 @@ export default function BriefFields({
           maxLength={2000}
         />
         <small className="field-hint">
-          Ce texte devient le titre et les motion captions des montages photos. Il sert aussi de consigne à l'analyse quand
-          l'IA est autorisée.
+          Consigne pour l'analyse quand l'IA est autorisée. En projet strict, les titres et captions viennent
+          uniquement de la transcription de la vidéo.
         </small>
       </label>
 
@@ -249,12 +249,12 @@ export default function BriefFields({
         </p>
         <ul>
           <li>
-            <strong>Sans musique</strong> (choix par défaut) : le clip garde la voix originale (ou reste silencieux pour un
-            montage photos). Ajoutez le son tendance dans TikTok au moment de publier.
+            <strong>Sans musique</strong> (choix par défaut) : le clip garde la voix originale de la vidéo. Ajoutez le
+            son tendance dans TikTok au moment de publier.
           </li>
           <li>
             <strong>Musique du projet</strong> : déposez un fichier audio (MP3, M4A, WAV) dans le projet et choisissez-le
-            ici. Le studio le mixe dans le clip (à faible volume sous la voix, plein volume sur les montages photos).
+            ici. Le studio le mixe dans le clip, à faible volume sous la voix.
           </li>
         </ul>
       </div>
@@ -264,8 +264,8 @@ export default function BriefFields({
           <span>Logo / filigrane (optionnel)</span>
           <input value={form.logo} onChange={(e) => onChange({ logo: e.target.value })} placeholder="logo.png" />
           <small className="field-hint">
-            Nom exact d'une image déposée dans le projet (PNG, JPG ou WEBP ≤ 600 Ko). Elle n'est pas utilisée dans les
-            montages photos.
+            Nom exact d'une image déposée dans le projet (PNG, JPG ou WEBP ≤ 600 Ko) pour remplacer le filigrane
+            CLIP & GO sur les clips.
           </small>
         </label>
         <div className="field">

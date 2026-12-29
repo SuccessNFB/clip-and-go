@@ -102,7 +102,6 @@ function mapCampaign(r: Row): Campaign {
     folder: `campaigns/${String(r.slug)}`,
     filesCount: r.files_count != null ? Number(r.files_count) : undefined,
     rawVideos: r.raw_videos != null ? Number(r.raw_videos) : undefined,
-    rawPhotos: r.raw_photos != null ? Number(r.raw_photos) : undefined,
     createdAt: Number(r.created_at ?? 0),
     updatedAt: Number(r.updated_at ?? 0),
   };
@@ -374,8 +373,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const { results } = await c.env.DB.prepare(
       `SELECT c.*,
         (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready') AS files_count,
-        (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready' AND f.folder = 'raw' AND f.kind = 'video') AS raw_videos,
-        (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready' AND f.folder = 'raw' AND f.kind = 'image' AND f.name != COALESCE(json_extract(c.brief, '$.logo'), '')) AS raw_photos
+        (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.status = 'ready' AND f.folder = 'raw' AND f.kind = 'video') AS raw_videos
        FROM campaigns c ORDER BY c.created_at DESC LIMIT 60`,
     ).all<Row>();
     return json({
@@ -406,7 +404,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       .bind(id, slug, name, JSON.stringify(brief), now, now)
       .run();
     const row = await getCampaignRow(env, id);
-    const campaign: Campaign = { ...mapCampaign(row || {}), brief, filesCount: 0, rawVideos: 0, rawPhotos: 0 };
+    const campaign: Campaign = { ...mapCampaign(row || {}), brief, filesCount: 0, rawVideos: 0 };
     return json({ campaign }, 201);
   });
 
@@ -527,7 +525,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
           ? "images (JPG, PNG, WEBP)"
           : folder === "refs"
             ? "images et vidéos"
-            : "vidéos, images (JPG, PNG, WEBP, GIF) ou audio (MP3, WAV, M4A, AAC, OGG, FLAC)";
+            : "vidéos (MP4, MOV, MKV, WEBM), musique (MP3, WAV, M4A, AAC, OGG, FLAC) ou image du logo (JPG, PNG, WEBP, GIF)";
       return error(`Type de fichier non accepté dans ${folder}/ : ${allowed}.`);
     }
     const rawSize = Number(body.size);
@@ -692,12 +690,12 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     if (activeGen) return error("Une génération est déjà en cours pour cette campagne.", 409);
 
     const rawMedia = await env.DB.prepare(
-      "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind IN ('video', 'image') AND status = 'ready' LIMIT 1",
+      "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1",
     )
       .bind(id)
       .first<Row>();
     if (!rawMedia) {
-      return error("Ce projet ne contient ni vidéo ni photo. Glissez au moins une vidéo ou une photo avant de créer les clips.");
+      return error("Ce projet ne contient aucune vidéo. Ajoutez au moins une vidéo avant de créer les clips.");
     }
 
     const active = await env.DB.prepare(

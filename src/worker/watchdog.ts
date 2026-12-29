@@ -130,13 +130,27 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
   if (queued === 0) {
     detail = "file vide";
   } else if (localOnly) {
-    // Moteur local (Mac) : jamais de GitHub Actions. L'agent local réclame la file tout seul.
-    if (!engine.localOnline) {
+    // Moteur local (Mac) prioritaire. S'il est arrêté (Mac éteint, en déplacement), le cloud
+    // (GitHub Actions) prend le relais automatiquement pour que les clips sortent quand même.
+    if (engine.localOnline) {
+      if (runnerStalled && activeLive === 0) {
+        detail = "moteur local en ligne mais inactif : relancez « CLIP & GO Moteur local »";
+      } else {
+        detail = "runner actif";
+      }
+    } else if (engine.cloudOnline) {
+      detail = "moteur local arrêté : rendu cloud en cours";
+    } else if (!env.GITHUB_DISPATCH_TOKEN) {
       detail = "moteur local arrêté : lancez « CLIP & GO Moteur local » sur votre Mac";
-    } else if (runnerStalled && activeLive === 0) {
-      detail = "moteur local en ligne mais inactif : relancez « CLIP & GO Moteur local »";
     } else {
-      detail = "runner actif";
+      workflowActive = await workflowRunnerActive(env);
+      if (workflowActive === true) {
+        detail = "moteur local arrêté : rendu cloud en cours";
+      } else {
+        const res = await triggerRunner(env);
+        dispatched = res.ok;
+        detail = res.ok ? "moteur local arrêté : rendu cloud réveillé" : res.detail || "échec du déclenchement cloud";
+      }
     }
   } else if (runnerOnline && (activeLive > 0 || !runnerStalled)) {
     detail = "runner actif";

@@ -24,28 +24,30 @@ Studio → **Projets** → **Nouveau projet**. Le studio demande un nom, un brie
 
 1. crée l'espace privé `campaigns/<slug>/` dans le stockage du studio (base D1 + KV) — **aucun commit GitHub** ;
 2. enregistre le brief (nom, brief libre, style, musique, options de montage) ;
-3. vous redirige vers la page du projet pour déposer vidéos, photos et musique, puis cliquer sur **Créer les clips**.
+3. vous redirige vers la page du projet pour déposer vidéos et musique, puis cliquer sur **Créer les clips**.
 
 Le **slug** est dérivé du nom (`Projet produit été` → `projet-produit-ete`), avec un suffixe
 `-2`, `-3`… si un slug existe déjà.
 
-## Déposer des vidéos, des photos et de la musique
+## Déposer des vidéos et de la musique
 
 Sur la page du projet, la zone de dépôt envoie les fichiers dans `raw/` : glissez-déposez ou cliquez pour
-choisir un ou plusieurs fichiers. L'interface les range par type (Vidéos, Photos, Musique / audio). Les dossiers
-`refs/` et `proofs/` restent acceptés par l'API pour les anciens projets.
+choisir un ou plusieurs fichiers. L'interface les range par type (Vidéos, Musique / audio) ; les images déposées
+ne servent qu'au logo / filigrane. Les dossiers `refs/` et `proofs/` restent acceptés par l'API pour les anciens
+projets.
 
-**Créer les clips** (un clic) : montage automatique (coupe des silences, montages photos animés), habillage et design
-du style choisi, motion captions synchronisées. Les photos utilisent le texte du **brief** comme titre et captions.
+**Créer les clips** (un clic) : le studio ne fait que du **clipping de vidéos** (rushes, streams, interviews) —
+aucun montage photo. Un projet sans vidéo est refusé avec un message clair. Montage automatique (coupe des
+silences), habillage et design du style choisi, motion captions synchronisées sur la voix.
 
-**Son tendance TikTok** : quand « Musique du clip » est sur *Aucune musique* (défaut), les clips vidéo gardent
-l'audio original et les montages photos sont silencieux : il suffit d'ajouter le son tendance dans TikTok au moment
-de publier. Pour une musique intégrée au clip, déposer un fichier audio (MP3, M4A, WAV) dans le projet et le
-sélectionner dans le brief : il est mixé à faible volume sous la voix, et plein volume sur les montages photos.
+**Son tendance TikTok** : quand « Musique du clip » est sur *Aucune musique* (défaut), les clips gardent l'audio
+original : il suffit d'ajouter le son tendance dans TikTok au moment de publier. Pour une musique intégrée au clip,
+déposer un fichier audio (MP3, M4A, WAV) dans le projet et le sélectionner dans le brief : il est mixé à faible
+volume sous la voix.
 
 | Dossier | Contenu accepté | Stockage |
 | --- | --- | --- |
-| `raw/` | vidéos (MP4, MOV, M4V, MKV, WEBM, AVI), images, audio (MP3, WAV, M4A, OGG, FLAC) | **Privé** : Cloudflare KV par morceaux (8 Mo par défaut), servi au runner par l'API. Vidéo jusqu'à 400 Mo. |
+| `raw/` | vidéos (MP4, MOV, M4V, MKV, WEBM, AVI), audio (MP3, WAV, M4A, OGG, FLAC), images (logo / filigrane uniquement) | **Privé** : Cloudflare KV par morceaux (8 Mo par défaut), servi au runner par l'API. Vidéo jusqu'à 400 Mo. |
 | `refs/` | images (10 Mo max) et vidéos | **Privé** : Cloudflare KV. |
 | `proofs/` | images (JPG, PNG, WEBP — 10 Mo max) | **Privé** : Cloudflare KV. |
 
@@ -165,7 +167,7 @@ prise en charge, le clip garde l'audio original et le manifeste l'indique (`"tts
 
 Page de la campagne → **Générer les clips** (il faut au moins une vidéo dans `raw/`, et le brief enregistré).
 
-1. Le Worker crée un projet de type `campaign` et le met en file. Le **moteur local** sur votre Mac le réclame en quelques secondes (sans GitHub Actions) ; si le moteur local est désactivé, le workflow GitHub Actions est réveillé en secours — voir [MOTEUR-LOCAL.md](MOTEUR-LOCAL.md).
+1. Le Worker crée un projet de type `campaign` et le met en file. Le **moteur local** sur votre Mac le réclame en quelques secondes (sans GitHub Actions) quand il est en ligne ; s'il est arrêté (Mac éteint, en déplacement) ou si le moteur local est désactivé, le workflow GitHub Actions est réveillé automatiquement en secours — voir [MOTEUR-LOCAL.md](MOTEUR-LOCAL.md).
 2. Le runner demande le brief et la liste des fichiers `raw/` à l'API du Worker, télécharge les morceaux KV dans
    un dossier temporaire (`raw/`), puis liste uniquement ce dossier.
 3. Pour chaque vidéo de `raw/` (4 max, 10 clips au total) :

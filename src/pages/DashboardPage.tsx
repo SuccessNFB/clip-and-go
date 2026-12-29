@@ -81,10 +81,17 @@ function engineInfo(status: StatusInfo | null, failed = false): { tone: Tone; la
   }
   const online = status.runner.online;
   const isLocal = (status.runner.localEnabled ?? false) || status.runner.mode === "local";
+  const localOnline = status.runner.localOnline ?? (isLocal && online && !status.runner.cloudFallback);
+  if (isLocal && localOnline) {
+    return { tone: "ok", label: "Moteur local prêt", detail: "Rendu sur ce Mac, sans GitHub Actions." };
+  }
+  if (isLocal && status.runner.cloudFallback) {
+    return status.runner.cloudOnline
+      ? { tone: "ok", label: "Moteur cloud en ligne", detail: "Rendu dans le cloud (GitHub Actions) : le Mac peut rester éteint." }
+      : { tone: "ok", label: "Rendu cloud prêt", detail: "Mac arrêté : le rendu se fait dans le cloud (GitHub Actions)." };
+  }
   if (isLocal) {
-    return online
-      ? { tone: "ok", label: "Moteur local prêt", detail: "Rendu sur ce Mac, sans GitHub Actions." }
-      : { tone: "warn", label: "Moteur local arrêté", detail: "Lancez « CLIP & GO Moteur local » sur ce Mac." };
+    return { tone: "warn", label: "Moteur local arrêté", detail: "Lancez « CLIP & GO Moteur local » sur ce Mac." };
   }
   return online
     ? { tone: "ok", label: "Moteur cloud en ligne", detail: "Réveillé et prêt à rendre vos clips." }
@@ -257,7 +264,7 @@ function CampaignRows({ items, loading, failed, query, onClear, onRetry }: { ite
       <EmptyBlock
         icon="layers"
         title="Aucun projet pour le moment"
-        text="Rangez vos vidéos, photos et brief dans un projet : un clic crée les clips."
+        text="Rangez vos vidéos et votre brief dans un projet : un clic crée les clips."
         to="/studio/campaigns/new"
         cta="Créer un projet"
       />
@@ -780,7 +787,7 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
                       <span className="db-card-title">Créer un projet</span>
                     </div>
                     <div className="db-card-foot">
-                      <span>Vidéos, photos, brief → clips</span>
+                      <span>Vidéos, brief → clips</span>
                       <span className="db-card-arrow" aria-hidden="true"><Icon name="arrow" size={14} /></span>
                     </div>
                   </Link>
@@ -840,7 +847,7 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
                     label: "Projets",
                     value: campaigns === null || failed.campaigns ? "—" : campaigns.length,
                     link: "/studio/campaigns",
-                    foot: "Vidéos, photos, brief",
+                    foot: "Vidéos, brief",
                   },
                 ].map((s, i) => (
                   <Link key={s.label} to={s.link} className="db-stat db-anim" style={{ "--i": i } as StyleVars}>
@@ -922,7 +929,7 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
                     <ul className="db-facts">
                       <li>
                         <span>Mode</span>
-                        <b>{status.runner.localEnabled || status.runner.mode === "local" ? "Local, sur ce Mac" : "Cloud"}</b>
+                        <b>{status.runner.localOnline ? "Local, sur ce Mac" : "Cloud (GitHub Actions)"}</b>
                       </li>
                       <li>
                         <span>Source acceptée</span>

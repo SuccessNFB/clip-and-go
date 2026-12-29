@@ -7,11 +7,13 @@ import BriefFields, { briefToForm, formToBriefInput, type BriefForm } from "../c
 import { ACTIVE_CLIP_STATUSES, STYLES, engineLabel, type CampaignDetail, type CampaignFile } from "../shared/types";
 
 const RAW_ACCEPT =
-  ".mp4,.mov,.m4v,.mkv,.webm,.avi,.jpg,.jpeg,.png,.webp,.gif,.mp3,.wav,.m4a,.aac,.ogg,.flac";
+  ".mp4,.mov,.m4v,.mkv,.webm,.avi,.mp3,.wav,.m4a,.aac,.ogg,.flac,.jpg,.jpeg,.png,.webp,.gif";
+
+const RAW_ACCEPT_LEGEND = "MP4, MOV, MKV, WEBM · MP3, M4A, WAV · vidéos jusqu'à 400 Mo · logo image (PNG, JPG, WEBP)";
 
 const MEDIA_GROUPS: { kind: string; label: string; icon: string }[] = [
   { kind: "video", label: "Vidéos", icon: "film" },
-  { kind: "image", label: "Photos", icon: "image" },
+  { kind: "image", label: "Images (logo)", icon: "image" },
   { kind: "audio", label: "Musique / audio", icon: "bolt" },
 ];
 
@@ -89,7 +91,6 @@ export default function CampaignPage() {
   const audioFiles = useMemo(() => rawFiles.filter((f) => f.kind === "audio").map((f) => f.name), [rawFiles]);
   const rawVideos = useMemo(() => rawFiles.filter((f) => f.kind === "video"), [rawFiles]);
   const logoName = (form?.logo || "").trim().replace(/^raw\//, "").replace(/^\/+/, "");
-  const rawPhotos = useMemo(() => rawFiles.filter((f) => f.kind === "image" && f.name !== logoName), [rawFiles, logoName]);
 
   const onChange = (patch: Partial<BriefForm>) => {
     setForm((f) => (f ? { ...f, ...patch } : f));
@@ -161,12 +162,15 @@ export default function CampaignPage() {
       const res = await api.campaigns.generate(id);
       const detailMsg = res.dispatch?.detail || "";
       const local = res.dispatch?.mode === "local" || (!res.dispatch?.mode && /local|Mac/i.test(detailMsg));
-      if (res.dispatch?.ok) void wakeLocalRunner();
+      const cloud = res.dispatch?.mode === "cloud" || /cloud|GitHub Actions/i.test(detailMsg);
+      if (res.dispatch?.ok && local) void wakeLocalRunner();
       toast(
         res.dispatch?.ok
           ? local
             ? "Création lancée ! Le rendu démarre sur votre Mac."
-            : "Création lancée ! Le moteur démarre le rendu."
+            : cloud
+              ? "Création lancée ! Le rendu se fait dans le cloud."
+              : "Création lancée ! Le moteur démarre le rendu."
           : detailMsg
             ? `Création en file : ${detailMsg}`
             : "Création en file : le moteur démarre au prochain passage du watchdog (toutes les 5 min).",
@@ -222,7 +226,7 @@ export default function CampaignPage() {
   const c = detail.campaign;
   const st = STATUS_LABEL[c.status] || STATUS_LABEL.draft;
   const styleName = STYLES.find((s) => s.id === form.style)?.name || form.style;
-  const mediaCount = rawVideos.length + rawPhotos.length;
+  const mediaCount = rawVideos.length;
   const hasMusic = form.music.trim().length > 0;
 
   return (
@@ -239,7 +243,7 @@ export default function CampaignPage() {
             </span>
           </h1>
           <p className="page-sub">
-            Vidéos, photos et brief réunis dans ce projet privé. Un clic sur « Créer les clips » lance le montage,
+            Vidéos, musique et brief réunis dans ce projet privé. Un clic sur « Créer les clips » lance le montage,
             l'habillage, les motion captions et le design.
           </p>
         </div>
@@ -257,8 +261,8 @@ export default function CampaignPage() {
           <div>
             <h2>Créer les clips</h2>
             <p>
-              Montage automatique (coupe des silences, montages photos) • Habillage et design « {styleName} » • Motion
-              captions • {hasMusic ? `musique du projet (${form.music.trim()})` : "sans musique, pour ajouter le son tendance dans TikTok"}.
+              Montage automatique (coupe des silences) • Habillage et design « {styleName} » • Motion captions •{" "}
+              {hasMusic ? `musique du projet (${form.music.trim()})` : "sans musique, pour ajouter le son tendance dans TikTok"}.
             </p>
           </div>
         </div>
@@ -272,9 +276,6 @@ export default function CampaignPage() {
           </span>
           <span className={`cf-badge ${rawVideos.length ? "" : "warn"}`}>
             <Icon name="film" size={13} /> {rawVideos.length} vidéo(s)
-          </span>
-          <span className={`cf-badge ${rawPhotos.length ? "" : "warn"}`}>
-            <Icon name="image" size={13} /> {rawPhotos.length} photo(s)
           </span>
           <span className={`cf-badge ${hasMusic ? "" : "off"}`}>
             <Icon name="bolt" size={13} /> {hasMusic ? `Musique : ${form.music.trim()}` : "Sans musique · son tendance à ajouter dans TikTok"}
@@ -330,10 +331,10 @@ export default function CampaignPage() {
             {generating ? "Lancement…" : genActive ? "Création en cours…" : "Créer les clips"}
           </button>
           {mediaCount === 0 ? (
-            <small className="field-hint">Déposez au moins une vidéo ou une photo dans le projet pour créer les clips.</small>
+            <small className="field-hint">Ajoutez au moins une vidéo dans le projet pour créer les clips.</small>
           ) : (
             <small className="field-hint">
-              {form.clipCount} clip(s) max · {rawVideos.length} vidéo(s) · {rawPhotos.length} photo(s) · {engineLabel(form.engine)}
+              {form.clipCount} clip(s) max · {rawVideos.length} vidéo(s) · {engineLabel(form.engine)}
             </small>
           )}
         </div>
@@ -349,8 +350,8 @@ export default function CampaignPage() {
                   <Icon name="folder" size={17} /> Médias du projet <span className="cf-count">stockage privé</span>
                 </h2>
                 <p>
-                  Rangez ici vos vidéos, vos photos et votre musique. Les vidéos deviennent des clips sous-titrés, les
-                  photos des montages animés avec le texte du brief. Seuls ces médias et le brief sont lus par la création.
+                  Rangez ici vos vidéos (rushes, captures de stream) et votre musique. Chaque vidéo devient un ou
+                  plusieurs clips sous-titrés. Une image peut servir de logo (filigrane) : elle ne devient pas un clip.
                 </p>
               </div>
               <span className="cf-count">{rawFiles.length} fichier(s)</span>
@@ -386,8 +387,8 @@ export default function CampaignPage() {
             >
               <span className="dropzone-icon">{busy === "upload" ? <Spinner size={20} /> : <Icon name="upload" size={22} />}</span>
               <div className="dropzone-file">
-                <b>{busy === "upload" ? "Envoi en cours…" : "Glissez vos vidéos, photos et musiques ici ou cliquez pour choisir"}</b>
-                <span>MP4, MOV, MKV, WEBM · JPG, PNG, WEBP, GIF · MP3, M4A, WAV · vidéos jusqu'à 400 Mo</span>
+                <b>{busy === "upload" ? "Envoi en cours…" : "Choisissez vos vidéos et musiques (ou glissez-les ici)"}</b>
+                <span>{RAW_ACCEPT_LEGEND}</span>
               </div>
             </div>
 
@@ -445,7 +446,7 @@ export default function CampaignPage() {
                             </b>
                             <span>
                               {formatBytes(f.size)} ·{" "}
-                              {f.kind === "video" ? "vidéo" : f.kind === "image" ? "photo" : "audio"} · stockage privé
+                              {f.kind === "video" ? "vidéo" : f.kind === "image" ? "image (logo)" : "audio"} · stockage privé
                             </span>
                           </div>
                           <div className="cf-file-actions">

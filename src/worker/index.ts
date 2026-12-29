@@ -719,6 +719,9 @@ app.get("/api/status", async (c) => {
       lastSeen: engine.lastSeen,
       mode: engine.mode,
       localEnabled: engine.localEnabled,
+      localOnline: engine.localOnline,
+      cloudOnline: engine.cloudOnline,
+      cloudFallback: engine.localEnabled && !engine.localOnline && Boolean(env.GITHUB_DISPATCH_TOKEN),
     },
     postiz: {
       configured: Boolean(s.postiz_key),
@@ -790,10 +793,14 @@ app.get("/api/runner/ping", async (c) => {
     await setSetting(c.env, "runner_last_seen", String(now));
     await setSetting(c.env, "runner_mode", "local");
     await setSetting(c.env, "local_runner_enabled", "1");
-  } else if (!localEnabled) {
-    // Un ping cloud (run GitHub Actions manuel) n'écrase jamais la présence du moteur local.
-    await setSetting(c.env, "runner_last_seen", String(now));
-    await setSetting(c.env, "runner_mode", "cloud");
+  } else {
+    // Le cloud garde sa propre présence : un run GitHub Actions (secours ou manuel) n'écrase
+    // jamais le heartbeat du moteur local, et le watchdog sait qu'un rendu cloud tourne.
+    await setSetting(c.env, "cloud_runner_last_seen", String(now));
+    if (!localEnabled) {
+      await setSetting(c.env, "runner_last_seen", String(now));
+      await setSetting(c.env, "runner_mode", "cloud");
+    }
   }
   const effectiveMode = mode === "local" || localEnabled ? "local" : "cloud";
   const counts = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'queued'").first<{ n: number }>();
@@ -1103,7 +1110,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
   const now = nowMs();
   const stmts: D1Prepared[] = [];
   let count = 0;
-  // Les clips issus de l'analyse ont déjà leur ligne ; les montages photos (sans analyse)
+  // Les clips issus de l'analyse ont déjà leur ligne ; upsert pour les autres chemins
   // sont créés ici pour apparaître dans le projet et la bibliothèque.
   const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?")
     .bind(id)

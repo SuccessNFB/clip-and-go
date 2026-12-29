@@ -256,7 +256,7 @@ export default function ProjectPage() {
             {p.status === "uploading"
               ? "Envoi de votre vidéo vers le stockage sécurisé. Gardez cette page ouverte."
               : p.status === "queued"
-                ? "Le projet attend le moteur de rendu. Le bouton « Réveiller le moteur » le démarre tout de suite sur votre Mac si le moteur local est actif."
+                ? "Le projet attend le moteur de rendu. Le bouton « Réveiller le moteur » le démarre tout de suite (sur votre Mac s'il est allumé, sinon dans le cloud)."
                 : p.status === "rendering"
                   ? "Chaque clip est rendu en 1080×1920. Comptez environ 2 à 3 minutes par clip avec Remotion Motion 4K. Vous pouvez quitter la page : le traitement continue."
                   : "Le moteur de rendu travaille. Vous pouvez quitter cette page : le traitement continue en arrière-plan."}

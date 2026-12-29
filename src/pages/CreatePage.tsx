@@ -494,11 +494,12 @@ export default function CreatePage() {
               {submitting ? (uploadPct > 0 ? `Envoi ${uploadPct} %` : "Création…") : "Lancer le clipping"}
             </button>
             <p className="summary-note">
-              <Icon name="clock" size={14} /> Avec le moteur local sur votre Mac, le rendu démarre en quelques secondes
-              (compter environ 2 à 3 min par clip en Remotion Motion 4K, 1 à 2 min avec HyperFrames ou FFmpeg).
+              <Icon name="clock" size={14} /> Le rendu démarre en quelques secondes sur votre Mac s'il est allumé, sinon
+              dans le cloud (GitHub Actions) : compter environ 2 à 3 min par clip en Remotion Motion 4K, 1 à 2 min avec
+              HyperFrames ou FFmpeg.
             </p>
             <div className="summary-trust">
-              <span><Icon name="shield" size={13} /> Rendu sur votre Mac</span>
+              <span><Icon name="shield" size={13} /> Rendu sur votre Mac ou dans le cloud</span>
               <span><Icon name="sparkles" size={13} /> Whisper + analyse</span>
               <span><Icon name="layers" size={13} /> Remotion 4K</span>
             </div>

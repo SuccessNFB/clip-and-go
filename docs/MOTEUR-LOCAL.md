@@ -52,24 +52,27 @@ Commandes utiles :
 | Chaque génération lançait `workflow_dispatch` ; 1 à 4 min d'attente avant le démarrage | Rendu pris en quelques secondes, sans dépendre de GitHub Actions |
 | Minutes GitHub Actions consommées, files et limites GitHub | Aucune minute GitHub Actions ; seul le CPU du Mac travaille |
 | Rendu sur un runner hébergé (outils réinstallés/cachés) | Rendu sur votre Mac, outils déjà présents (Remotion, FFmpeg, `gh`) |
-| Si GitHub Actions est indisponible/retardé, le projet attend | Il faut que le Mac soit allumé et l'agent lancé |
+| Si GitHub Actions est indisponible/retardé, le projet attend | Mac allumé = rendu immédiat ; Mac éteint ou en déplacement = secours cloud automatique (GitHub Actions) |
 
 Côté Worker :
 
 - `GET /api/runner/ping?mode=local` (Bearer `LOCAL_RUNNER_SECRET`) enregistre `runner_mode=local`,
   `local_runner_enabled=1` et `runner_last_seen` (heartbeat toutes les 45 s).
-- `GET /api/status` expose `runner.mode` (`local`/`cloud`) et `runner.localEnabled`.
-- `triggerRunner()` ne lance plus GitHub Actions quand `local_runner_enabled=1` : il confirme « Moteur local actif »
-  si le heartbeat a moins de 3 min, sinon il répond « Moteur local arrêté : lancez « CLIP & GO Moteur local » sur
-  votre Mac. »
-- Le watchdog Cloudflare continue de reprendre les projets bloqués (verrou expiré ou heartbeat absent > 3 min), mais
-  **n'appelle jamais l'API GitHub** en mode local : il se contente de signaler l'état du moteur local dans
-  `watchdog_last_status`.
+- `GET /api/status` expose `runner.mode` (`local`/`cloud`), `runner.localEnabled`, `runner.localOnline`,
+  `runner.cloudOnline` et `runner.cloudFallback` (Mac arrêté, secours cloud armé).
+- `triggerRunner()` confirme « Moteur local actif » si le heartbeat local a moins de 3 min. Sinon (Mac éteint, en
+  déplacement) il réveille le workflow GitHub Actions (`workflow_dispatch`) et répond « Moteur local arrêté : rendu
+  dans le cloud (GitHub Actions). » ; sans `GITHUB_DISPATCH_TOKEN`, il répond « Moteur local arrêté : lancez
+  « CLIP & GO Moteur local » sur votre Mac. »
+- Le watchdog Cloudflare continue de reprendre les projets bloqués (verrou expiré ou heartbeat absent > 3 min) et
+  gère le secours cloud : chaque run cloud envoie `GET /api/runner/ping?mode=cloud` qui met à jour
+  `cloud_runner_last_seen` sans écraser `runner_last_seen` ni `runner_mode` local. Si le cloud est déjà en ligne ou
+  qu'un run GitHub est actif, il ne relance rien ; sinon il réveille le workflow.
 
 ## 4. Limites et points d'attention
 
-- **Le Mac doit être allumé, connecté et l'agent lancé** (LaunchAgent ou `.command`). Mac en veille = projet en
-  attente ; le studio l'indique clairement.
+- **Le Mac doit être allumé, connecté et l'agent lancé** (LaunchAgent ou `.command`) pour un rendu immédiat sur le
+  Mac ; sinon le rendu passe automatiquement par GitHub Actions (2 à 4 min de démarrage, gratuit sur dépôt public).
 - **Transcription** : `whisperx` n'est pas installé sur ce Mac → repli automatique sur Workers AI Whisper (gratuit,
   via `POST /api/runner/projects/:id/transcribe`). Aucune action nécessaire.
 - **Imports par lien (YouTube, TikTok…)** : `yt-dlp` n'est pas installé → ces imports échouent tant qu'il manque.

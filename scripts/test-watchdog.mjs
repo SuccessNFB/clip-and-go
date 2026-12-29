@@ -386,9 +386,10 @@ try {
     assert.equal(state.settings.runner_mode, "local");
     assert.equal(state.settings.local_runner_enabled, "1");
     assert.equal(state.settings.runner_last_seen, String(before));
+    assert.ok(Number(state.settings.cloud_runner_last_seen) > 0, "présence du cloud enregistrée à part");
   });
 
-  await check("moteur local activé mais arrêté → aucun appel GitHub, projet en file, message explicite", async () => {
+  await check("moteur local activé mais arrêté (Mac éteint) → secours automatique par le cloud GitHub Actions", async () => {
     const state = makeState();
     state.settings.local_runner_enabled = "1";
     state.settings.runner_mode = "local";
@@ -397,9 +398,42 @@ try {
     installFetch(state);
     const env = makeEnv(state);
     await runScheduled(env);
+    assert.equal(state.runsCalls, 1);
+    assert.equal(state.dispatches, 1);
+    assert.equal(state.cancels, 0);
+    assert.equal(state.projects[0].status, "queued");
+    assert.match(lastStatus(state).detail, /moteur local arrêté.*cloud/i);
+    assert.equal(lastStatus(state).dispatched, true);
+  });
+
+  await check("moteur local arrêté mais run cloud déjà en cours → pas de double déclenchement", async () => {
+    const state = makeState();
+    state.settings.local_runner_enabled = "1";
+    state.settings.runner_mode = "local";
+    state.settings.runner_last_seen = String(Date.now() - 5 * 60 * 1000);
+    state.settings.cloud_runner_last_seen = String(Date.now() - 10_000);
+    state.projects.push(project("p1", { status: "rendering", attempts: 1, lease_until: Date.now() + 20 * 60 * 1000, updated_at: Date.now() - 4 * 60 * 1000 }));
+    state.projects.push(project("p2"));
+    installFetch(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
     assert.equal(state.runsCalls, 0);
     assert.equal(state.dispatches, 0);
-    assert.equal(state.cancels, 0);
+    assert.equal(state.projects[0].status, "rendering", "projet cloud actif non repris");
+    assert.match(lastStatus(state).detail, /rendu cloud en cours/);
+  });
+
+  await check("moteur local arrêté sans jeton GitHub → message explicite, aucun appel", async () => {
+    const state = makeState();
+    state.settings.local_runner_enabled = "1";
+    state.settings.runner_mode = "local";
+    state.settings.runner_last_seen = String(Date.now() - 5 * 60 * 1000);
+    state.projects.push(project("p1"));
+    installFetch(state);
+    const env = { ...makeEnv(state), GITHUB_DISPATCH_TOKEN: "" };
+    await runScheduled(env);
+    assert.equal(state.runsCalls, 0);
+    assert.equal(state.dispatches, 0);
     assert.equal(state.projects[0].status, "queued");
     assert.match(lastStatus(state).detail, /moteur local arrêté/);
   });

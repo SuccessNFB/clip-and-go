@@ -600,7 +600,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <div className="lp-txt">
                     <h3>Du brief au fichier final</h3>
                     <p>
-                      Projets organisés (vidéos, photos, brief), musique du projet ou son tendance TikTok, SFX libres
+                      Projets organisés (vidéos, musique, brief), musique du projet ou son tendance TikTok, SFX libres
                       et export MP4 prêt à publier : le studio va jusqu'au bout.
                     </p>
                   </div>
