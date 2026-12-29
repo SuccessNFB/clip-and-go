@@ -3,1091 +3,839 @@ import { Link } from "react-router-dom";
 import "../landing.css";
 
 // ---------------------------------------------------------------------------
-// Navigation (mêmes entrées que le studio ; /studio redirige vers /login si
-// la session n'est pas ouverte).
+// Landing page CLIP & GO — direction artistique « éditoriale » (crème, terre
+// cuite, cartes de verre). Contenu et parcours adaptés au studio :
+// ouvertures de session via /studio (redirige vers /login si besoin).
 // ---------------------------------------------------------------------------
 
-const NAV_LINKS = [
-  { to: "/studio", label: "Studio" },
-  { to: "/studio/campaigns", label: "Campagnes" },
-  { to: "/studio/library", label: "Bibliothèque" },
-  { to: "/studio/publish", label: "Publier" },
-  { to: "/studio/connect", label: "Connexions" },
-];
+const REPO = "https://github.com/SuccessNFB/clip-and-go";
 
-// ---------------------------------------------------------------------------
-// Carrousel : cartes verticales façon clips CLIP & GO (100 % CSS, sans photo)
-// ---------------------------------------------------------------------------
+type StyleVars = React.CSSProperties & Record<`--${string}`, string | number>;
 
-type ShotKind = "hook" | "clean" | "style" | "brand" | "format" | "power" | "free" | "plain";
-type Shot = { v: ShotKind; t?: string };
-
-const SHOTS: Shot[] = [
-  { v: "hook" },
-  { v: "clean" },
-  { v: "style" },
-  { v: "brand" },
-  { v: "format" },
-  { v: "plain", t: "BOLD FINANCE" },
-  { v: "power" },
-  { v: "plain", t: "NEON PUNCH" },
-  { v: "free" },
-  { v: "plain", t: "STREET ENERGY" },
-];
-
-const PLAIN_THEMES: Record<
-  string,
-  { bg: string; ink: string; accent: string; title: React.ReactNode; meta: string }
-> = {
-  "NEON PUNCH": {
-    bg: "radial-gradient(120% 80% at 80% 0%, rgba(212,255,63,.3), transparent 55%), linear-gradient(170deg,#161923,#08090c 70%)",
-    ink: "#fff",
-    accent: "#d4ff3f",
-    title: (
-      <>
-        Arrêtez de <em>tout</em> filmer
-      </>
-    ),
-    meta: "TikTok · 0:42",
-  },
-  "BOLD FINANCE": {
-    bg: "radial-gradient(120% 80% at 20% 0%, rgba(52,227,160,.28), transparent 55%), linear-gradient(170deg,#0c2c24,#05110e 72%)",
-    ink: "#ecfff8",
-    accent: "#34e3a0",
-    title: (
-      <>
-        La 1re seconde <em>décide</em> de tout
-      </>
-    ),
-    meta: "Shorts · 0:31",
-  },
-  "STREET ENERGY": {
-    bg: "radial-gradient(120% 80% at 80% 0%, rgba(255,138,42,.28), transparent 55%), linear-gradient(170deg,#24130a,#0c0603 72%)",
-    ink: "#fff5ec",
-    accent: "#ff8a2a",
-    title: (
-      <>
-        Le hook qui <em>arrête</em> le scroll
-      </>
-    ),
-    meta: "TikTok · 0:47",
-  },
-};
-
-function CardCreative({ d }: { d: Shot }) {
-  switch (d.v) {
-    case "hook":
-      return (
-        <>
-          <div className="lp-fill" style={{ background: "#efedea" }} />
-          <div
-            className="lp-cv"
-            style={{ top: 18, textAlign: "right", fontSize: 3.4, letterSpacing: ".15em", color: "#8d9298", fontWeight: 600 }}
-          >
-            MÉTHODE HOOK-FIRST
-          </div>
-          <div className="lp-cv lp-t-big" style={{ top: 31, fontSize: 14, color: "#16171b" }}>
-            Accroche
-          </div>
-          <div className="lp-cv lp-t-big" style={{ top: 46, fontSize: 14, color: "#e5202f" }}>
-            en 3 s
-          </div>
-          <div className="lp-cv" style={{ top: 76, fontSize: 5.2, fontWeight: 700, color: "#16171b", lineHeight: 1.7 }}>
-            <div>
-              <b className="lp-dot" />
-              SCORE VIRAL 92/100
-            </div>
-            <div style={{ marginTop: 8 }}>
-              <b className="lp-dot lp-sq" />
-              SOUS-TITRES MOT-À-MOT
-              <br />
-              <span style={{ marginLeft: 11, fontWeight: 600 }}>ALIGNÉS À L'IMAGE</span>
-            </div>
-          </div>
-          <div
-            className="lp-cc"
-            style={{
-              top: 118,
-              padding: "10px 10px 0",
-              background:
-                "radial-gradient(120% 80% at 80% 0%, rgba(212,255,63,.28), transparent 55%), linear-gradient(170deg,#161923,#08090c 70%)",
-            }}
-          >
-            <div className="lp-cc-top">
-              <span className="lp-minimark">C&amp;G</span> TIKTOK · 0:42
-            </div>
-            <div className="lp-cc-title" style={{ fontSize: 15, color: "#fff" }}>
-              Arrêtez de <em style={{ color: "#d4ff3f" }}>tout</em> filmer
-            </div>
-            <div className="lp-cc-cap" style={{ background: "#d4ff3f", color: "#0a0c05" }}>
-              LE MEILLEUR CONTENU
-            </div>
-            <div className="lp-cc-sub">EXISTE DÉJÀ</div>
-          </div>
-        </>
-      );
-
-    case "clean":
-      return (
-        <>
-          <div className="lp-fill" style={{ background: "linear-gradient(168deg,#fbe9d6,#f6d9c0 55%,#f0c9a8)" }} />
-          <div className="lp-cv lp-t-serif" style={{ top: 34, fontSize: 17, color: "#c9491f" }}>
-            PODCAST
-          </div>
-          <div className="lp-cv lp-t-serif" style={{ top: 53, fontSize: 17, color: "#c9491f" }}>
-            CLEAN
-          </div>
-          <div
-            className="lp-cv"
-            style={{ top: 84, fontSize: 4.4, fontWeight: 600, letterSpacing: ".14em", color: "#9a6a55" }}
-          >
-            STYLE SIGNATURE
-          </div>
-          <div
-            className="lp-cc"
-            style={{
-              top: 112,
-              padding: "24px 10px 0",
-              color: "#fbf3e4",
-              background:
-                "linear-gradient(180deg,#f0c9a8 0%, rgba(240,201,168,0) 26%), linear-gradient(170deg,#2a251c,#46392a)",
-            }}
-          >
-            <div style={{ fontSize: 3.8, fontWeight: 700, letterSpacing: ".12em", color: "#c8b8a4" }}>
-              3 CLIENTS EN UNE SEMAINE
-            </div>
-            <div className="lp-t-big" style={{ marginTop: 7, fontSize: 16, color: "#fbf3e4" }}>
-              La méthode
-              <br />
-              <span style={{ color: "#ff8b6a" }}>exacte</span>
-            </div>
-            <div className="lp-cc-bar">
-              <i style={{ background: "#ff5a36" }} />
-            </div>
-          </div>
-        </>
-      );
-
-    case "style":
-      return (
-        <>
-          <div className="lp-fill" style={{ background: "#fff" }} />
-          <div
-            className="lp-cc"
-            style={{
-              top: 0,
-              height: 148,
-              bottom: "auto",
-              padding: "14px 10px 0",
-              background:
-                "radial-gradient(120% 80% at 80% 0%, rgba(212,255,63,.3), transparent 55%), linear-gradient(170deg,#161923,#08090c 70%)",
-            }}
-          >
-            <div className="lp-cc-top">
-              <span className="lp-minimark">C&amp;G</span> TIKTOK
-            </div>
-            <div className="lp-cc-title" style={{ fontSize: 19, color: "#fff" }}>
-              Neon
-              <br />
-              <em style={{ color: "#d4ff3f" }}>Punch</em>
-            </div>
-            <div className="lp-cc-cap" style={{ background: "#d4ff3f", color: "#0a0c05" }}>
-              ARRÊTEZ DE TOUT FILMER
-            </div>
-          </div>
-          <div className="lp-cv" style={{ top: 158 }}>
-            <div style={{ fontSize: 5.6, fontWeight: 700, letterSpacing: ".09em", color: "#16171b" }}>
-              NEON PUNCH
-            </div>
-            <div style={{ marginTop: 4, fontSize: 4.4, color: "#7b8087" }}>
-              Fond noir · accents lime · gros titres
-            </div>
-            <span className="lp-pill" style={{ background: "#16171b", color: "#fff" }}>
-              Créer un clip
-            </span>
-          </div>
-        </>
-      );
-
-    case "brand":
-      return (
-        <>
-          <div className="lp-fill" style={{ background: "linear-gradient(180deg,#0a2a4a,#0d3a63 50%,#08192b)" }} />
-          <div
-            className="lp-cv"
-            style={{ top: 16, fontSize: 4.2, lineHeight: 1.7, color: "rgba(255,255,255,.82)", width: 74, fontWeight: 500 }}
-          >
-            Découpage auto, sous-titres alignés mot-à-mot et rendu 1080×1920 — pensé pour le vertical.
-          </div>
-          <div
-            style={{
-              position: "absolute",
-              right: 10,
-              top: 16,
-              fontSize: 5.4,
-              fontWeight: 600,
-              color: "#fff",
-              opacity: 0.92,
-            }}
-          >
-            ✳ CLIP&amp;GO
-          </div>
-          <div
-            className="lp-cc"
-            style={{
-              top: 92,
-              padding: "26px 10px 0",
-              color: "#ecfff8",
-              background:
-                "linear-gradient(180deg,#08192b 0%, rgba(8,25,43,0) 30%), radial-gradient(120% 80% at 20% 0%, rgba(52,227,160,.28), transparent 55%), linear-gradient(170deg,#0c2c24,#05110e 72%)",
-            }}
-          >
-            <div style={{ fontSize: 3.6, fontWeight: 600, letterSpacing: ".12em", color: "rgba(236,255,248,.75)" }}>
-              SHORTS · 0:31
-            </div>
-            <div className="lp-cc-title" style={{ fontSize: 15, color: "#fff" }}>
-              La 1re seconde <em style={{ color: "#34e3a0" }}>décide</em> de tout
-            </div>
-            <div className="lp-cc-sub" style={{ color: "rgba(236,255,248,.8)" }}>
-              80 % REGARDENT SANS LE SON
-            </div>
-          </div>
-        </>
-      );
-
-    case "format":
-      return (
-        <>
-          <div
-            className="lp-fill"
-            style={{ background: "linear-gradient(158deg,#4a0c80 0%,#7a16a6 40%,#a81fc6 66%,#5c0e90 100%)" }}
-          />
-          <div
-            className="lp-fill"
-            style={{ background: "radial-gradient(44% 16% at 50% 62%, rgba(255,255,255,.6), rgba(255,255,255,0) 72%)" }}
-          />
-          <div className="lp-ribbon">
-            <span>EN VERTICAL, SANS RECADRER</span>
-          </div>
-          <div
-            className="lp-cv lp-t-big"
-            style={{ top: 64, fontSize: 24, color: "#fff", textShadow: "0 3px 0 rgba(84,9,124,.6)" }}
-          >
-            9:16
-          </div>
-          <div
-            className="lp-cv lp-t-big"
-            style={{ top: 87, fontSize: 24, color: "#fff", textShadow: "0 3px 0 rgba(84,9,124,.6)" }}
-          >
-            1080p
-          </div>
-          <div className="lp-cv lp-t-big" style={{ top: 113, fontSize: 19, color: "#fff" }}>
-            +
-          </div>
-        </>
-      );
-
-    case "power":
-      return (
-        <>
-          <div
-            className="lp-fill"
-            style={{
-              background:
-                "radial-gradient(80% 50% at 50% 20%, rgba(255,138,42,.24), transparent 60%), linear-gradient(170deg,#1d1209,#0a0503 72%)",
-            }}
-          />
-          <div
-            style={{
-              position: "absolute",
-              right: -8,
-              bottom: -14,
-              fontFamily: "Poppins, sans-serif",
-              fontWeight: 900,
-              fontSize: 120,
-              lineHeight: 0.8,
-              color: "rgba(255,255,255,.04)",
-              letterSpacing: "-.04em",
-            }}
-          >
-            GO
-          </div>
-          <div className="lp-cv lp-t-serif" style={{ top: 56, fontSize: 17, color: "#fff" }}>
-            UN HOOK
-          </div>
-          <div className="lp-cv lp-t-serif" style={{ top: 75, fontSize: 17, color: "#fff" }}>
-            QUI RETIENT
-          </div>
-          <div className="lp-cv" style={{ top: 99, fontSize: 4.4, letterSpacing: ".07em", color: "rgba(255,255,255,.85)" }}>
-            dès la première seconde
-          </div>
-          <div className="lp-cv lp-t-big" style={{ top: 146, fontSize: 9, color: "#ff8a2a", opacity: 0.9 }}>
-            Chaque mot compte
-          </div>
-        </>
-      );
-
-    case "free":
-      return (
-        <>
-          <div
-            className="lp-fill"
-            style={{
-              background:
-                "radial-gradient(90% 60% at 50% 40%, rgba(63,227,255,.2), transparent 62%), linear-gradient(170deg,#071018,#03070d 72%)",
-            }}
-          />
-          <div className="lp-cv lp-t-big" style={{ top: 56, fontSize: 8.8, color: "#fff", opacity: 0.85 }}>
-            Sans carte bancaire
-          </div>
-          <div
-            className="lp-cv lp-t-big"
-            style={{ top: 76, fontSize: 30, color: "#3fe3ff", textShadow: "0 0 20px rgba(63,227,255,.55)" }}
-          >
-            0 €
-          </div>
-          <div
-            className="lp-cv"
-            style={{ top: 118, fontSize: 4.2, letterSpacing: ".18em", color: "rgba(255,255,255,.72)", fontWeight: 600 }}
-          >
-            RENDU CLOUD INCLUS
-          </div>
-          <div
-            style={{
-              position: "absolute",
-              left: 10,
-              right: 10,
-              bottom: 78,
-              height: 1,
-              background: "linear-gradient(90deg, rgba(63,227,255,.6), rgba(63,227,255,0))",
-            }}
-          />
-        </>
-      );
-
-    default: {
-      const th = PLAIN_THEMES[d.t || "NEON PUNCH"] || PLAIN_THEMES["NEON PUNCH"];
-      return (
-        <>
-          <div className="lp-fill" style={{ background: th.bg }} />
-          <div className="lp-cc-top" style={{ position: "absolute", left: 10, top: 18, right: 10 }}>
-            <span className="lp-minimark">C&amp;G</span> {th.meta}
-          </div>
-          <div
-            className="lp-cv lp-t-big"
-            style={{ top: 40, fontSize: 15, color: th.ink, whiteSpace: "normal", lineHeight: 0.98 }}
-          >
-            {th.title}
-          </div>
-          <div
-            className="lp-cv"
-            style={{
-              top: 150,
-              fontSize: 5.4,
-              fontWeight: 600,
-              letterSpacing: ".2em",
-              color: "rgba(255,255,255,.92)",
-            }}
-          >
-            {d.t}
-          </div>
-          <div
-            className="lp-cc-bar"
-            style={{ position: "absolute", left: 10, right: 10, bottom: 86 }}
-          >
-            <i style={{ background: th.accent }} />
-          </div>
-        </>
-      );
-    }
-  }
+function LogoMark() {
+  return (
+    <svg viewBox="0 0 40 40" aria-hidden="true">
+      <rect width="40" height="40" rx="13" fill="#3b2116" />
+      <path d="M15.8 12.3 28.6 20l-12.8 7.7V12.3Z" fill="#f6f0e7" />
+      <circle cx="31.2" cy="9" r="4" fill="#d8673a" stroke="#f6f0e7" strokeWidth="1.4" />
+    </svg>
+  );
 }
 
-// ---------------------------------------------------------------------------
-// Maquette navigateur : la bibliothèque CLIP & GO
-// ---------------------------------------------------------------------------
+function W({
+  children,
+  i,
+  soft,
+  lt,
+}: {
+  children: React.ReactNode;
+  i: number;
+  soft?: boolean;
+  lt?: boolean;
+}) {
+  return (
+    <span className="lp-w" style={{ "--i": i } as React.CSSProperties}>
+      <span className={soft ? "lp-soft" : lt ? "lp-lt" : undefined}>{children}</span>
+    </span>
+  );
+}
 
-const MOCK_CLIPS = [
-  {
-    style: "neon",
-    tag: "NEON PUNCH",
-    platform: "TikTok",
-    title: (
-      <>
-        Arrêtez de <em>tout</em> filmer
-      </>
-    ),
-    cap: (
-      <>
-        Le meilleur <i>contenu</i> existe déjà
-      </>
-    ),
-    name: "Arrêtez de tout filmer",
-    meta: "TikTok · 0:42",
-    score: 92,
-  },
-  {
-    style: "clean",
-    tag: "PODCAST CLEAN",
-    platform: "Reels",
-    title: (
-      <>
-        3 clients en <em>une</em> semaine
-      </>
-    ),
-    cap: (
-      <>
-        Voici la <i>méthode</i> exacte
-      </>
-    ),
-    name: "3 clients en une semaine",
-    meta: "Reels · 0:38",
-    score: 88,
-  },
-  {
-    style: "emerald",
-    tag: "BOLD FINANCE",
-    platform: "Shorts",
-    title: (
-      <>
-        La 1re seconde <em>décide</em> de tout
-      </>
-    ),
-    cap: (
-      <>
-        80 % regardent <i>sans le son</i>
-      </>
-    ),
-    name: "La première seconde décide",
-    meta: "Shorts · 0:31",
-    score: 84,
-  },
-  {
-    style: "street",
-    tag: "STREET ENERGY",
-    platform: "TikTok",
-    title: (
-      <>
-        Le hook qui <em>arrête</em> le scroll
-      </>
-    ),
-    cap: (
-      <>
-        Attrape <i>dès la 1re image</i>
-      </>
-    ),
-    name: "Le hook qui arrête le scroll",
-    meta: "TikTok · 0:47",
-    score: 91,
-  },
-];
+function Ext({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+}
 
-// ---------------------------------------------------------------------------
-// Page
-// ---------------------------------------------------------------------------
+function FlagFr() {
+  return (
+    <svg className="lp-flag" viewBox="0 0 30 20" aria-hidden="true">
+      <rect width="10" height="20" fill="#26418f" />
+      <rect x="10" width="10" height="20" fill="#f6f0e7" />
+      <rect x="20" width="10" height="20" fill="#c8372d" />
+    </svg>
+  );
+}
 
-const ARC = { R: 891, step: 360 / 37, n: 37, cut: 42, speed: 1.9 };
+const Check = () => (
+  <svg viewBox="0 0 10 8" aria-hidden="true">
+    <path d="M1 4l3 3 5-6" fill="none" stroke="#fff" strokeWidth="1.6" />
+  </svg>
+);
+
+const Arrow = () => (
+  <svg viewBox="0 0 14 10" aria-hidden="true">
+    <path d="M1 5h12M9 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.3" />
+  </svg>
+);
 
 export default function Landing({ authed }: { authed: boolean | null }) {
   const studioHref = authed ? "/studio" : "/login";
   const [menuOpen, setMenuOpen] = useState(false);
-  const [introDone, setIntroDone] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  // Filet de sécurité : si l'animation d'entrée ne se termine pas, on montre
-  // le contenu au bout de 4 s (jamais de page bloquée invisible).
+  // Fond clair de la page (le studio est sombre) : on bascule le fond global
+  // uniquement pendant l'affichage de la landing.
   useEffect(() => {
-    const t = window.setTimeout(() => setIntroDone(true), 4200);
-    return () => window.clearTimeout(t);
+    document.documentElement.classList.add("lp-html");
+    document.body.classList.add("lp-body");
+    return () => {
+      document.documentElement.classList.remove("lp-html");
+      document.body.classList.remove("lp-body");
+    };
   }, []);
 
-  // Fermeture du menu mobile (clic à l'extérieur, Échap).
+  // Fermeture du menu mobile avec Échap.
   useEffect(() => {
     if (!menuOpen) return;
-    const onDoc = (e: MouseEvent) => {
-      const nav = rootRef.current?.querySelector(".lp-nav");
-      if (nav && !nav.contains(e.target as Node)) setMenuOpen(false);
-    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setMenuOpen(false);
-        (rootRef.current?.querySelector(".lp-burger") as HTMLElement | null)?.focus();
-      }
+      if (e.key === "Escape") setMenuOpen(false);
     };
-    document.addEventListener("click", onDoc);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("click", onDoc);
-      document.removeEventListener("keydown", onKey);
-    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
 
+  // Animations : révélations au scroll, compteurs, séquence du studio héro,
+  // défilement fluide vers les ancres, état de la nav et parallaxe du téléphone.
   useEffect(() => {
     const rootMaybe = rootRef.current;
     if (!rootMaybe) return;
     const root: HTMLDivElement = rootMaybe;
     const alive = { v: true };
-    const $ = (id: string) => document.getElementById(id) as HTMLElement;
-    const canvas = $("lpCanvas");
-    const ring = $("lpRing");
-    const links = $("lpLinks");
-    const mctx = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timers = new Set<number>();
 
-    /* ----------------------------- étoiles ----------------------------- */
-    const starField = (el: HTMLElement, n: number, blur: number, lo: number, hi: number) => {
-      const o: string[] = [];
-      for (let i = 0; i < n; i++) {
-        o.push(
-          (Math.random() * 100).toFixed(2) +
-            "vw " +
-            (Math.random() * 100).toFixed(2) +
-            "vh " +
-            blur +
-            "px 0 rgba(255,255,255," +
-            (lo + Math.random() * (hi - lo)).toFixed(2) +
-            ")",
-        );
-      }
-      el.style.boxShadow = o.join(",");
+    const later = (fn: () => void, ms: number) => {
+      const id = window.setTimeout(() => {
+        timers.delete(id);
+        if (alive.v) fn();
+      }, ms);
+      timers.add(id);
     };
-    starField($("lpStA"), 150, 0, 0.05, 0.3);
-    starField($("lpStB"), 18, 1.2, 0.35, 0.7);
-
-    /* ------------------------- échelle & responsive --------------------- */
-    const CW = 1172;
-    const CH = 657;
-    let k = 1;
-    let mobile = false;
-    let tablet = false;
-    let tboost = 1;
-    const TAB_MAX = 1080;
-    const TAB_MIN = 701;
-    const DW_MIN = 920;
-    const RM = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-    /* ----------------------- ajustement typographique ------------------- */
-    function fontOf(el: HTMLElement) {
-      const c = getComputedStyle(el);
-      return { css: c.fontWeight + " " + c.fontSize + " " + c.fontFamily, size: parseFloat(c.fontSize) };
-    }
-    function inkWidth(el: HTMLElement) {
-      return el.getBoundingClientRect().width / (mobile ? 1 : k);
-    }
-    function capRatio(el: HTMLElement) {
-      const f = fontOf(el);
-      mctx.font = f.css.replace(/[\d.]+px/, "100px");
-      const m = mctx.measureText("H");
-      return (m.actualBoundingBoxAscent || 70) / 100;
-    }
-    function fitBox(el: HTMLElement, tw: number, tc: number, pre?: string) {
-      el.style.transform = pre || "";
-      const cr = capRatio(el);
-      el.style.fontSize = (tc / cr).toFixed(3) + "px";
-      const w = inkWidth(el);
-      if (w > 0) el.style.transform = (pre || "") + " scaleX(" + (tw / w).toFixed(4) + ")";
-    }
-    const BIAS = 1.1;
-    function centreLabel(btn: HTMLElement, el: HTMLElement, capPx: number) {
-      el.style.top = "0px";
-      const probe = document.createElement("i");
-      probe.style.cssText = "display:inline-block;width:0;height:0;vertical-align:baseline";
-      el.appendChild(probe);
-      const s = mobile ? 1 : k;
-      const br = btn.getBoundingClientRect();
-      const base = (probe.getBoundingClientRect().top - br.top) / s;
-      el.removeChild(probe);
-      el.style.top = (br.height / s / 2 - (base - capPx / 2) + BIAS).toFixed(2) + "px";
-    }
-    function baseline(el: HTMLElement, y: number) {
-      const f = fontOf(el);
-      mctx.font = f.css;
-      const m = mctx.measureText(el.textContent || "M");
-      const A = m.fontBoundingBoxAscent || f.size * 0.8;
-      const D = m.fontBoundingBoxDescent || f.size * 0.2;
-      el.style.top = (y - ((f.size - (A + D)) / 2 + A)).toFixed(2) + "px";
-    }
-
-    function layout() {
-      if (!alive.v) return;
-      if (mobile) {
-        [
-          "lpH1a",
-          "lpH1b",
-          "lpSub1",
-          "lpSub2",
-          "lpBadgeTxt",
-          "lpWmName",
-          "lpCtaLabel",
-          "lpVpLabel",
-        ].forEach((id) => {
-          const e = $(id);
-          e.style.fontSize = "";
-          e.style.top = "";
-          e.style.transform = "";
-        });
-        links.style.fontSize = "";
-        links.style.transform = "";
-        for (let q = 0; q < links.children.length; q++) {
-          (links.children[q] as HTMLElement).style.fontSize = "";
+    const wait = (ms: number) =>
+      new Promise<void>((resolve) => {
+        if (ms <= 0) {
+          resolve();
+          return;
         }
-        placeCards();
+        later(() => resolve(), ms);
+      });
+    const q = (sel: string) => root.querySelector(sel) as HTMLElement | null;
+    const qa = (sel: string) => Array.from(root.querySelectorAll(sel)) as HTMLElement[];
+
+    /* ----------------------- révélations au scroll ----------------------- */
+    const countUp = (el: HTMLElement) => {
+      const end = Number(el.dataset.count || 0);
+      if (!end) return;
+      if (reduce) {
+        el.textContent = String(end);
         return;
       }
-
-      const T = tablet ? tboost : 1;
-      fitBox($("lpH1a"), 548 * T, 37.2 * T, "translateX(-50%)");
-      baseline($("lpH1a"), 204.5);
-      fitBox($("lpH1b"), 256 * T, 37.2 * T, "translateX(-50%)");
-      baseline($("lpH1b"), 258.5);
-      fitBox($("lpSub1"), 348 * T, 8.4 * T, "translateX(-50%)");
-      baseline($("lpSub1"), 300.5);
-      fitBox($("lpSub2"), 358 * T, 8.4 * T, "translateX(-50%)");
-      baseline($("lpSub2"), 316.5);
-      fitBox($("lpBadgeTxt"), 184 * T, 9.4 * T, "translate(2px,-1px)");
-      fitBox($("lpWmName"), 74 * T, 11.4 * T);
-      baseline($("lpWmName"), 38.5);
-      fitBox($("lpCtaLabel"), 94 * T, 8.9 * T);
-      centreLabel($("lpCtaLabel").parentNode as HTMLElement, $("lpCtaLabel"), 8.9 * T);
-      fitBox($("lpVpLabel"), 104 * T, 9.5 * T);
-      centreLabel($("lpVpLabel").parentNode as HTMLElement, $("lpVpLabel"), 9.5 * T);
-
-      links.style.transform = "";
-      const kids = links.children as HTMLCollectionOf<HTMLElement>;
-      if (tablet) {
-        for (let j = 0; j < kids.length; j++) kids[j].style.fontSize = "";
-      } else {
-        const cr = capRatio(kids[0]);
-        const fs = 7.9 / cr;
-        for (let i = 0; i < kids.length; i++) kids[i].style.fontSize = fs.toFixed(3) + "px";
-        const rw = links.getBoundingClientRect().width / k;
-        if (rw > 0) links.style.transform = "scaleX(" + (347 / rw).toFixed(4) + ")";
-      }
-      placeCards();
-    }
-
-    /* ----------------------------- carrousel --------------------------- */
-    const cards = Array.from(ring.querySelectorAll(".lp-card")) as HTMLElement[];
-    let phase = -2;
-    function placeCards() {
-      const R = ARC.R;
-      for (let i = 0; i < cards.length; i++) {
-        const a = (((i * ARC.step + phase) % 360) + 540) % 360 - 180;
-        const el = cards[i];
-        if (Math.abs(a) > ARC.cut) {
-          if (el.style.visibility !== "hidden") el.style.visibility = "hidden";
-          continue;
-        }
-        if (el.style.visibility === "hidden") el.style.visibility = "visible";
-        const r = (a * Math.PI) / 180;
-        const c = Math.cos(r);
-        el.style.transform =
-          "translate3d(" +
-          (R * Math.sin(r)).toFixed(2) +
-          "px,0," +
-          (R * (1 - c)).toFixed(2) +
-          "px) rotateY(" +
-          (-a).toFixed(3) +
-          "deg)";
-        el.style.filter = "brightness(" + (0.84 + 0.5 * (1 / c - 1)).toFixed(3) + ")";
-      }
-    }
-
-    let raf = 0;
-    let last = 0;
-    function tick(t: number) {
-      if (!alive.v) return;
-      if (!last) last = t;
-      const dt = Math.min((t - last) / 1000, 0.1);
-      last = t;
-      phase -= ARC.speed * dt;
-      placeCards();
-      raf = requestAnimationFrame(tick);
-    }
-
-    /* ------------------------------ resize ----------------------------- */
-    function resize() {
-      if (!alive.v) return;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      mobile = vw <= 700;
-      tablet = !mobile && vw <= TAB_MAX;
-      if (!tablet) setMenuOpen(false);
-      if (mobile) {
-        k = 1;
-        canvas.style.removeProperty("--k");
-        canvas.style.setProperty("--fill", "0px");
-        canvas.style.removeProperty("--stshift");
-        canvas.style.removeProperty("--sshift");
-        canvas.style.removeProperty("--rs");
-      } else {
-        let W = CW;
-        if (tablet) {
-          W = DW_MIN + ((vw - TAB_MIN) * (CW - DW_MIN)) / (TAB_MAX - TAB_MIN);
-          if (vh > vw * 1.15) W = Math.min(W, 900);
-        }
-        k = Math.min(vw / W, vh / 560);
-        canvas.style.setProperty("--k", String(k));
-        const ramp = tablet ? Math.min(1, (TAB_MAX - vw) / 120) : 0;
-        tboost = 1 + 0.14 * ramp;
-        let fill = Math.max(0, vh / k - CH);
-        let st = 0;
-        let ss = 0;
-        let rs = 1;
-        if (tablet && fill > 0) {
-          ss = Math.min(fill * 0.55, 420) * ramp;
-          rs = 1 + Math.min(fill / 1100, 0.75) * ramp;
-          const slack = 219.5 - 125 * rs + ss;
-          st = Math.max(0, slack / 2 - 28) * ramp;
-          fill -= ss;
-        }
-        canvas.style.setProperty("--fill", fill + "px");
-        canvas.style.setProperty("--stshift", st + "px");
-        canvas.style.setProperty("--sshift", ss + "px");
-        canvas.style.setProperty("--rs", String(rs));
-      }
-      layout();
-    }
-
-    /* ------------------------------ entrée ----------------------------- */
-    let introAnim: Animation | null = null;
-    let introEnd = 0;
-    let nAnim = 0;
-    function settle() {
-      if (!alive.v) return;
-      document.getAnimations().forEach((a) => {
-        if (a.id && a.id.indexOf("intro:") === 0) a.cancel();
-      });
-      root.classList.remove("lp-intro");
-      setIntroDone(true);
-    }
-    const q = (s: string) => root.querySelector(s) as HTMLElement | null;
-    const qa = (s: string) => Array.from(root.querySelectorAll(s)) as HTMLElement[];
-    function play(
-      el: HTMLElement | null,
-      from: Record<string, string>,
-      dur: number,
-      delay: number,
-      ease?: string,
-    ) {
-      if (!el || typeof el.animate !== "function") return;
-      const to: Record<string, string> = { opacity: "1" };
-      if ("translate" in from) to.translate = "0 0";
-      if ("scale" in from) to.scale = "1";
-      if ("clipPath" in from) to.clipPath = "inset(-30% 0 -30% 0)";
-      const a = el.animate([from as Keyframe, to as Keyframe], {
-        duration: dur,
-        delay: delay,
-        easing: ease || "cubic-bezier(.22,.61,.36,1)",
-        fill: "both",
-      });
-      a.id = "intro:" + nAnim++;
-      if (!introAnim || delay + dur > introEnd) {
-        introAnim = a;
-        introEnd = delay + dur;
-      }
-    }
-    function runEntrance() {
-      if (RM || typeof document.body.animate !== "function") {
-        settle();
-        return;
-      }
-      const D = window.innerWidth <= 700 ? 0.66 : 1;
-      const EXPO = "cubic-bezier(.16,1,.3,1)";
-      const Y = (px: number) => "0 " + (px * D).toFixed(1) + "px";
-
-      play(q(".lp-nav"), { opacity: "0", translate: Y(-9) }, 620, 60, EXPO);
-      play(q(".lp-mark"), { opacity: "0", translate: Y(6) }, 520, 150);
-      play(q(".lp-wm"), { opacity: "0", translate: Y(6) }, 520, 185);
-      qa(".lp-links a").forEach((a, i) => {
-        play(a, { opacity: "0", translate: Y(6) }, 460, 215 + i * 45);
-      });
-      play(q(".lp-nav .lp-btn"), { opacity: "0", translate: Y(6) }, 500, 400);
-      play(q(".lp-burger"), { opacity: "0", translate: Y(6) }, 460, 300);
-      play(q(".lp-badge"), { opacity: "0", translate: Y(11), scale: ".985" }, 560, 270, EXPO);
-      play(q("#lpH1a"), { opacity: "0", translate: Y(15), clipPath: "inset(100% 0 -30% 0)" }, 900, 380, EXPO);
-      play(q("#lpH1b"), { opacity: "0", translate: Y(15), clipPath: "inset(100% 0 -30% 0)" }, 900, 470, EXPO);
-      play(q("#lpSub1"), { opacity: "0", translate: Y(10) }, 620, 690, EXPO);
-      play(q("#lpSub2"), { opacity: "0", translate: Y(10) }, 620, 745, EXPO);
-      play(q(".lp-cta2"), { opacity: "0", translate: Y(13), scale: ".985" }, 620, 830, EXPO);
-      play(q(".lp-ring"), { opacity: "0", translate: Y(18), scale: ".99" }, 950, 700, EXPO);
-      play(q(".lp-browser"), { opacity: "0", translate: Y(26) }, 900, 900, EXPO);
-      play(q(".lp-fab"), { opacity: "0", scale: ".88" }, 500, 1260, EXPO);
-
-      if (introAnim) introAnim.finished.then(settle).catch(() => undefined);
-      else settle();
-    }
-
-    /* ----------------------------- démarrage --------------------------- */
-    const onVis = () => {
-      last = 0;
+      const t0 = performance.now();
+      const dur = 1800;
+      const tick = (t: number) => {
+        if (!alive.v) return;
+        const p = Math.min(1, (t - t0) / dur);
+        el.textContent = String(Math.round(end * (1 - Math.pow(1 - p, 4))));
+        if (p < 1) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
     };
-    window.addEventListener("resize", resize);
-    if (window.visualViewport) window.visualViewport.addEventListener("resize", resize);
-    document.addEventListener("visibilitychange", onVis);
-    resize();
-    if (!RM) raf = requestAnimationFrame(tick);
-    runEntrance();
-    const timers: number[] = [];
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(() => {
-        if (alive.v) layout();
-      });
+    const reveal = (el: HTMLElement) => {
+      if (el.classList.contains("is-in")) return;
+      el.classList.add("is-in");
+      el.querySelectorAll<HTMLElement>("[data-count]").forEach(countUp);
+    };
+    const targets = qa(".lp-rv, .lp-split");
+    let io: IntersectionObserver | null = null;
+    if ("IntersectionObserver" in window) {
+      io = new IntersectionObserver(
+        (entries) =>
+          entries.forEach((e) => {
+            if (e.isIntersecting) {
+              reveal(e.target as HTMLElement);
+              io?.unobserve(e.target);
+            }
+          }),
+        { threshold: 0.08, rootMargin: "0px 0px -6% 0px" },
+      );
+      targets.forEach((el) => io?.observe(el));
+    } else {
+      targets.forEach(reveal);
     }
-    timers.push(window.setTimeout(() => alive.v && layout(), 400));
-    timers.push(window.setTimeout(() => alive.v && layout(), 1400));
+    // Filet de sécurité : révèle ce qui est déjà visible même si l'observer tarde.
+    const sweep = () =>
+      targets.forEach((el) => {
+        if (el.classList.contains("is-in")) return;
+        const r = el.getBoundingClientRect();
+        if (r.top < window.innerHeight * 0.94 && r.bottom > 0) reveal(el);
+      });
+    const rafSweep = requestAnimationFrame(() => requestAnimationFrame(sweep));
+    window.addEventListener("load", sweep);
+
+    /* ------------------------- séquence du studio ------------------------ */
+    const chatMsgs = qa("#lp-studio .lp-chat .lp-msg");
+    const prodMsgs = qa("#lp-studio .lp-prod .lp-msg");
+    const aiBlocks = qa("#lp-studio .lp-ai-t");
+    aiBlocks.forEach((el) => {
+      const text = el.dataset.text || "";
+      el.innerHTML = '<span class="lp-ghost"></span><span class="lp-live"></span>';
+      const ghost = el.querySelector<HTMLElement>(".lp-ghost");
+      if (ghost) ghost.textContent = text;
+    });
+    // Réinitialise l'état (utile en StrictMode : l'effet est rejoué).
+    chatMsgs.forEach((m) => m.classList.remove("is-show"));
+    prodMsgs.forEach((m) => {
+      m.classList.remove("is-show");
+      if (m.id === "lp-hero-fig") m.classList.remove("is-in");
+    });
+    const track = document.getElementById("lp-hero-track");
+    if (track) track.style.width = "0";
+
+    const typeInto = (el: HTMLElement, text: string, speed = 14) =>
+      new Promise<void>((resolve) => {
+        const live = el.querySelector<HTMLElement>(".lp-live");
+        if (!live) {
+          resolve();
+          return;
+        }
+        if (reduce) {
+          live.textContent = text;
+          resolve();
+          return;
+        }
+        live.innerHTML = '<span class="lp-typing"><i></i><i></i><i></i></span>';
+        later(() => {
+          live.textContent = "";
+          let k = 0;
+          const step = () => {
+            if (!alive.v) {
+              resolve();
+              return;
+            }
+            k += 2;
+            live.textContent = text.slice(0, k);
+            if (k < text.length) later(step, speed);
+            else resolve();
+          };
+          step();
+        }, 650);
+      });
+
+    const runColumn = async (items: HTMLElement[], done?: () => void) => {
+      await wait(reduce ? 0 : 1400);
+      if (!alive.v) return;
+      for (const m of items) {
+        if (!alive.v) return;
+        m.classList.add("is-show");
+        if (m.id === "lp-hero-fig") m.classList.add("is-in");
+        const t = m.querySelector<HTMLElement>(".lp-ai-t");
+        if (t) await typeInto(t, t.dataset.text || "");
+        else await wait(reduce ? 0 : 360);
+      }
+      if (alive.v && done) done();
+    };
+    void runColumn(chatMsgs, () => {
+      const tr = document.getElementById("lp-hero-track");
+      if (tr) tr.style.width = "92%";
+    });
+    void runColumn(prodMsgs);
+
+    /* --------------------------- ancres & nav ---------------------------- */
+    const onAnchorClick = (e: MouseEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const a = targetEl?.closest?.('a[href^="#"]') as HTMLAnchorElement | null;
+      if (!a) return;
+      const href = a.getAttribute("href") || "";
+      if (href.length < 2) return;
+      const dest = document.getElementById(href.slice(1));
+      if (!dest) return;
+      e.preventDefault();
+      setMenuOpen(false);
+      const top = dest.getBoundingClientRect().top + window.scrollY - 76;
+      window.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+    };
+    root.addEventListener("click", onAnchorClick);
+
+    const nav = q(".lp-nav");
+    const stage = q(".lp-stage");
+    const handMove = q(".lp-hand-move");
+    let ticking = false;
+    const onScroll = () => {
+      nav?.classList.toggle("lp-scrolled", window.scrollY > 20);
+      if (!reduce && stage && handMove) {
+        const r = stage.getBoundingClientRect();
+        const p = (window.innerHeight - r.top) / (window.innerHeight + r.height);
+        handMove.style.transform = `translate3d(0, ${(-p * 46).toFixed(1)}px, 0)`;
+      }
+      ticking = false;
+    };
+    const requestScroll = () => {
+      if (!ticking) {
+        ticking = true;
+        requestAnimationFrame(onScroll);
+      }
+    };
+    window.addEventListener("scroll", requestScroll, { passive: true });
+    onScroll();
 
     return () => {
       alive.v = false;
-      window.removeEventListener("resize", resize);
-      if (window.visualViewport) window.visualViewport.removeEventListener("resize", resize);
-      document.removeEventListener("visibilitychange", onVis);
-      cancelAnimationFrame(raf);
-      timers.forEach((t) => window.clearTimeout(t));
-      document.getAnimations().forEach((a) => {
-        if (a.id && a.id.indexOf("intro:") === 0) a.cancel();
-      });
+      timers.forEach((id) => window.clearTimeout(id));
+      io?.disconnect();
+      cancelAnimationFrame(rafSweep);
+      window.removeEventListener("load", sweep);
+      window.removeEventListener("scroll", requestScroll);
+      root.removeEventListener("click", onAnchorClick);
     };
   }, []);
 
+  const closeMenu = () => setMenuOpen(false);
+
   return (
-    <div ref={rootRef} className={`lp-root${introDone ? "" : " lp-intro"}`}>
-      <div className="lp-stage">
-        <div className="lp-bg">
-          <div className="lp-stars" id="lpStA" />
-          <div className="lp-stars" id="lpStB" />
-        </div>
-
-        <div className="lp-canvas" id="lpCanvas">
-          {/* ================= NAV ================= */}
-          <nav className={`lp-nav${menuOpen ? " open" : ""}`} aria-label="Navigation principale">
-            <span className="lp-mark" aria-hidden="true">
-              <svg viewBox="0 0 48 48" fill="none">
-                <defs>
-                  <linearGradient id="lpSw" x1="8" y1="8" x2="40" y2="44" gradientUnits="userSpaceOnUse">
-                    <stop stopColor="#a8f7ff" />
-                    <stop offset=".5" stopColor="#35d8ff" />
-                    <stop offset="1" stopColor="#0a86d8" />
-                  </linearGradient>
-                </defs>
-                <rect x="5" y="5" width="38" height="38" rx="12" fill="url(#lpSw)" />
-                <path d="M19.5 15.6 33 24 19.5 32.4V15.6Z" fill="#04121e" />
-              </svg>
-            </span>
-            <span className="lp-wm">
-              <span className="lp-kick">STUDIO</span>
-              <span className="lp-name" id="lpWmName">
-                CLIP&amp;GO
-              </span>
-            </span>
-
+    <div ref={rootRef} className={`lp${menuOpen ? " lp-menu-open" : ""}`}>
+      {/* ================= NAV ================= */}
+      <header className="lp-nav" id="lp-nav">
+        <div className="lp-wrap">
+          <nav className="lp-nav-l" aria-label="Sections de la page">
+            <a href="#product" className="lp-pill">Découvrir</a>
+            <a href="#features" className="lp-pill">Fonctions</a>
+            <a href="#render" className="lp-pill">Rendu</a>
+          </nav>
+          <Link
+            to="/"
+            className="lp-brand"
+            aria-label="CLIP & GO — accueil"
+            onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          >
+            <span className="lp-logo"><LogoMark /></span>
+            <span className="lp-logo-word">CLIP &amp; GO</span>
+          </Link>
+          <div className="lp-nav-r">
+            <div className="lp-lang"><span>FR</span><FlagFr /></div>
+            <Link to={studioHref} className="lp-btn-dark">Ouvrir le studio</Link>
             <button
-              className="lp-burger"
               type="button"
+              className="lp-burger"
               aria-label={menuOpen ? "Fermer le menu" : "Ouvrir le menu"}
               aria-expanded={menuOpen}
-              aria-controls="lpNavmenu"
-              onClick={(e) => {
-                e.stopPropagation();
-                setMenuOpen((v) => !v);
-              }}
+              aria-controls="lp-mmenu"
+              onClick={() => setMenuOpen((v) => !v)}
             >
-              <span />
-              <span />
-              <span />
+              <i /><i />
             </button>
+          </div>
+        </div>
+      </header>
+      <div className="lp-mmenu" id="lp-mmenu" aria-hidden={!menuOpen}>
+        <a href="#product" onClick={closeMenu}>Découvrir</a>
+        <a href="#features" onClick={closeMenu}>Fonctions</a>
+        <a href="#render" onClick={closeMenu}>Rendu</a>
+        <Link to={studioHref} onClick={closeMenu}>Ouvrir le studio</Link>
+      </div>
 
-            <div className="lp-navmenu" id="lpNavmenu" onClick={() => setMenuOpen(false)}>
-              <div className="lp-links" id="lpLinks">
-                {NAV_LINKS.map((l) => (
-                  <Link key={l.to} to={l.to}>
-                    {l.label}
-                  </Link>
-                ))}
-              </div>
-              <Link className="lp-btn" to={studioHref}>
-                <span id="lpCtaLabel">Ouvrir le studio</span>
-              </Link>
-            </div>
-          </nav>
-
-          <main className="lp-stack">
-            <div className="lp-badge">
-              <i aria-hidden="true">
-                <svg
-                  viewBox="5 1 14 22"
-                  preserveAspectRatio="none"
-                  fill="rgba(16,112,152,.72)"
-                  stroke="rgba(190,236,255,.6)"
-                  strokeWidth="1.6"
-                  strokeLinejoin="round"
-                >
-                  <path d="M13.9 1.6 5.5 13.6a.7.7 0 0 0 .6 1.1h4.2l-1 7.7a.7.7 0 0 0 1.25.55l8.3-12.1a.7.7 0 0 0-.6-1.1h-4.2l1-7.7a.7.7 0 0 0-1.25-.55Z" />
-                </svg>
-              </i>
-              <b id="lpBadgeTxt">Studio de clipping open-source</b>
+      <main>
+        {/* ================= 1. HERO ================= */}
+        <section className="lp-hero" id="product">
+          <div className="lp-wrap">
+            <div className="lp-hero-head">
+              <h1 className="lp-h-display lp-split">
+                <W i={0} soft>Le</W> <W i={1} soft>clipping,</W>
+                <br />
+                <W i={2} soft>redessiné.</W>
+              </h1>
+              <p className="lp-hero-sub lp-rv" style={{ "--base": "650ms" } as StyleVars}>
+                Transformez une longue vidéo en clips courts, sous-titrés et prêts à publier.
+              </p>
             </div>
 
-            <h1 className="lp-h1wrap">
-              <span className="lp-h1 lp-l1" id="lpH1a">
-                Une longue vidéo.
-              </span>
-              <span className="lp-h1 lp-l2" id="lpH1b">
-                Dix clips.
-              </span>
-            </h1>
+            <div className="lp-hero-card lp-rv lp-rv-scale" style={{ "--base": "750ms" } as StyleVars}>
+              <img
+                className="lp-media lp-kb"
+                src="/landing/hero-bg.jpg"
+                alt="Terrasse méditerranéenne ensoleillée avec oliviers devant une baie calme"
+                fetchPriority="high"
+              />
+              <div className="lp-shade" />
+              <div className="lp-grain" aria-hidden="true" />
 
-            <div className="lp-sub lp-s1" id="lpSub1">
-              <b>
-                Studio de clipping vidéo / <span className="lp-nb">open-source</span>
-              </b>{" "}
-              <span className="lp-nb">orchestré avec</span>
-            </div>
-            <div className="lp-sub lp-s2" id="lpSub2">
-              la transcription Whisper, des accroches, un score et un rendu 9:16.
-            </div>
-
-            <Link className="lp-btn lp-cta2" to={studioHref}>
-              <span id="lpVpLabel">Créer mes clips</span>
-            </Link>
-          </main>
-
-          {/* ================= CARROUSEL + MAQUETTE ================= */}
-          <div className="lp-showcase">
-            <div className="lp-ring" id="lpRing" aria-hidden="true">
-              {Array.from({ length: ARC.n }, (_, i) => (
-                <div className="lp-card" key={i}>
-                  <CardCreative d={SHOTS[i % SHOTS.length]} />
-                  <div className="lp-edge" />
-                </div>
-              ))}
-            </div>
-
-            <div className="lp-browser" aria-hidden="true">
-              <div className="lp-bar">
-                <div className="lp-dots">
-                  <i style={{ background: "#ee5c62" }} />
-                  <i style={{ background: "#f6b719" }} />
-                  <i style={{ background: "#12c02f" }} />
-                </div>
-                <div className="lp-omni">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.4">
-                    <circle cx="11" cy="11" r="7" />
-                    <path d="M20 20l-3.8-3.8" strokeLinecap="round" />
-                  </svg>
-                  <span>CLIP &amp; GO — Studio de clipping</span>
-                </div>
-                <div className="lp-tools">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2">
-                    <path d="M12 16V4m0 0L8 8m4-4 4 4" strokeLinecap="round" />
-                    <path d="M4 15v5h16v-5" />
-                  </svg>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.2">
-                    <path d="M12 5v14M5 12h14" strokeLinecap="round" />
-                  </svg>
-                  <svg viewBox="0 0 24 24" fill="#fff">
-                    <path d="M12 3 3 8l9 5 9-5-9-5Z" opacity=".95" />
-                    <path d="M3 13l9 5 9-5" opacity=".55" fill="none" stroke="#fff" strokeWidth="2" />
-                  </svg>
-                </div>
-              </div>
-
-              <div className="lp-page">
-                <div className="lp-ann">
-                  <u style={{ left: 20 }}>&#8249;</u>
-                  <span>Nouveau : campagnes et voix-off automatiques</span>
-                  <u style={{ right: 20 }}>&#8250;</u>
-                </div>
-                <div className="lp-shoplogo">
-                  <em>
-                    <span className="lp-lgmark" />
-                    CLIP&amp;GO
-                  </em>
-                  <i>STUDIO DE CLIPPING</i>
-                </div>
-                <div className="lp-shopicons">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="#222" strokeWidth="2">
-                    <circle cx="11" cy="11" r="7" />
-                    <path d="M20 20l-3.8-3.8" strokeLinecap="round" />
-                  </svg>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="#222" strokeWidth="2">
-                    <circle cx="12" cy="8" r="4" />
-                    <path d="M4.5 21c0-4.2 3.4-6.6 7.5-6.6s7.5 2.4 7.5 6.6" />
-                  </svg>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="#222" strokeWidth="2">
-                    <rect x="3" y="5" width="18" height="14" rx="2" />
-                    <path d="M10 9.5v5l4.5-2.5L10 9.5Z" fill="#222" />
-                  </svg>
-                </div>
-
-                <div className="lp-pagebody">
-                  <div className="lp-pghero">
-                    <div className="lp-pgdeco">
-                      <i />
-                      <i />
-                      <i />
+              <div className="lp-studio" id="lp-studio">
+                <div className="lp-chat">
+                  <div className="lp-chat-top lp-msg">
+                    Campagne · Démo podcast
+                    <svg viewBox="0 0 10 6" aria-hidden="true">
+                      <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                    </svg>
+                  </div>
+                  <div className="lp-bubble lp-msg">
+                    Transforme ce rush en 3 clips verticaux pour TikTok, ton éditorial, sans voix-off IA.
+                  </div>
+                  <div className="lp-ai lp-msg">
+                    <div className="lp-ai-ic"><LogoMark /></div>
+                    <div
+                      className="lp-ai-t"
+                      data-text="J'ai repéré le meilleur passage à 0:12 : accroche immédiate, sous-titres mot-à-mot, cadrage 9:16 et style Neon Punch. Score 92/100."
+                    />
+                  </div>
+                  <div className="lp-bubble lp-msg">
+                    Ajoute la musique d'ambiance et coupe les silences.
+                  </div>
+                  <div className="lp-ai lp-msg">
+                    <div className="lp-ai-ic"><LogoMark /></div>
+                    <div
+                      className="lp-ai-t"
+                      data-text="C'est fait : silences coupés, musique mixée, 3 clips prêts à publier en 1080×1920."
+                    />
+                  </div>
+                  <div className="lp-cd lp-msg">
+                    <div>
+                      <small>Clip généré</small>
+                      <strong>3 clients en une semaine</strong>
                     </div>
-                    <div className="lp-scrim" />
-                    <div className="lp-copy">
-                      <u>Dernier clip</u>
-                      <em>
-                        Votre prochaine vidéo
-                        <br />
-                        vaut dix clips.
-                      </em>
-                      <i>OUVRIR LE STUDIO</i>
+                    <div className="lp-slider">
+                      <small>Score viral 92/100</small>
+                      <div className="lp-track"><b id="lp-hero-track" /></div>
                     </div>
                   </div>
+                </div>
 
-                  <div className="lp-pgsec">
-                    <b>Clips du jour</b>
-                    <u>voir tout</u>
-                  </div>
-
-                  <div className="lp-pggrid">
-                    {MOCK_CLIPS.map((c) => (
-                      <div className="lp-pgcard" key={c.name}>
-                        <div className="lp-ph">
-                          <div className={`lp-thumb lp-tb-${c.style}`}>
-                            <div className="lp-tb-head">
-                              <b>C&amp;G</b>
-                              <span>{c.platform}</span>
-                            </div>
-                            <div className="lp-tb-title">{c.title}</div>
-                            <div className="lp-tb-cap">{c.cap}</div>
-                            <div className="lp-tb-prog">
-                              <i />
-                            </div>
-                          </div>
-                          <span className="lp-tag">{c.tag}</span>
-                        </div>
-                        <b>{c.name}</b>
-                        <i>{c.meta}</i>
-                        <s>
-                          {c.score}
-                          <span>/100</span>
-                        </s>
+                <div className="lp-prod">
+                  <span className="lp-prod-title lp-msg">Clip final · Podcast Clean</span>
+                  <figure className="lp-hero-fig lp-msg" id="lp-hero-fig">
+                    <img
+                      src="/landing/clip-podcast.jpg"
+                      alt="Cliente podcast souriante devant son micro dans un studio lumineux"
+                    />
+                    <div className="lp-clip-shade" />
+                    <div className="lp-clip-ui">
+                      <div className="lp-clip-top">
+                        <span className="lp-clip-badge">C&amp;G</span>
+                        <span>TikTok · 0:38</span>
                       </div>
-                    ))}
+                      <div className="lp-clip-bottom">
+                        <div className="lp-clip-title">3 clients en <em>une</em> semaine</div>
+                        <span className="lp-clip-cap">La méthode exacte</span>
+                        <div className="lp-clip-progress"><i /></div>
+                      </div>
+                    </div>
+                  </figure>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ================= 2. BENTO ================= */}
+        <section className="lp-s-bento" id="features">
+          <div className="lp-wrap">
+            <div className="lp-bento-shell">
+              <img
+                className="lp-media lp-kb lp-bento-bg"
+                src="/landing/hero-bg.jpg"
+                alt=""
+                aria-hidden="true"
+                loading="lazy"
+              />
+              <div className="lp-bento-veil" aria-hidden="true" />
+
+              <div className="lp-sec-head">
+                <span className="lp-eyebrow lp-rv">De la vidéo brute aux clips</span>
+                <h2 className="lp-h2 lp-split">
+                  <W i={0}>Des</W> <W i={1}>clips</W> <W i={2}>plus</W> <W i={3}>justes,</W>
+                  <br />
+                  <W i={4} lt>avec une vraie direction</W>
+                </h2>
+                <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
+                  Whisper transcrit chaque mot, le score hook-first choisit les meilleurs moments et Remotion 4K
+                  habille chaque clip — sans publier votre brief dans le dépôt public.
+                </p>
+              </div>
+
+              <div className="lp-bento">
+                <article className="lp-card lp-c-big lp-rv" style={{ "--d": 1 } as StyleVars}>
+                  <img
+                    src="/landing/clip-creator.jpg"
+                    alt="Créateur filmant avec son smartphone sur un toit, au coucher du soleil"
+                  />
+                  <div>
+                    <h3>Chaque rush cache<br /><span>ses meilleurs moments.</span></h3>
+                    <p className="lp-desc">
+                      CLIP &amp; GO transcrit chaque mot avec Whisper, détecte les accroches et garde votre ton — sans
+                      réécrire vos propos.
+                    </p>
+                  </div>
+                  <div>
+                    <div className="lp-avatars">
+                      <div className="lp-st">
+                        <img src="/landing/clip-podcast.jpg" alt="" />
+                        <img src="/landing/clip-creator.jpg" alt="" />
+                        <img src="/landing/clip-street.jpg" alt="" />
+                      </div>
+                      Open-source · Rendu local sur votre Mac
+                    </div>
+                    <Link to={studioHref} className="lp-btn-white">Créer mes clips</Link>
+                  </div>
+                </article>
+
+                <article className="lp-card lp-c-pad lp-rv" style={{ "--d": 2 } as StyleVars}>
+                  <div className="lp-collage">
+                    <img
+                      src="/landing/mic-studio.jpg"
+                      alt="Micro de studio doré sur un bureau clair, lumière chaude"
+                    />
+                    <img
+                      src="/landing/clip-podcast.jpg"
+                      alt="Animatrice podcast devant son micro"
+                    />
+                  </div>
+                  <div className="lp-txt">
+                    <h4>Sous-titres mot-à-mot</h4>
+                    <p>Whisper aligne chaque mot sur l'audio source : un karaoké lisible, synchronisé, sans dérive.</p>
+                  </div>
+                </article>
+
+                <article
+                  className="lp-card lp-c-pad lp-rv lp-gauge-card"
+                  id="lp-gauge-card"
+                  style={{ "--d": 3 } as StyleVars}
+                >
+                  <div className="lp-gauge">
+                    <svg viewBox="0 0 180 100" aria-hidden="true">
+                      <path
+                        d="M10 95 A80 80 0 0 1 170 95"
+                        fill="none"
+                        stroke="rgba(42,26,18,.1)"
+                        strokeWidth="12"
+                        strokeLinecap="round"
+                      />
+                      <path
+                        id="lp-g-arc"
+                        className="lp-gauge-arc"
+                        d="M10 95 A80 80 0 0 1 170 95"
+                        fill="none"
+                        stroke="url(#lp-gg)"
+                        strokeWidth="12"
+                        strokeLinecap="round"
+                        strokeDasharray="252"
+                        strokeDashoffset="252"
+                      />
+                      <defs>
+                        <linearGradient id="lp-gg" x1="0" x2="1">
+                          <stop offset="0" stopColor="#a9c6e6" />
+                          <stop offset="1" stopColor="#e9a77d" />
+                        </linearGradient>
+                      </defs>
+                    </svg>
+                    <div className="lp-gauge-val"><span data-count="92">0</span>%</div>
+                    <div className="lp-gauge-ends"><span>Moyen</span><span>Marquant</span></div>
+                  </div>
+                  <div className="lp-txt">
+                    <h4>Score hook-first</h4>
+                    <p>Chaque passage est noté : accroche, clarté, rythme. Vous gardez les clips qui retiennent.</p>
+                  </div>
+                </article>
+
+                <article className="lp-card lp-c-pad lp-rv" style={{ "--d": 4 } as StyleVars}>
+                  <div className="lp-rows">
+                    <div className="lp-row" style={{ "--i": 0 } as StyleVars}>
+                      <img src="/landing/clip-podcast.jpg" alt="" />
+                      <div><b>Clip 1 · Podcast Clean</b><em>Accroche · 0:38</em></div>
+                      <span className="lp-ok"><Check /></span>
+                    </div>
+                    <div className="lp-row" style={{ "--i": 1 } as StyleVars}>
+                      <img src="/landing/clip-street.jpg" alt="" />
+                      <div><b>Clip 2 · Street Energy</b><em>Rythme · 0:24</em></div>
+                      <span className="lp-ok"><Check /></span>
+                    </div>
+                    <div className="lp-row" style={{ "--i": 2 } as StyleVars}>
+                      <img src="/landing/clip-creator.jpg" alt="" />
+                      <div><b>Clip 3 · Coulisses</b><em>Récit · 0:31</em></div>
+                      <span className="lp-ok"><Check /></span>
+                    </div>
+                  </div>
+                  <div className="lp-txt">
+                    <h4>Un style cohérent, à chaque clip</h4>
+                    <p>Quatre styles signature et votre logo : un seul univers, du premier au dernier mot.</p>
+                  </div>
+                </article>
+
+                <article className="lp-card lp-c-pad lp-rv" style={{ "--d": 5 } as StyleVars}>
+                  <div className="lp-insight">
+                    <img
+                      src="/landing/clip-street.jpg"
+                      alt="Danseur en tenue orange en plein soleil devant un mur clair"
+                    />
+                    <div className="lp-chip"><i />Prêt à publier</div>
+                  </div>
+                  <div className="lp-txt">
+                    <h4>Du brief au fichier final</h4>
+                    <p>
+                      Campagnes strictes, musique d'ambiance, SFX libres et publication Postiz : le studio va jusqu'au
+                      bout.
+                    </p>
+                  </div>
+                </article>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ================= 3. RENDU ================= */}
+        <section className="lp-s-prod" id="render">
+          <div className="lp-wrap">
+            <div className="lp-stage-shell">
+              <div className="lp-sec-head lp-sec-head-rel">
+                <span className="lp-eyebrow lp-rv">Le rendu</span>
+                <h2 className="lp-h2 lp-split">
+                  <W i={0}>Du</W> <W i={1}>brief</W> <W i={2}>créatif</W>
+                  <br />
+                  <W i={3} lt>aux clips prêts à publier</W>
+                </h2>
+                <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
+                  Chaque clip sort en 1080×1920 : Remotion Motion 4K, HyperFrames ou FFmpeg. En priorité sur votre Mac,
+                  sans GitHub Actions.
+                </p>
+              </div>
+
+              <div className="lp-stage" id="lp-stage">
+                <div className="lp-col">
+                  <div className="lp-g-card lp-rv" style={{ "--d": 1 } as StyleVars}>
+                    <div className="lp-lbl">Créer des variantes</div>
+                    <div className="lp-thumbs">
+                      <img src="/landing/clip-podcast.jpg" alt="Exemple de clip podcast" />
+                      <img src="/landing/clip-creator.jpg" alt="Exemple de clip créateur" />
+                      <img src="/landing/clip-street.jpg" alt="Exemple de clip street" />
+                    </div>
+                    <div className="lp-g-foot">
+                      <span>4 styles signature</span>
+                      <span className="lp-dot-btn"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6M5 2l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></span>
+                    </div>
                   </div>
 
-                  <div className="lp-pgstrip">
-                    <span>Sous-titres mot-à-mot</span>
-                    <span>Rendu 1080×1920</span>
-                    <span>4 styles signature</span>
-                    <span>Publication Postiz</span>
+                  <div className="lp-g-card lp-build lp-rv" style={{ "--d": 2 } as StyleVars}>
+                    <div className="lp-lbl">Rendu en cours</div>
+                    <h5>Composition du clip</h5>
+                    <ul>
+                      <li>
+                        <span>
+                          <svg viewBox="0 0 14 14" aria-hidden="true"><rect x="1.5" y="1.5" width="11" height="11" rx="2" fill="none" stroke="currentColor" /><path d="M5.5 1.5v11M1.5 5.5h11" stroke="currentColor" /></svg>
+                          Format
+                        </span>
+                        <span>9:16 · 1080×1920</span>
+                      </li>
+                      <li>
+                        <span>
+                          <svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" /><path d="M7 1.5v11" stroke="currentColor" /></svg>
+                          Sous-titres
+                        </span>
+                        <span>Mot-à-mot</span>
+                      </li>
+                      <li>
+                        <span>
+                          <svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="3" fill="none" stroke="currentColor" /><path d="M7 1v2M7 11v2M1 7h2M11 7h2" stroke="currentColor" /></svg>
+                          Moteur
+                        </span>
+                        <span>Remotion 4K</span>
+                      </li>
+                    </ul>
+                    <div className="lp-bar">
+                      <div className="lp-t"><b /></div>
+                      <span>Rendu sur votre Mac…</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lp-hand lp-rv" style={{ "--d": 2 } as StyleVars}>
+                  <div className="lp-hand-move" id="lp-hand-move">
+                    <span className="lp-hand-tag lp-tag-1">9:16 · 1080×1920</span>
+                    <div className="lp-phone">
+                      <div className="lp-phone-screen">
+                        <img
+                          src="/landing/clip-street.jpg"
+                          alt="Aperçu d'un clip vertical : danseur en tenue orange en plein soleil"
+                        />
+                        <div className="lp-clip-shade" />
+                        <div className="lp-phone-ui">
+                          <div className="lp-pc-top">
+                            <span className="lp-pc-badge">C&amp;G</span>
+                            <span>Neon Punch</span>
+                          </div>
+                          <div>
+                            <div className="lp-pc-title">Arrêtez de <em>tout</em> filmer</div>
+                            <div className="lp-pc-cap">Le meilleur contenu existe déjà</div>
+                            <div className="lp-pc-progress"><i /></div>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="lp-phone-notch" />
+                    </div>
+                    <span className="lp-hand-tag lp-tag-2">Remotion 4K</span>
+                  </div>
+                </div>
+
+                <div className="lp-col">
+                  <div className="lp-g-card lp-rv" style={{ "--d": 3 } as StyleVars}>
+                    <div className="lp-lbl">Prêt à publier</div>
+                    <div className="lp-hero-vis">
+                      <img src="/landing/clip-podcast.jpg" alt="Vignette du clip final" />
+                      <div>
+                        <h5>3 clients en une semaine</h5>
+                        <em>Clip final · Podcast Clean</em>
+                        <ul className="lp-checks">
+                          <li><i />Rendu 1080×1920</li>
+                          <li><i />Sous-titres alignés</li>
+                          <li><i />Prêt pour TikTok</li>
+                        </ul>
+                      </div>
+                    </div>
+                    <Link to={studioHref} className="lp-view">Ouvrir le studio <Arrow /></Link>
+                  </div>
+
+                  <div
+                    className="lp-g-card lp-rv lp-match-card"
+                    id="lp-match-card"
+                    style={{ "--d": 4 } as StyleVars}
+                  >
+                    <div className="lp-lbl">Score hook-first</div>
+                    <div className="lp-match">
+                      <div>
+                        <h5>3 clients en une semaine</h5>
+                        <em>Accroche · Clarté · Rythme</em>
+                      </div>
+                    </div>
+                    <div className="lp-match-row">
+                      <div className="lp-ring">
+                        <svg viewBox="0 0 62 62" aria-hidden="true">
+                          <circle cx="31" cy="31" r="26" fill="none" stroke="rgba(42,26,18,.08)" strokeWidth="6" />
+                          <circle
+                            id="lp-ring-arc"
+                            className="lp-ring-arc"
+                            cx="31"
+                            cy="31"
+                            r="26"
+                            fill="none"
+                            stroke="#f2c94c"
+                            strokeWidth="6"
+                            strokeLinecap="round"
+                            strokeDasharray="163.4"
+                            strokeDashoffset="163.4"
+                          />
+                        </svg>
+                        <span><b data-count="92" style={{ fontWeight: 400 }}>0</b>%</span>
+                      </div>
+                      <img
+                        src="/landing/clip-creator.jpg"
+                        alt="Créateur filmant sur un toit au coucher du soleil"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
+        </section>
 
-        <Link className="lp-fab" to={studioHref} aria-label="Ouvrir le studio">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M8 5.2v13.6L19 12 8 5.2Z" />
-          </svg>
-        </Link>
-      </div>
+        {/* ================= 4. CTA + FOOTER ================= */}
+        <section className="lp-s-foot" id="start">
+          <div className="lp-wrap">
+            <div className="lp-cta lp-rv lp-rv-scale">
+              <img
+                className="lp-media lp-kb"
+                src="/landing/cta-bg.jpg"
+                alt="Bureau créatif ensoleillé avec ordinateur portable, café et carnet"
+                loading="lazy"
+              />
+              <div className="lp-cta-shade" aria-hidden="true" />
+              <div className="lp-grain" aria-hidden="true" />
+              <h2 className="lp-h-cta lp-split">
+                <W i={0}>Passez</W>
+                <br />
+                <W i={1}>au clip.</W>
+              </h2>
+              <p className="lp-rv" style={{ "--d": 2 } as StyleVars}>
+                Ouvrez le studio, déposez votre rush ou lancez une campagne : vos clips arrivent prêts à publier.
+              </p>
+              <div className="lp-cta-bar lp-rv" style={{ "--d": 3 } as StyleVars}>
+                <span>Studio privé · accès par code · 0 €</span>
+                <Link to={studioHref} className="lp-btn-dark">Ouvrir le studio</Link>
+              </div>
+            </div>
+
+            <footer className="lp-foot">
+              <div className="lp-foot-grid">
+                <div className="lp-about lp-rv">
+                  <div className="lp-foot-brand"><LogoMark /> <b>CLIP &amp; GO</b></div>
+                  <h6>À propos</h6>
+                  <p>
+                    CLIP &amp; GO transforme les longues vidéos des créateurs et des studios en clips verticaux prêts à
+                    publier — open-source, sur Cloudflare Free et votre Mac.
+                  </p>
+                  <div className="lp-socials">
+                    <a
+                      href={REPO}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="GitHub — CLIP & GO"
+                    >
+                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z" />
+                      </svg>
+                    </a>
+                    <a
+                      href="https://github.com/SuccessNFB"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="SuccessNFB sur GitHub"
+                    >
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                        <circle cx="12" cy="8" r="4" />
+                        <path d="M4.5 21c0-4.2 3.4-6.6 7.5-6.6s7.5 2.4 7.5 6.6" />
+                      </svg>
+                    </a>
+                  </div>
+                </div>
+
+                <div className="lp-rv" style={{ "--d": 1 } as StyleVars}>
+                  <h6>Produit</h6>
+                  <ul>
+                    <li><Link to="/studio">Le studio</Link></li>
+                    <li><Link to="/studio/campaigns">Campagnes</Link></li>
+                    <li><Link to="/studio/library">Bibliothèque</Link></li>
+                    <li><Link to="/studio/publish">Publier</Link></li>
+                  </ul>
+                </div>
+                <div className="lp-rv" style={{ "--d": 2 } as StyleVars}>
+                  <h6>Ressources</h6>
+                  <ul>
+                    <li><Ext href={`${REPO}/blob/main/docs/CAMPAGNES.md`}>Guide campagnes</Ext></li>
+                    <li><Ext href={`${REPO}/blob/main/docs/CONFORMITE-IA.md`}>Conformité IA</Ext></li>
+                    <li><Ext href={`${REPO}/blob/main/docs/MOTEUR-LOCAL.md`}>Moteur local</Ext></li>
+                    <li><Ext href={`${REPO}/blob/main/docs/POSTIZ.md`}>Publier avec Postiz</Ext></li>
+                  </ul>
+                </div>
+                <div className="lp-rv" style={{ "--d": 3 } as StyleVars}>
+                  <h6>Projet</h6>
+                  <ul>
+                    <li><Ext href="https://github.com/SuccessNFB">SuccessNFB</Ext></li>
+                    <li><Ext href={`${REPO}/blob/main/LICENSE`}>Licence open-source</Ext></li>
+                    <li><Ext href={`${REPO}/blob/main/README.md`}>Documentation</Ext></li>
+                    <li><Ext href={`${REPO}/issues`}>Signaler un problème</Ext></li>
+                  </ul>
+                </div>
+                <div className="lp-mark lp-rv" style={{ "--d": 4 } as StyleVars}>
+                  <LogoMark />
+                </div>
+              </div>
+              <div className="lp-legal">
+                <Ext href={`${REPO}/blob/main/LICENSE`}>Licence open-source</Ext>
+                <span>© CLIP &amp; GO by SuccessNFB 2026</span>
+                <a href="#product">Retour en haut</a>
+              </div>
+            </footer>
+          </div>
+        </section>
+      </main>
     </div>
   );
 }
