@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installe (clones) les outils open-source utilisés par CLIP & GO dans ./vendor.
-# Le studio déployé sur Cloudflare n'a pas besoin de ces clones pour fonctionner :
+# Le studio déployé sur Vercel n'a pas besoin de ces clones pour fonctionner :
 # ils servent à lire le code source, suivre les mises à jour et réutiliser les briques.
 #
 # Remarque conformité : video-use (browser-use/video-use) et AutoClip ne sont jamais
@@ -34,5 +34,5 @@ for d in autoclip hyperframes remotion postiz-app hyperframes-cloudflare-templat
   printf '  %-34s %s\n' "$d" "$(git -C "vendor/$d" log -1 --format='%h %cd' --date=short 2>/dev/null || echo '?')"
 done
 echo
-echo "Rappel : le rendu et la publication tournent dans le cloud (GitHub Actions + Worker Cloudflare + Postiz)."
+echo "Rappel : le rendu tourne dans la sandbox Vercel clipio-render ; la publication passe par Postiz."
 echo "Le moteur de rendu utilise les paquets npm de runner/ (dont remotion, @remotion/bundler et @remotion/renderer)."

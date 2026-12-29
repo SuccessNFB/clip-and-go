@@ -1,7 +1,0 @@
-# Copiez ce fichier en `.dev.vars` pour `npx wrangler dev` (ne jamais committer .dev.vars).
-STUDIO_PASSWORD=choisissez-un-code-acces
-SESSION_SECRET=chaine-aleatoire-de-64-caracteres-hex
-RUNNER_SECRET=chaine-aleatoire-de-64-caracteres-hex
-GITHUB_DISPATCH_TOKEN=jeton-github-avec-scope-workflow
-# Neon (PostgreSQL) : base de données + stockage privé des médias (projet « CLIP & GO »)
-NEON_DATABASE_URL=postgresql://utilisateur:motdepasse@ep-xxx.eu-central-1.aws.neon.tech/clip_and_go?sslmode=require

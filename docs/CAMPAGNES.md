@@ -168,7 +168,7 @@ prise en charge, le clip garde l'audio original et le manifeste l'indique (`"tts
 
 Page de la campagne → **Générer les clips** (il faut au moins une vidéo dans `raw/`, et le brief enregistré).
 
-1. Le Worker crée un projet de type `campaign` et le met en file, puis réveille le **moteur cloud** (workflow GitHub Actions `render-worker.yml`), qui le réclame en quelques secondes.
+1. L'API crée un projet de type `campaign` et le met en file, puis réveille la **sandbox Vercel** `clipio-render` (`src/worker/sandboxRunner.ts`), dont le worker réclame le projet en quelques secondes.
 2. Le runner demande le brief et la liste des fichiers `raw/` à l'API du Worker, télécharge les morceaux Neon dans
    un dossier temporaire (`raw/`), puis liste uniquement ce dossier.
 3. Pour chaque vidéo de `raw/` (4 max, 10 clips au total) :
@@ -187,7 +187,7 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
    - **mixage audio** : audio original (+ musique d'ambiance + SFX + voix-off IA uniquement si autorisée) ;
    - **rendu** : par défaut **Remotion Motion 4K** — habillage motion design sur mesure (titre cinétique mot par
      mot, sous-titres karaoké, motifs de marque par style, filigrane avec le logo `raw/` si fourni, barre de
-     progression) rendu en PNG transparents **2160×3840** puis réduit en 1080×1920 (lanczos) et composé sur la
+     progression) rendu en PNG transparents **2160×3840** puis composé sur la
      vidéo ; au choix **HyperFrames** (HTML/CSS/GSAP) ou **FFmpeg** (ASS), avec bascule FFmpeg/ASS en secours ;
      publication des MP4 et covers.
 4. Fin : le manifeste de rendu (clips, moteur, `strict`, `compliance`, `graphics` (moteur + cadrage),
@@ -200,7 +200,7 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
 
 | Outil | Rôle | Licence | Dépôt |
 | --- | --- | --- | --- |
-| **Remotion** | Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque, logo, progression), graphismes rendus en 2160×3840 (4K) puis réduits en 1080×1920. | Remotion License (gratuit ≤ 3 personnes, licence entreprise au-delà) | [remotion-dev/remotion](https://github.com/remotion-dev/remotion) |
+| **Remotion** | Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque, logo, progression), graphismes rendus en 2160×3840 (4K), export final 2160×3840. | Remotion License (gratuit ≤ 3 personnes, licence entreprise au-delà) | [remotion-dev/remotion](https://github.com/remotion-dev/remotion) |
 | **WhisperX** | Sous-titres : alignement mot-à-mot sur l'audio source (repli Whisper Workers AI). | BSD-2-Clause | [m-bain/whisperX](https://github.com/m-bain/whisperX) |
 | **video-use** | Méthode de coupe des passages vides (silences, mots parasites, fondu 30 ms aux raccords), réécrite dans `runner/lib/campaign.mjs` ; video-use n'est pas exécuté. | MIT | [browser-use/video-use](https://github.com/browser-use/video-use) |
 | **AutoClip** | Règles de score « hook-first » adaptées en regex dans `src/worker/ai.ts` ; AutoClip n'est pas exécuté (aucun résumé, voix ou recadrage). | MIT | [zhouxiaoka/autoclip](https://github.com/zhouxiaoka/autoclip) |
@@ -210,7 +210,7 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
 WhisperX et earshot sont installés par le workflow `render-worker.yml` (étapes tolérantes aux pannes : le rendu
 continue avec les replis si l'installation échoue). Sur le **moteur cloud**, WhisperX et earshot ne sont pas
 installés : la transcription passe par Workers AI Whisper (gratuit) et les SFX par Openverse (CC0) — le rendu se fait
-sans GitHub Actions. Variables utiles : `WHISPERX=0` pour désactiver WhisperX, `WHISPERX_MODEL=small` (défaut) pour
+sans GitHub Actions : le rendu tourne dans la sandbox Vercel `clipio-render` avec Whisper local (faster-whisper). Variables utiles : `WHISPERX=0` pour désactiver WhisperX, `WHISPERX_MODEL=small` (défaut) pour
 choisir le modèle.
 
 ## API (résumé)
@@ -239,7 +239,7 @@ Les versions antérieures stockaient `campaigns/<slug>/` dans le dépôt public.
    recommiter : le dossier est ignoré par `.gitignore`) ;
 2. remettre les fichiers dans le studio (page du projet, dépôt `raw/`) : ils sont stockés dans Neon sous
    `cup/<campagne>/<fichier>/<morceau>` et `manifest/<projet>`. L'ancien script `scripts/migrate-campaigns-to-kv.mjs`
-   (Cloudflare KV) ne sert plus qu'au mode de secours D1/KV sans `NEON_DATABASE_URL` ;
+   (ancien stockage Cloudflare) n'est plus utilisé : tout passe par Neon ;
 3. vérifier que la requête de `migrations/0003_campaigns_private.sql` passe (`UPDATE … storage='kv'`) ;
 4. retirer `campaigns/` de l'historique public (réécriture des commits et des tags avec `git filter-branch` ou
    `git filter-repo`, puis `git push --force` de `main` et des tags), demander à GitHub Support de purger les vues

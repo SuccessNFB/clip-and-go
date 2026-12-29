@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
-import { Icon, Spinner, useToast } from "../lib/ui";
+import { Spinner, useToast } from "../lib/ui";
 import type { CampaignDetail, Clip, Project, StyleId } from "../shared/types";
 import { ACTIVE_CLIP_STATUSES, PLATFORMS, STYLES, engineShort } from "../shared/types";
 import { VideoPlayer } from "../components/ui/video-player";
@@ -17,7 +17,6 @@ import {
   Palette,
   RefreshCw,
   Sparkles,
-  Wand2,
 } from "lucide-react";
 
 // ---------------------------------------------------------------------------

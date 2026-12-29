@@ -7,7 +7,7 @@ import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
 import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
 import { ClipioMascot } from "../components/ClipioMascot";
 import { ClipioCompanion } from "../components/ClipioCompanion";
-import { Check, Copy, FileText, Film, Image as ImageIcon, Plus, Sparkles, X } from "lucide-react";
+import { Check, FileText, Film, Image as ImageIcon, Plus, Sparkles, X } from "lucide-react";
 
 type AttachKind = "video" | "photo" | "brief" | "file";
 

@@ -10,10 +10,10 @@ automatique ou non, et comment le vérifier.
 | --- | --- | --- | --- |
 | **AutoClip** (zhouxiaoka/autoclip, MIT) | Clone de lecture dans `vendor/autoclip/`, **jamais exécuté** (ni binaire, ni import, ni pipeline). | Seules ses **règles de score** « hook-first » (`hook_scorer.py`) sont adaptées en regex dans `src/worker/ai.ts` : `STRONG_HOOK_RE`, `NUMERIC_RE`, `WEAK_START_RE`, `hookAdjustment()`. Score déterministe : bonus accroche forte / chiffre, pénalité ouverture plate. | Aucun résumé généré, aucune voix, aucun recadrage, aucun téléchargement, aucune sortie AutoClip. |
 | **video-use** (browser-use/video-use, MIT) | **Non installé, non exécuté** : seule sa méthode est réécrite dans `runner/lib/campaign.mjs`. | Coupe des passages vides : `buildCutPlan()`, `remapWords()`, `applyCutPlan()` — silences ≥ 0,55 s et mots parasites (`euh`, `hum`, `um`…) retirés **sur les frontières de mots**, marge 60 ms avant / 100 ms après, fondu audio 30 ms aux raccords, garde-fous (coupe ignorée si trop agressive). La vidéo et l'audio d'origine sont coupés ensemble. | Aucun résumé, aucune voix, aucun recadrage, aucun changement de vitesse ou de tonalité. |
-| **Remotion** (remotion-dev/remotion) | Moteur d'habillage par défaut (`runner/remotion/`, `runner/lib/remotion.mjs`). | Graphismes animés pilotés image par image (titre cinétique, sous-titres, motifs, filigrane, progression), rendus en PNG transparents 2160×3840 puis réduits en 1080×1920. | Aucune IA : ni génération de texte, ni synthèse vocale, ni analyse d'image. |
+| **Remotion** (remotion-dev/remotion) | Moteur d'habillage par défaut (`runner/remotion/`, `runner/lib/remotion.mjs`). | Graphismes animés pilotés image par image (titre cinétique, sous-titres, motifs, filigrane, progression), rendus en PNG transparents 2160×3840, export final 2160×3840. | Aucune IA : ni génération de texte, ni synthèse vocale, ni analyse d'image. |
 
 **Recadrage** : il est **déterministe** et vient de FFmpeg (`prepareBaseClip()` dans `runner/lib/render.mjs`) :
-si la source est verticale (ratio < 0,85), redimensionnement `cover` en 1080×1920 ; sinon fond flouté + vidéo
+si la source est verticale (ratio < 0,85), redimensionnement `cover` en 2160×3840 ; sinon fond flouté + vidéo
 centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 
 ## 2. Ce qui utilise de l'IA (et ce qui change en campagne stricte)
@@ -51,7 +51,7 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 - **Test automatique** : `npm run test:compliance` vérifie la règle stricte (brief normalisé, ancien brief
   « Sans voix-off »), le refus `403` de `/tts` (sans appel IA), le forçage de l'analyse extractive sans LLM
   (même si la requête ne demande pas `strict`) et la non-régression du chemin LLM non strict.
-- **Manifeste** : `npx wrangler kv key get manifest/<projectId> --namespace-id <KV_ID> --remote` puis contrôler
+- **Manifeste** : `GET /api/projects/<projectId>` (champ `project.manifest`) puis contrôler
   `brief.strict: true`, `render.strict: true`, `render.compliance.aiSummary` = `disabled…`,
   `render.tts: "disabled"`, `render.compliance.aiReframe` = `disabled…`.
 - **Code** :
