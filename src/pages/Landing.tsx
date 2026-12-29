@@ -501,7 +501,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                         <img src="/landing/clip-creator.jpg" alt="" />
                         <img src="/landing/clip-street.jpg" alt="" />
                       </div>
-                      Open-source · Rendu local sur votre Mac
+                      Open-source · Rendu sur votre Mac ou dans le cloud
                     </div>
                     <Link to={studioHref} className="lp-btn-white">Créer mes clips</Link>
                   </div>
@@ -622,8 +622,8 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <W i={3} lt>aux clips prêts à publier</W>
                 </h2>
                 <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  Chaque clip sort en 1080×1920 : Remotion Motion 4K, HyperFrames ou FFmpeg. En priorité sur votre Mac,
-                  sans GitHub Actions.
+                  Chaque clip sort en 1080×1920 : Remotion Motion 4K, HyperFrames ou FFmpeg. D'abord sur votre Mac,
+                  sinon automatiquement dans le cloud.
                 </p>
               </div>
 
@@ -670,7 +670,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     </ul>
                     <div className="lp-bar">
                       <div className="lp-t"><b /></div>
-                      <span>Rendu sur votre Mac…</span>
+                      <span>Rendu en cours…</span>
                     </div>
                   </div>
                 </div>

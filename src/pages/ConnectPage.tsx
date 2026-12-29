@@ -15,8 +15,9 @@ export default function ConnectPage() {
       .catch(() => setError("Impossible de charger l'état du studio."));
   }, []);
 
-  const engineOk = !!status?.runner.online;
-  const localMode = !!status?.runner.localEnabled;
+  const localOnline = !!status?.runner.localOnline;
+  const cloudFallback = !!status?.runner.cloudFallback;
+  const cloudOnline = !!status?.runner.cloudOnline;
 
   return (
     <div className="page">
@@ -51,21 +52,25 @@ export default function ConnectPage() {
         <div className="conn-card">
           <span className="conn-icon ci-violet"><Icon name="layers" size={20} /></span>
           <span className="conn-label">Moteur de rendu</span>
-          <b className={`conn-value ${engineOk ? "ok" : ""}`}>
+          <b className={`conn-value ${localOnline || cloudFallback || cloudOnline ? "ok" : ""}`}>
             {status
-              ? engineOk
-                ? status.runner.mode === "local"
-                  ? "Prêt (Mac)"
-                  : "En ligne"
-                : localMode
-                  ? "Arrêté (Mac)"
-                  : "En veille"
+              ? localOnline
+                ? "Prêt (Mac)"
+                : cloudFallback
+                  ? cloudOnline
+                    ? "Cloud en ligne"
+                    : "Cloud prêt (Mac arrêté)"
+                  : cloudOnline
+                    ? "En ligne"
+                    : "En veille"
               : "…"}
           </b>
           <p>
-            {localMode
-              ? "Moteur local sur votre Mac, sans GitHub Actions."
-              : `GitHub Actions · ${status?.github.repo || "SuccessNFB/clip-and-go"}.`}
+            {localOnline
+              ? "Moteur local sur votre Mac."
+              : cloudFallback
+                ? "Votre Mac est arrêté : le rendu se fait dans le cloud (GitHub Actions)."
+                : `GitHub Actions · ${status?.github.repo || "SuccessNFB/clip-and-go"}.`}
             {status?.runner.lastSeen ? ` Dernier signe ${timeAgo(status.runner.lastSeen)}.` : " Démarre à la demande."}
           </p>
         </div>

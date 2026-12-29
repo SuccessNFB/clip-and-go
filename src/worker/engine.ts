@@ -14,7 +14,6 @@ export interface EngineState {
   localOnline: boolean;
   cloudOnline: boolean;
   lastSeen: number | null;
-  cloudLastSeen: number | null;
 }
 
 export function engineState(settings: Record<string, string>, now = Date.now()): EngineState {
@@ -38,6 +37,5 @@ export function engineState(settings: Record<string, string>, now = Date.now()):
     cloudOnline,
     runnerOnline: localEnabled ? localOnline || cloudOnline : cloudOnline,
     lastSeen,
-    cloudLastSeen,
   };
 }

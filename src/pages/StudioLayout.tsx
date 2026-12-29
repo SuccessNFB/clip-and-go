@@ -59,7 +59,7 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
   const localOnline = !!local || remoteLocal;
   const localMode = localEnabled || !!local;
   // Mac arrêté (ou hors de portée) : le cloud GitHub Actions prend le relais automatiquement.
-  const cloudFallback = localMode && !localOnline && status?.github.dispatchConfigured !== false;
+  const cloudFallback = localMode && !localOnline && status?.runner.cloudFallback === true;
   const cloudOnline = Boolean(status?.runner.cloudOnline);
   // Sonde locale OK mais dernier ping Worker en échec : le moteur ne peut pas prendre de projet.
   const workerUnreachable = !!local && local.workerConnected === false;

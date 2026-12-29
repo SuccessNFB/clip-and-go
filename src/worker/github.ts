@@ -51,6 +51,9 @@ export async function triggerRunner(env: Bindings): Promise<TriggerResult> {
   }
   const repo = githubRepo(env);
   const fallback = engine.localEnabled;
+  const already = { ok: true, mode: "cloud" as const, detail: fallback ? "Moteur local arrêté : rendu cloud déjà en cours." : "Rendu cloud déjà en cours." };
+  // Secours cloud : un run tourne déjà (heartbeat cloud récent) → inutile d'en lancer un second.
+  if (fallback && engine.cloudOnline) return already;
   try {
     const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/render-worker.yml/dispatches`, {
       method: "POST",

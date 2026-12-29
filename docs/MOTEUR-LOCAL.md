@@ -1,8 +1,10 @@
-# Moteur local CLIP & GO (Mac, sans GitHub Actions)
+# Moteur local CLIP & GO (Mac prioritaire, secours cloud GitHub Actions)
 
-Le studio reste dans le cloud (Worker Cloudflare, plan gratuit), mais **le rendu des clips se fait sur votre Mac**.
-Aucun workflow GitHub Actions n'est lancé : l'agent local `runner/local.mjs` surveille la file du Worker, prend les
-projets et publie les MP4 dans les GitHub Releases publiques avec la commande `gh` déjà connectée sur le Mac.
+Le studio reste dans le cloud (Worker Cloudflare, plan gratuit), et **le rendu des clips se fait d'abord sur votre Mac**.
+Quand le Mac est en ligne, aucun workflow GitHub Actions n'est lancé : l'agent local `runner/local.mjs` surveille la
+file du Worker, prend les projets et publie les MP4 dans les GitHub Releases publiques avec la commande `gh` déjà
+connectée sur le Mac. Si le Mac est arrêté (ou que vous êtes en déplacement), le studio réveille automatiquement le
+workflow GitHub Actions de secours : les clips sortent quand même, y compris depuis un téléphone.
 
 Coût : **0 €**. Le Mac fournit le CPU (FFmpeg, Remotion, HyperFrames) ; Cloudflare reste sur le plan Free ; les
 clips restent dans les Releases publiques du dépôt GitHub.

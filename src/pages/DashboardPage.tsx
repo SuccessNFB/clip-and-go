@@ -81,11 +81,11 @@ function engineInfo(status: StatusInfo | null, failed = false): { tone: Tone; la
   }
   const online = status.runner.online;
   const isLocal = (status.runner.localEnabled ?? false) || status.runner.mode === "local";
-  const localOnline = status.runner.localOnline ?? (isLocal && online && !status.runner.cloudFallback);
+  const localOnline = status.runner.localOnline === true;
   if (isLocal && localOnline) {
     return { tone: "ok", label: "Moteur local prêt", detail: "Rendu sur ce Mac, sans GitHub Actions." };
   }
-  if (isLocal && status.runner.cloudFallback) {
+  if (isLocal && status.runner.cloudFallback === true) {
     return status.runner.cloudOnline
       ? { tone: "ok", label: "Moteur cloud en ligne", detail: "Rendu dans le cloud (GitHub Actions) : le Mac peut rester éteint." }
       : { tone: "ok", label: "Rendu cloud prêt", detail: "Mac arrêté : le rendu se fait dans le cloud (GitHub Actions)." };

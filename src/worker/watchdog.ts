@@ -4,10 +4,12 @@
 // 1. reprend les projets actifs dont le runner a disparu (verrou expiré, ou heartbeat
 //    absent depuis plus de 3 min) : remis en file, ou en erreur après 3 interruptions ;
 // 2. réveille le moteur quand des projets attendent :
-//    - moteur local (Mac) activé : aucun appel GitHub Actions, le runner local réclame la file
-//      tout seul ; on signale simplement s'il est en ligne ou arrêté ;
-//    - sinon (moteur GitHub Actions) : workflow_dispatch si aucun run n'est actif, sinon
-//      annulation du run bloqué puis relance.
+//    - moteur local (Mac) en ligne : le runner local réclame la file tout seul, aucun appel
+//      GitHub Actions ;
+//    - moteur local arrêté (Mac éteint, en déplacement) : secours automatique par le cloud
+//      (workflow_dispatch), sans relancer si un run cloud est déjà en cours ;
+//    - moteur cloud : workflow_dispatch si aucun run n'est actif, sinon annulation du run
+//      bloqué puis relance.
 //
 // Le runner envoie un heartbeat (/api/runner/ping) toutes les 45 s : un long rendu Remotion
 // n'est donc jamais pris pour un blocage. La reprise a lieu au passage suivant du watchdog
