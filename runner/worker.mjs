@@ -44,30 +44,29 @@ const WORKER_ID = `${os.hostname()}-${String(process.env.GITHUB_RUN_ID || "cloud
 // YouTube refuse les téléchargements anonymes depuis les IP de datacenter (anti-robot) :
 // avec des cookies valides, yt-dlp télécharge normalement les liens YouTube dans le cloud.
 const YT_COOKIES_B64 = (process.env.YT_COOKIES_B64 || "").trim();
-let ytCookiesPath = "";
-async function ensureYtCookies() {
-  if (ytCookiesPath) return ytCookiesPath;
-  let b64 = YT_COOKIES_B64;
-  let source = "secret YT_COOKIES_B64";
-  if (b64.length < 40) {
-    // Cookies enregistrés dans le studio (onglet Créer → section YouTube).
-    const remote = await api("/api/runner/yt-cookies", { allowFail: true }).catch(() => null);
-    if (remote && typeof remote.ytCookiesB64 === "string") {
-      b64 = remote.ytCookiesB64.trim();
-      source = "studio";
-    }
+// Relit les cookies à chaque téléchargement (pas de cache entre deux jobs) : les cookies du studio
+// sont prioritaires sur le secret GitHub. Le fichier vit dans le dossier temporaire du projet.
+async function resolveYtCookies(dir) {
+  let b64 = "";
+  let source = "";
+  const remote = await api("/api/runner/yt-cookies", { allowFail: true }).catch(() => null);
+  if (remote && typeof remote.ytCookiesB64 === "string" && remote.ytCookiesB64.trim().length >= 40) {
+    b64 = remote.ytCookiesB64.trim();
+    source = "studio";
+  } else if (YT_COOKIES_B64.length >= 40) {
+    b64 = YT_COOKIES_B64;
+    source = "secret YT_COOKIES_B64";
   }
-  if (b64.length < 40) return "";
+  if (!b64) return { path: "", source: "" };
   try {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "cg-yt-"));
-    const file = path.join(dir, "cookies.txt");
+    const file = path.join(dir, "yt-cookies.txt");
     await writeFile(file, Buffer.from(b64, "base64").toString("utf8"), { mode: 0o600 });
-    ytCookiesPath = file;
     log(`cookies YouTube chargés (${source})`);
+    return { path: file, source };
   } catch (e) {
     log(`cookies YouTube illisibles : ${e.message}`);
+    return { path: "", source: "" };
   }
-  return ytCookiesPath;
 }
 
 function log(...args) {
@@ -215,13 +214,13 @@ async function directDownload(url, dir) {
 }
 
 async function downloadUrl(url, dir, projectId) {
-  const cookiesPath = await ensureYtCookies();
+  const cookies = await resolveYtCookies(dir);
   const baseArgs = [
     "--no-playlist",
     "--no-warnings",
     "--no-progress",
     "--restrict-filenames",
-    ...(cookiesPath ? ["--cookies", cookiesPath] : []),
+    ...(cookies.path ? ["--cookies", cookies.path] : []),
     "-f",
     "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b",
     "--merge-output-format",
@@ -266,7 +265,7 @@ async function downloadUrl(url, dir, projectId) {
     ? "Le moteur de rendu cloud n'a pas pu lancer yt-dlp. Réessayez dans quelques minutes."
     : /sign in|bot|cookies|login|private|unavailable/i.test(lastErr)
       ? isYouTube
-        ? cookiesPath
+        ? cookies.path
           ? "YouTube a refusé les cookies fournis (expirés ou incomplets). Rechargez vos cookies YouTube dans l'onglet Créer (section YouTube) puis relancez, ou importez le fichier MP4."
           : "YouTube bloque les téléchargements depuis les serveurs cloud (anti-robot). Ajoutez vos cookies YouTube dans l'onglet Créer (section YouTube) ou importez le fichier vidéo MP4."
         : "La plateforme source demande une connexion (anti-robot) pour cette vidéo. Importez le fichier vidéo MP4."
@@ -367,7 +366,7 @@ async function transcribeAll(project, chunks) {
 // ---------------------------------------------------------------------------
 
 async function gh(args, opts = {}) {
-  // En local, gh utilise sa connexion (trousseau macOS) : on ne met pas GH_TOKEN vide.
+  // Jeton GitHub du run (création des releases de clips) : ne pas écraser avec un GH_TOKEN vide.
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || "";
   const env = { ...process.env };
   if (token) env.GH_TOKEN = token;
@@ -999,7 +998,7 @@ export async function startWorker() {
         }
         continue;
       }
-      // En mode local, on reste en veille sans jamais quitter (sauf demande d'arrêt).
+      // File vide ou session trop longue : le run cloud s'arrête (le watchdog en relance un si besoin).
       const idleTooLong = IDLE_EXIT_SECONDS > 0 && Date.now() - lastJobAt > IDLE_EXIT_SECONDS * 1000;
       const sessionTooLong = MAX_RUN_SECONDS > 0 && Date.now() - startedAt > MAX_RUN_SECONDS * 1000;
       if (idleTooLong || sessionTooLong) {

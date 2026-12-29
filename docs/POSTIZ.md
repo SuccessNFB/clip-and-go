@@ -4,8 +4,7 @@ CLIP & GO ne parle jamais directement aux API de TikTok, Meta ou Google. Il pass
 ([gitroomhq/postiz-app](https://github.com/gitroomhq/postiz-app)), le facteur open-source qui gère les
 autorisations OAuth, l'upload des médias et la programmation.
 
-> Dans l'application, ce guide est disponible depuis le studio (avec l'état en direct des
-> branchements) et la connexion se fait dans l'onglet **Publier**.
+> Dans l'application, la connexion des chaînes et la programmation se font dans l'onglet **Publier**.
 
 ---
 

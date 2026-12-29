@@ -179,7 +179,7 @@ est le moteur de rendu cloud.
 - 3 projets actifs en file au maximum ;
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
 - **moteur cloud (GitHub Actions)** : le rendu démarre automatiquement à chaque projet (2 à 4 min de démarrage, puis environ 2 à 3 min par clip de 20 s en Remotion 4K, 4 à 6 min pour 30 s, 1 à 2 min avec HyperFrames ou FFmpeg) ; transcription par Workers AI Whisper (gratuit), WhisperX quand il est disponible sur le runner ;
-- **liens vidéo** : TikTok, Instagram (public), X, Vimeo, Twitch, liens directs `.mp4` et fichiers importés fonctionnent dans le cloud ; YouTube demande des cookies (à charger dans l'onglet **Créer**, ou secret `YT_COOKIES_B64`, voir ci-dessous) car YouTube bloque les IP de datacenter, sinon importez le fichier MP4 ;
+- **liens vidéo** : fichiers importés, liens directs `.mp4` et TikTok fonctionnent dans le cloud (testés de bout en bout) ; les autres réseaux publics (Instagram, X, Vimeo, Twitch…) sont pris en charge par yt-dlp selon leurs protections ; YouTube demande des cookies (à charger dans l'onglet **Créer**, ou secret `YT_COOKIES_B64`, voir ci-dessous) car YouTube bloque les IP de datacenter, sinon importez le fichier MP4 ;
 - les vidéos sources et transcriptions restent dans Neon (base + `kv_store`) : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
   releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet ;
@@ -255,8 +255,9 @@ datacenter (GitHub Actions, Cloudflare…) avec le message « Sign in to confirm
      apparaît → **Charger cookies.txt** (stockage privé Neon, valeur jamais renvoyée au navigateur, lue seulement par
      le runner cloud) ;
    - ou en ligne de commande : `bash scripts/set-yt-cookies.sh /chemin/cookies.txt` (secret GitHub `YT_COOKIES_B64`).
-   Les liens YouTube sont alors téléchargés par le moteur cloud (le secret `YT_COOKIES_B64` est prioritaire sur les
-   cookies du studio). Les cookies expirent au bout de quelques semaines : rechargez-les pour les renouveler.
+   Les liens YouTube sont alors téléchargés par le moteur cloud : les cookies du studio sont prioritaires ; le secret
+   `YT_COOKIES_B64` sert de secours si aucun cookie n'est enregistré dans le studio. Les cookies expirent au bout de
+   quelques semaines : rechargez-les pour les renouveler.
 
 ### Commandes utiles
 
@@ -329,7 +330,8 @@ Routes runner (Bearer `RUNNER_SECRET`) :
 | Postiz 404 | Mauvaise adresse : Cloud `https://api.postiz.com`, self-hosted `https://votre-domaine` (CLIP & GO ajoute `/api/public/v1`). |
 | TikTok en privé | App TikTok non auditée : demandez l'audit « Content Posting API » dans le portail développeur. |
 | Clips non lisibles dans le navigateur | Vérifiez que le dépôt est bien public : les assets de release ne sont accessibles sans jeton que sur un dépôt public. |
-| « YouTube bloque les téléchargements depuis les serveurs cloud » | YouTube refuse les IP de datacenter sans cookies. Importez le fichier vidéo MP4 depuis **Créer → Importer un fichier**, ou ajoutez vos cookies YouTube avec `bash scripts/set-yt-cookies.sh /chemin/cookies.txt` (secret GitHub `YT_COOKIES_B64`). Les liens TikTok, Instagram public, X et les liens directs `.mp4` fonctionnent dans le cloud. |
+| « YouTube bloque les téléchargements depuis les serveurs cloud » | YouTube refuse les IP de datacenter sans cookies. Collez le lien YouTube dans **Créer** puis chargez votre fichier `cookies.txt` dans la section YouTube (ou, en secours, `bash scripts/set-yt-cookies.sh /chemin/cookies.txt`). Vous pouvez aussi importer le fichier vidéo MP4. Les liens TikTok et les liens directs `.mp4` fonctionnent dans le cloud. |
+| « YouTube a refusé les cookies fournis » | Les cookies sont expirés ou incomplets : reconnectez-vous à YouTube dans votre navigateur, exportez un nouveau `cookies.txt` et rechargez-le dans **Créer** (section YouTube). |
 | « Envoi interrompu » après la fermeture de l'onglet | Un import resté bloqué plus de 2 h passe automatiquement en erreur et ne compte plus dans la file ; supprimez-le puis relancez l'import. |
 
 ---
