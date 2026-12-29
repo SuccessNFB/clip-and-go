@@ -1,9 +1,10 @@
 /* MetalPromptBar — Spectrum UI (Jakub Antalík metal-fx showcase), porté tel quel.
    Le rendu de référence est le thème sombre de la maquette : carte #171717, bordure
    blanche à 10 %, puces et bouton trombone en pastilles, anneau de métal liquide
-   autour du bouton d'envoi, reflets sur les puces.
+   autour du bouton d'envoi, reflets sur les puces. Le thème clair reprend les
+   variantes Tailwind d'origine (`bg-white`, `border-black/8`, etc.).
    Les sélecteurs sont préfixés par `.mpb` pour primer sur les remises à zéro du
-   dashboard (`.db :where(button)`) sans `!important`. */
+   dashboard (`.db :where(button)`). */
 
 .mpb {
   width: 100%;
@@ -22,6 +23,14 @@
 .mpb *::before,
 .mpb *::after {
   box-sizing: border-box;
+}
+
+/* --- Thème clair (variantes `dark:` absentes) --- */
+.mpb[data-theme="light"] {
+  border-color: rgba(0, 0, 0, 0.08);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px -12px rgba(0, 0, 0, 0.12);
+  color: #171717;
 }
 
 .mpb .mpb-textarea {
@@ -49,6 +58,14 @@
 .mpb .mpb-textarea::placeholder {
   color: #737373;
   opacity: 1;
+}
+
+.mpb[data-theme="light"] .mpb-textarea {
+  color: #171717;
+}
+
+.mpb[data-theme="light"] .mpb-textarea::placeholder {
+  color: #a3a3a3;
 }
 
 .mpb .mpb-textarea:focus,
@@ -104,11 +121,35 @@
   background: rgba(255, 255, 255, 0.06);
 }
 
+.mpb[data-theme="light"] .mpb-icon-btn,
+.mpb[data-theme="light"] .mpb-chip {
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+.mpb[data-theme="light"] .mpb-icon-btn {
+  color: #525252;
+}
+
+.mpb[data-theme="light"] .mpb-chip {
+  color: #404040;
+}
+
+.mpb[data-theme="light"] .mpb-icon-btn:hover,
+.mpb[data-theme="light"] .mpb-chip:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+
 .mpb .mpb-icon-btn:focus-visible,
 .mpb .mpb-chip:focus-visible,
 .mpb .mpb-send:focus-visible {
   outline: 2px solid rgba(255, 255, 255, 0.35);
   outline-offset: 2px;
+}
+
+.mpb[data-theme="light"] .mpb-icon-btn:focus-visible,
+.mpb[data-theme="light"] .mpb-chip:focus-visible,
+.mpb[data-theme="light"] .mpb-send:focus-visible {
+  outline-color: rgba(0, 0, 0, 0.35);
 }
 
 .mpb .mpb-hint {
@@ -121,10 +162,19 @@
   user-select: none;
 }
 
+.mpb[data-theme="light"] .mpb-hint {
+  color: #a3a3a3;
+}
+
 @media (min-width: 640px) {
   .mpb .mpb-hint {
     display: block;
   }
+}
+
+.mpb .mpb-metal {
+  display: inline-flex;
+  flex: none;
 }
 
 /* Sans le texte d'aide (mobile), le bouton d'envoi reste collé au bord droit. */
@@ -132,11 +182,6 @@
   .mpb .mpb-metal {
     margin-left: auto;
   }
-}
-
-.mpb .mpb-metal {
-  display: inline-flex;
-  flex: none;
 }
 
 .mpb .mpb-metal.is-disabled {
@@ -161,6 +206,10 @@
   transition: transform 120ms ease;
 }
 
+.mpb[data-theme="light"] .mpb-send {
+  color: #171717;
+}
+
 .mpb .mpb-send:active:not(:disabled) {
   transform: scale(0.95);
 }
@@ -175,7 +224,8 @@
   flex: none;
 }
 
-@media (max-width: 420px) {
+/* Très petits écrans (< 351 px) : seules les puces se resserrent pour tenir sur une ligne. */
+@media (max-width: 350px) {
   .mpb {
     padding: 10px;
     border-radius: 20px;

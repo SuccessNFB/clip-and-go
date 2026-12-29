@@ -33,12 +33,21 @@ export interface MetalPromptBarProps {
   preset?: MetalFxPreset;
   /** "auto" follows a `.dark`/`.light` class on <html>, then the OS. Default "auto" */
   theme?: SurfaceTheme;
-  /** Fires with the trimmed text on Enter or the send button; the field clears afterwards */
-  onSubmit?: (text: string) => void;
+  /**
+   * Fires with the trimmed text on Enter or the send button.
+   * Return `false` to reject the text and keep it in the field; otherwise the field clears.
+   */
+  onSubmit?: (text: string) => boolean | void;
+  /** Fires on every keystroke with the current text (utile pour effacer une erreur) */
+  onChange?: (text: string) => void;
   /** Fires when a chip is clicked */
   onChipClick?: (chip: string) => void;
   /** Fires when the paperclip button is clicked (optional) */
   onAttach?: () => void;
+  /** Marks the field as invalid (aria-invalid) */
+  invalid?: boolean;
+  /** Id of the element that describes the error (aria-describedby) */
+  describedBy?: string;
   /** Max textarea rows before it scrolls. Default 6 */
   maxRows?: number;
   className?: string;
@@ -50,8 +59,11 @@ export function MetalPromptBar({
   preset = "chromatic",
   theme = "auto",
   onSubmit,
+  onChange,
   onChipClick,
   onAttach,
+  invalid = false,
+  describedBy,
   maxRows = 6,
   className,
 }: MetalPromptBarProps) {
@@ -73,7 +85,11 @@ export function MetalPromptBar({
 
   const submit = () => {
     if (!canSend) return;
-    onSubmit?.(text.trim());
+    const accepted = onSubmit?.(text.trim());
+    if (accepted === false) {
+      textareaRef.current?.focus();
+      return;
+    }
     setText("");
     const el = textareaRef.current;
     if (el) {
@@ -89,9 +105,13 @@ export function MetalPromptBar({
         rows={1}
         value={text}
         placeholder={placeholder}
-        aria-label="Prompt"
+        aria-label="Zone de saisie"
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
         onChange={(event) => {
-          setText(event.target.value);
+          const value = event.target.value;
+          setText(value);
+          onChange?.(value);
           resize(event.target);
         }}
         onKeyDown={(event) => {
@@ -105,7 +125,7 @@ export function MetalPromptBar({
       <div className="mpb-row">
         <button
           type="button"
-          aria-label="Attach"
+          aria-label="Joindre une vidéo"
           className="mpb-icon-btn"
           onClick={() => onAttach?.()}
         >
@@ -132,7 +152,7 @@ export function MetalPromptBar({
         >
           <button
             type="button"
-            aria-label="Send"
+            aria-label="Envoyer"
             disabled={!canSend}
             onClick={submit}
             className="mpb-send"

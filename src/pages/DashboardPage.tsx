@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
-import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
 import { Icon, STATUS_LABELS, formatDuration, timeAgo } from "../lib/ui";
 import {
   ACTIVE_CLIP_STATUSES,
@@ -16,6 +15,11 @@ import {
   type StyleId,
 } from "../shared/types";
 import "../dashboard.css";
+
+// Chargée à la demande : metal-fx (~120 Ko) ne part pas dans le bundle de la landing.
+const MetalPromptBar = React.lazy(() =>
+  import("../components/ui/metal-prompt-bar").then((mod) => ({ default: mod.MetalPromptBar })),
+);
 
 // ---------------------------------------------------------------------------
 // Tableau de bord CLIP & GO — page d'accueil du studio, dans la direction
@@ -318,8 +322,15 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
   // Barre de prompt MetalPromptBar : le texte (lien vidéo) + les réglages sont transmis à la page de création.
   const [style, setStyle] = useState<StyleId>("neon");
   const [platform, setPlatform] = useState<PlatformId>("tiktok");
-  const [captions] = useState(true);
   const [formError, setFormError] = useState("");
+  const [promptNotice, setPromptNotice] = useState("");
+
+  // Le message de confirmation des puces s'efface seul.
+  useEffect(() => {
+    if (!promptNotice) return;
+    const timer = window.setTimeout(() => setPromptNotice(""), 2800);
+    return () => window.clearTimeout(timer);
+  }, [promptNotice]);
 
   // Fond clair de la landing : on bascule le thème global pendant l'affichage.
   useEffect(() => {
@@ -491,28 +502,34 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
   const engine = engineInfo(status, failed.status);
   const isLoading = projects === null || clips === null || campaigns === null;
 
-  function launchPrompt(text: string) {
+  // Retourne false si le texte n'est pas un lien : la barre garde alors la saisie.
+  function launchPrompt(text: string): boolean {
     const value = text.trim();
     if (!/^https?:\/\/\S+$/i.test(value)) {
       setFormError("Collez un lien vidéo complet, qui commence par https://");
-      return;
+      setPromptNotice("");
+      return false;
     }
     setFormError("");
+    setPromptNotice("");
     const params = new URLSearchParams();
     params.set("url", value);
     params.set("style", style);
     params.set("platform", platform);
-    if (!captions) params.set("captions", "0");
     navigate(`/studio/create?${params.toString()}`);
+    return true;
   }
 
   function onPromptChip(chip: string) {
+    setFormError("");
     if (chip === "Agent") {
       setStyle("neon");
       setPlatform("tiktok");
+      setPromptNotice("Mode Agent sélectionné : style Néon, format TikTok.");
     } else if (chip === "Auto") {
       setStyle("terracotta");
       setPlatform("tiktok");
+      setPromptNotice("Mode Auto sélectionné : style Terracotta, format TikTok.");
     } else if (chip === "Tools") {
       navigate("/studio/create?tab=upload");
     }
@@ -693,15 +710,26 @@ export default function DashboardPage({ onLogout }: { onLogout: () => void }) {
                 </p>
 
                 <div className="db-metal-prompt db-anim" style={{ "--base": "560ms" } as StyleVars}>
-                  <MetalPromptBar
-                    theme="dark"
-                    placeholder="Build anything…"
-                    chips={["Agent", "Auto", "Tools"]}
-                    preset="chromatic"
-                    onSubmit={launchPrompt}
-                    onChipClick={onPromptChip}
-                    onAttach={() => navigate("/studio/create?tab=upload")}
-                  />
+                  <React.Suspense fallback={<div className="db-metal-prompt-skeleton" aria-hidden="true" />}>
+                    <MetalPromptBar
+                      theme="dark"
+                      placeholder="Build anything…"
+                      chips={["Agent", "Auto", "Tools"]}
+                      preset="chromatic"
+                      onSubmit={launchPrompt}
+                      onChange={() => {
+                        if (formError) setFormError("");
+                        if (promptNotice) setPromptNotice("");
+                      }}
+                      onChipClick={onPromptChip}
+                      onAttach={() => navigate("/studio/create?tab=upload")}
+                      invalid={!!formError}
+                      describedBy={formError ? "db-form-err" : undefined}
+                    />
+                  </React.Suspense>
+                  {promptNotice && (
+                    <p className="db-prompt-note" role="status">{promptNotice}</p>
+                  )}
                   {formError && (
                     <p className="db-form-err" id="db-form-err" role="alert">{formError}</p>
                   )}
