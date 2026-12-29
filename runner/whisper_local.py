@@ -29,6 +29,41 @@ def emit(stream, payload):
     stream.flush()
 
 
+def load_audio_ffmpeg(path):
+    """Décode l'audio en PCM 16 kHz mono via FFmpeg (float32 numpy).
+
+    On évite ainsi le décodage PyAV de faster-whisper, dont l'API change selon les versions
+    (av.open(metadata_errors=…) incompatible avec PyAV 19).
+    """
+    import subprocess
+
+    import numpy as np
+
+    cmd = [
+        os.environ.get("FFMPEG_BIN", "ffmpeg"),
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        path,
+        "-f",
+        "s16le",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-",
+    ]
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1800)
+    if proc.returncode != 0:
+        raise RuntimeError("ffmpeg decode : " + proc.stderr.decode("utf-8", "ignore")[-300:])
+    pcm = np.frombuffer(proc.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+    if pcm.size == 0:
+        raise RuntimeError("audio vide après décodage")
+    return pcm
+
+
 def main():
     real_stdout = sys.stdout
     sys.stdout = sys.stderr  # stdout = JSON uniquement
@@ -65,8 +100,13 @@ def main():
 
         audio = args[0]
         language = pick_language(args[1] if len(args) > 1 else "")
+        try:
+            audio_input = load_audio_ffmpeg(audio)
+        except Exception as exc:  # noqa: BLE001
+            print("décodage FFmpeg impossible, repli décodage interne : %s" % exc, file=sys.stderr)
+            audio_input = audio
         segments, info = model.transcribe(
-            audio,
+            audio_input,
             language=language,
             beam_size=beam,
             word_timestamps=True,
