@@ -43,7 +43,7 @@ dans l'éditeur de projet), et une copie du template Cloudflare HyperFrames est 
 👉 **Quoi brancher pour publier sur chaque réseau : [docs/POSTIZ.md](docs/POSTIZ.md)** (et dans l'application,
 onglet **Connexions**).
 
-👉 **Projets (vidéos et brief en stockage privé Cloudflare — rien dans le dépôt public —, un clic « Créer les clips » :
+👉 **Projets (vidéos et brief en stockage privé Neon — rien dans le dépôt public —, un clic « Créer les clips » :
 clipping, habillage, motion captions, design ; musique du projet ou son tendance TikTok ajouté à la publication) :
 [docs/CAMPAGNES.md](docs/CAMPAGNES.md)**.
 
@@ -56,10 +56,10 @@ clipping, habillage, motion captions, design ; musique du projet ou son tendance
 
 ```
 ┌────────────────────────────── Cloudflare Worker « clip-and-go » ─────────────────────────────┐
-│  React + Vite (dist/)          Hono API              D1 « clip-and-go-db »       KV UPLOADS   │
-│  Landing, Studio, Bibliothèque  /api/*              projets, clips, posts,      morceaux 8 Mo │
-│  Publier, Connexions           auth cookie HMAC      settings, transcription    des imports   │
-│                                 │                                                              │
+│  React + Vite (dist/)          Hono API           Neon PostgreSQL « CLIP & GO » (prioritaire)  │
+│  Landing, Studio, Bibliothèque  /api/*           projets, clips, posts, settings, campagnes   │
+│  Publier, Connexions           auth cookie HMAC  + stockage privé kv_store (médias, morceaux  │
+│                                 │                4 Mo) ; D1/KV Cloudflare = secours si absent   │
 │                                 ├── Workers AI : Whisper large-v3-turbo (transcription)        │
 │                                 └── Workers AI : gpt-oss-120b (analyse, secours llama-3.3-70b) │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -67,7 +67,7 @@ clipping, habillage, motion captions, design ; musique du projet ou son tendance
               ▼                                                   │
 ┌──────────────── Moteur local sur votre Mac (prioritaire, sans GitHub Actions) ───────────────┐
 │  runner/local.mjs : agent en veille (127.0.0.1:4389) + runner/worker.mjs en mode local        │
-│  claim → téléchargement (yt-dlp ou KV) → transcription → analyse → rendu                      │
+│  claim → téléchargement (yt-dlp ou stockage Neon) → transcription → analyse → rendu           │
 │  runner/lib/render.mjs : FFmpeg (base 9:16) + Remotion (habillage 4K), HyperFrames ou ASS     │
 │  publication des MP4 + covers via `gh` en GitHub Releases publiques (tag media-<projectId>)   │
 └───────────────────────────────────────────────────────────────────────────────────────────────┘
@@ -83,10 +83,27 @@ clipping, habillage, motion captions, design ; musique du projet ou son tendance
 
 ### Le rendu : gratuit, sur votre Mac, sans GitHub Actions
 
-CLIP & GO tourne uniquement sur des offres **gratuites** : le Worker, D1, KV et Workers AI restent sur le plan Free
-de Cloudflare ; le rendu (FFmpeg + Remotion + HyperFrames) tourne sur **votre Mac** grâce à l'agent local
-`runner/local.mjs`, sans minutes GitHub Actions et sans plan payant Cloudflare. Les MP4 restent stockés dans les
-**GitHub Releases** publiques du dépôt (publication par `gh`, connexion du Mac).
+CLIP & GO tourne sur des offres **gratuites** : le Worker et Workers AI restent sur le plan Free de Cloudflare ; la
+base de données et le stockage privé des médias sont sur **Neon PostgreSQL** (projet « CLIP & GO », plan Free) ; le
+rendu (FFmpeg + Remotion + HyperFrames) tourne sur **votre Mac** grâce à l'agent local `runner/local.mjs`, sans
+minutes GitHub Actions. Les MP4 restent stockés dans les **GitHub Releases** publiques du dépôt (publication par `gh`,
+connexion du Mac).
+
+### Base de données et stockage : Neon (projet « CLIP & GO »)
+
+Le Worker utilise Neon dès que le secret `NEON_DATABASE_URL` est présent (`src/worker/neon.ts`) :
+
+- **base de données** : tables `projects`, `clips`, `posts`, `settings`, `campaigns`, `campaign_files` (schéma
+  `migrations/neon_schema.sql`, migration `npm run db:migrate:neon`) ;
+- **stockage privé** : les morceaux des vidéos, musiques, logos et manifestes sont dans la table `kv_store`
+  (binaire `bytea`, morceaux de 4 Mo, TTL 7 jours pour les imports, sans expiration pour les campagnes) — plus rien
+  dans le dépôt public ;
+- le code garde l'interface D1/KV du Worker : si `NEON_DATABASE_URL` est absent (clone neuf, tests), les bindings
+  Cloudflare D1/KV prennent le relais.
+
+Le projet Neon « CLIP & GO » (id `spring-leaf-98509568`, région `aws-eu-central-1`, base `clip_and_go`) appartient
+au compte Neon connecté (console Neon → projet « CLIP & GO »). La chaîne de connexion est un secret Wrangler, jamais
+commitée.
 
 Installation une seule fois : `bash scripts/setup-local-runner.sh` puis `bash scripts/install-local-agent.sh`
 (LaunchAgent, démarrage à l'ouverture de session) ou double-clic sur `demarrer-moteur-local.command`. Ensuite le
@@ -178,7 +195,7 @@ le cerveau du studio et le moteur local (Mac) son moteur de rendu, GitHub Action
 | Onglet | Rôle |
 | --- | --- |
 | **Créer** | Lien vidéo ou import (MP4, MOV, MKV, WEBM — 400 Mo max), plateforme cible, 3 à 10 clips, durée (15–30 s à 45–75 s), 10 styles, langue, moteur, options d'habillage. |
-| **Projets** | Espace **privé** organisé : brief (`brief.json` en D1), vidéos et musique dans `raw/` (Cloudflare KV) — rien dans le dépôt GitHub public. Clipping de vidéos uniquement (aucun montage photo) : un clic sur **Créer les clips** lance la coupe des silences, l'habillage et le design (10 styles, Remotion 4K), les motion captions synchronisées, les SFX et la musique du projet (ou silence pour ajouter le son tendance TikTok à la publication). Analyse extractive sans IA par défaut (`"strict": true`). Guides : [docs/CAMPAGNES.md](docs/CAMPAGNES.md) · [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md). |
+| **Projets** | Espace **privé** organisé : brief (`brief.json`), vidéos et musique dans `raw/` (Neon PostgreSQL) — rien dans le dépôt GitHub public. Clipping de vidéos uniquement (aucun montage photo) : un clic sur **Créer les clips** lance la coupe des silences, l'habillage et le design (10 styles, Remotion 4K), les motion captions synchronisées, les SFX et la musique du projet (ou silence pour ajouter le son tendance TikTok à la publication). Analyse extractive sans IA par défaut (`"strict": true`). Guides : [docs/CAMPAGNES.md](docs/CAMPAGNES.md) · [docs/CONFORMITE-IA.md](docs/CONFORMITE-IA.md). |
 | **Rendus** | Suivi en temps réel des générations (file, téléchargement, transcription, analyse, rendu), reprise, suppression. |
 | **Bibliothèque** | Tous les clips rendus, filtres par plateforme, tri par date ou score, lecteur, édition du titre / hook / légende / hashtags, téléchargement MP4, copie de légende, suppression. |
 | **Publier** | Connexion Postiz (Cloud ou self-hosted), test de la clé, liste des chaînes, file de publication (programmé / publié / erreur). |
@@ -190,11 +207,11 @@ le cerveau du studio et le moteur local (Mac) son moteur de rendu, GitHub Action
 - 10 clips par projet, 45 minutes de source, 400 Mo par fichier importé ;
 - **moteur local (Mac)** : prioritaire quand le Mac est allumé et l'agent lancé (LaunchAgent ou `.command`) ; Mac éteint ou hors du domicile → secours automatique par GitHub Actions (2 à 4 min de démarrage, `GITHUB_DISPATCH_TOKEN` requis) ; `whisperx` absent → transcription par Workers AI Whisper (gratuit) ; `yt-dlp` absent → imports par lien indisponibles tant qu'il n'est pas installé (`brew install yt-dlp`), les imports de fichiers et campagnes fonctionnent ;
 - rendu : sur ce Mac, quelques minutes par clip avec Remotion Motion 4K (2160×3840 supersamplé, bundle mis en cache par session) ; sur un runner GitHub hébergé (secours), compter 2 à 4 minutes par clip de 20 s et 4 à 6 minutes pour 30 s, 1 à 2 minutes avec HyperFrames ;
-- les vidéos sources et transcriptions restent dans D1/KV : les morceaux importés sont supprimés à la fin du
+- les vidéos sources et transcriptions restent dans Neon (base + `kv_store`) : les morceaux importés sont supprimés à la fin du
   projet ou à sa suppression (et expirent seuls au bout de 7 jours en cas d'échec) ; les clips finaux sont dans les
   releases GitHub du dépôt (donc publics tant que le dépôt l'est) et la release est supprimée avec le projet ;
 - les données de campagne (brief, comptes, liens Drive, rushes, références, preuves, manifestes) restent privées
-  dans D1/KV et ne sont jamais écrites dans le dépôt public.
+  dans Neon et ne sont jamais écrites dans le dépôt public.
 
 ---
 
@@ -206,8 +223,9 @@ Prérequis : Node 20+, un compte Cloudflare authentifié avec Wrangler (`npx wra
 npm install                    # dépendances du Worker + de l'interface
 (cd runner && npm install)     # dépendances du moteur de rendu (Remotion, React, HyperFrames, fonts, GSAP)
 (cd runner && npx remotion browser ensure) # Chrome Headless Shell pour Remotion (une fois, ~100 Mo)
-cp .dev.vars.example .dev.vars # secrets locaux pour `wrangler dev` (à compléter)
-npm run db:migrate:local       # crée les tables dans la D1 locale
+cp .dev.vars.example .dev.vars # secrets locaux pour `wrangler dev` (à compléter, dont NEON_DATABASE_URL)
+NEON_DATABASE_URL="postgresql://…" npm run db:migrate:neon  # crée les tables dans Neon
+npm run db:migrate:local       # (secours) crée les tables dans la D1 locale
 npm run build                  # typecheck + build de l'interface dans dist/
 npx wrangler dev               # Worker + assets + D1/KV/AI locaux sur http://127.0.0.1:8787
 npm run dev                    # (autre terminal) interface Vite sur http://localhost:5173, proxy /api → 8787
@@ -227,8 +245,9 @@ node test-local.mjs /chemin/vers/source.mp4 /chemin/vers/words.json neon remotio
 | Élément | Valeur |
 | --- | --- |
 | Worker | `clip-and-go` — `https://clip-and-go.fagebisson-nollan.workers.dev` |
-| Base D1 | `clip-and-go-db` (migrations : `migrations/0001_init.sql`, `migrations/0002_campaigns.sql`, `migrations/0003_campaigns_private.sql`) — briefs de campagne inclus |
-| KV | `UPLOADS` (morceaux d'import avec TTL 7 jours ; stockage privé des campagnes : `cup/<campagne>/<fichier>/<morceau>` sans expiration et manifestes `manifest/<projet>`) |
+| Base + stockage Neon | Projet « CLIP & GO » (`spring-leaf-98509568`), base `clip_and_go` : tables `projects`, `clips`, `posts`, `settings`, `campaigns`, `campaign_files` + `kv_store` (médias) — schéma `migrations/neon_schema.sql` |
+| Base D1 (secours) | `clip-and-go-db` (migrations : `migrations/0001_init.sql`, `migrations/0002_campaigns.sql`, `migrations/0003_campaigns_private.sql`) — utilisée seulement si `NEON_DATABASE_URL` est absent |
+| KV (secours) | `UPLOADS` — utilisé seulement si `NEON_DATABASE_URL` est absent |
 | Workers AI | binding `AI` — Whisper `@cf/openai/whisper-large-v3-turbo`, LLM `@cf/openai/gpt-oss-120b` (secours `@cf/meta/llama-3.3-70b-instruct-fp8-fast`) |
 | Stockage clips | GitHub Releases de `SuccessNFB/clip-and-go` (tag `media-<projectId>`) |
 | Cron Trigger (watchdog) | `wrangler.jsonc` → `triggers.crons` : `*/5 * * * *` (reprise des projets bloqués ; en mode local, aucun appel GitHub) |
@@ -242,6 +261,7 @@ Secrets du Worker (`npx wrangler secret put NOM`) :
 | `RUNNER_SECRET` | Jeton Bearer du runner cloud / GitHub Actions (`/api/runner/*`) |
 | `LOCAL_RUNNER_SECRET` | Jeton Bearer dédié au moteur local (Mac), également accepté sur `/api/runner/*` (additif) |
 | `GITHUB_DISPATCH_TOKEN` | Jeton GitHub pour `workflow_dispatch` sur `render-worker.yml` (moteur cloud, et secours automatique quand le moteur local est arrêté) |
+| `NEON_DATABASE_URL` | Chaîne de connexion PostgreSQL du projet Neon « CLIP & GO » (base + stockage privé des médias) |
 
 Variables du dépôt GitHub (Actions) :
 
@@ -256,7 +276,8 @@ pour publier les assets dans les Releases.
 ### Commandes utiles
 
 ```bash
-npm run db:migrate             # applique les migrations 0001 + 0002 sur la D1 distante
+NEON_DATABASE_URL="…" npm run db:migrate:neon  # applique le schéma PostgreSQL sur Neon
+npm run db:migrate             # (secours) applique les migrations D1 distantes
 npm run typecheck              # tsc --noEmit
 npm run test:compliance        # conformité campagne stricte (aucun LLM / TTS / recadrage IA)
 npm run test:watchdog          # reprise automatique des projets bloqués (watchdog Cloudflare)
@@ -301,10 +322,10 @@ Routes runner (Bearer `RUNNER_SECRET` ou `LOCAL_RUNNER_SECRET`) :
 - Un seul code d'accès studio ; cookie `HttpOnly`, `SameSite=Lax`, `Secure`, signé HMAC-SHA256, valable 30 jours.
 - Les routes `/api/runner/*` exigent `Authorization: Bearer <RUNNER_SECRET>` ou `<LOCAL_RUNNER_SECRET>` (comparaison à temps constant).
 - Le serveur de contrôle du moteur local écoute uniquement sur `127.0.0.1:4389`, vérifie l'origine des POST et limite le CORS au studio (prod + dev local) ; `.runner-local.env` est ignoré par git (`chmod 600`).
-- La clé API Postiz et les chaînes sont stockées dans la table D1 `settings`, jamais renvoyées au navigateur.
-- Les imports sont supprimés du KV après traitement (et à la suppression du projet).
+- La clé API Postiz et les chaînes sont stockées dans la table `settings` (Neon), jamais renvoyées au navigateur.
+- Les imports sont supprimés du stockage Neon après traitement (et à la suppression du projet).
 - Les campagnes (brief, comptes, liens Drive, rushes, références, preuves, manifestes) sont stockées uniquement dans
-  D1 et KV ; l'API du studio exige la session et l'API runner exige `RUNNER_SECRET`. Aucun de ces fichiers n'est
+  Neon (base + `kv_store`) ; l'API du studio exige la session et l'API runner exige `RUNNER_SECRET`. Aucun de ces fichiers n'est
   écrit dans le dépôt GitHub public.
 - Campagne stricte : analyse sans LLM et 100 % extractive, TTS refusé (`403`), cadrage FFmpeg déterministe ; la
   preuve est enregistrée dans le manifeste privé (`strict`, `compliance`, `graphics`). Vérification automatique :

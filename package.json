@@ -13,9 +13,11 @@
     "deploy": "npm run build && wrangler deploy",
     "db:migrate": "wrangler d1 execute clip-and-go-db --remote --file=./migrations/0001_init.sql && wrangler d1 execute clip-and-go-db --remote --file=./migrations/0002_campaigns.sql && wrangler d1 execute clip-and-go-db --remote --file=./migrations/0003_campaigns_private.sql",
     "db:migrate:local": "wrangler d1 execute clip-and-go-db --local --file=./migrations/0001_init.sql && wrangler d1 execute clip-and-go-db --local --file=./migrations/0002_campaigns.sql && wrangler d1 execute clip-and-go-db --local --file=./migrations/0003_campaigns_private.sql",
-    "runner:worker": "node runner/worker.mjs"
+    "runner:worker": "node runner/worker.mjs",
+    "db:migrate:neon": "node scripts/neon-migrate.mjs"
   },
   "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
     "hono": "^4.10.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

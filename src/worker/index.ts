@@ -25,6 +25,7 @@ import {
   type AnalyzedClip,
 } from "./ai";
 import type { Bindings, Row } from "./env";
+import { withNeon } from "./neon";
 import { registerCampaignRoutes } from "./campaigns";
 import { base64ToBytes, bytesToBase64, triggerRunner, type TriggerResult } from "./github";
 import { ACTIVE_STATUSES } from "./constants";
@@ -133,12 +134,12 @@ function mapClip(r: Row): Clip {
 }
 
 function chunkSizeBytes(env: Bindings): number {
-  return int(env.CHUNK_MB, 8, 1, 20) * 1024 * 1024;
+  return int(env.CHUNK_MB, 4, 1, 20) * 1024 * 1024;
 }
 
 async function cleanupUploads(env: Bindings, projectId: string, chunkCount: number): Promise<void> {
   const jobs: Promise<void>[] = [];
-  const total = Math.min(chunkCount, 80);
+  const total = Math.min(chunkCount, 100);
   for (let i = 0; i < total; i++) {
     jobs.push(env.UPLOADS.delete(`up/${projectId}/${i}`).catch(() => undefined));
   }
@@ -325,8 +326,8 @@ app.post("/api/projects", async (c) => {
     if (rawFileSize > maxUploadMb * 1024 * 1024) return error(`Fichier trop lourd (max ${maxUploadMb} Mo).`);
     fileSize = Math.round(rawFileSize);
     chunks = Math.ceil(fileSize / chunkBytes);
-    const maxChunksMb = Math.min(maxUploadMb, 64 * Math.round(chunkBytes / 1048576));
-    if (chunks > 64) return error(`Fichier trop lourd pour l'envoi direct (max ${maxChunksMb} Mo).`);
+    const maxChunksMb = Math.min(maxUploadMb, 100 * Math.round(chunkBytes / 1048576));
+    if (chunks > 100) return error(`Fichier trop lourd pour l'envoi direct (max ${maxChunksMb} Mo).`);
     status = "uploading";
     stage = "Envoi de la vidéo";
     if (!title) title = fileName.replace(/\.[a-z0-9]{2,5}$/i, "").slice(0, 100);
@@ -434,7 +435,7 @@ app.post("/api/projects/:id/retry", async (c) => {
   return json({ ok: true, dispatch });
 });
 
-// --- Upload par morceaux (KV) ---
+// --- Upload par morceaux (stockage privé Neon) ---
 
 app.put("/api/projects/:id/upload/:index", async (c) => {
   const id = c.req.param("id");
@@ -737,7 +738,7 @@ app.get("/api/status", async (c) => {
     storage: "github-releases",
     limits: {
       maxUploadMb: int(env.MAX_UPLOAD_MB, 400, 10, 2000),
-      chunkMb: int(env.CHUNK_MB, 8, 1, 20),
+      chunkMb: int(env.CHUNK_MB, 4, 1, 20),
       maxSourceMin: int(env.MAX_SOURCE_MIN, 45, 5, 180),
     },
     stats: { projects: Number(counts?.projects ?? 0), clips: Number(counts?.clips ?? 0), posts: Number(counts?.posts ?? 0) },
@@ -772,7 +773,7 @@ async function runnerProject(env: Bindings, id: string): Promise<Row | null> {
   return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
 }
 
-/** Brief de la campagne liée à un projet runner (stockage privé D1), ou null. */
+/** Brief de la campagne liée à un projet runner (stockage privé Neon), ou null. */
 async function campaignBriefForProject(env: Bindings, row: Row): Promise<Record<string, unknown> | null> {
   if (row.source_type !== "campaign" || !row.campaign_id) return null;
   const camp = await env.DB.prepare("SELECT brief FROM campaigns WHERE id = ?")
@@ -1169,7 +1170,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
   await env.DB.batch(stmts);
   await cleanupUploads(env, id, Number(row.chunk_count ?? 0));
 
-  // Projet de campagne : statut de la campagne + manifeste en stockage privé KV (manifest/<projet>).
+  // Projet de campagne : statut de la campagne + manifeste en stockage privé (manifest/<projet>).
   if (row.source_type === "campaign" && row.campaign_id) {
     const camp = await env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first<Row>();
     if (camp) {
@@ -1238,7 +1239,7 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
     );
   }
   await env.DB.batch(failStmts);
-  // Les morceaux importés sont conservés pour permettre une relance (TTL KV 7 jours,
+  // Les morceaux importés sont conservés pour permettre une relance (TTL stockage 7 jours,
   // nettoyage immédiat à la fin du projet ou à sa suppression).
   return json({ ok: true });
 });
@@ -1261,10 +1262,12 @@ app.onError((err, c) => {
 export { app };
 
 export default {
-  fetch: (request: Request, env: Bindings, ctx: unknown) => app.fetch(request, env, ctx as never),
+  // Neon (PostgreSQL) porte la base de données et le stockage privé des médias quand
+  // NEON_DATABASE_URL est configuré ; sinon les bindings D1/KV restent un secours.
+  fetch: (request: Request, env: Bindings, ctx: unknown) => app.fetch(request, withNeon(env), ctx as never),
   scheduled: (_event: unknown, env: Bindings, ctx: { waitUntil(promise: Promise<unknown>): void }) => {
     ctx.waitUntil(
-      runWatchdog(env).catch((e) => {
+      runWatchdog(withNeon(env)).catch((e) => {
         console.error("watchdog error", e);
       }),
     );

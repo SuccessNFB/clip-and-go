@@ -43,6 +43,8 @@ export interface Bindings {
   /** Secret dédié au moteur local (Mac) ; accepté en plus de RUNNER_SECRET sur /api/runner/*. */
   LOCAL_RUNNER_SECRET?: string;
   GITHUB_DISPATCH_TOKEN?: string;
+  /** Chaîne de connexion PostgreSQL Neon (secret Wrangler) : base + stockage des médias. */
+  NEON_DATABASE_URL?: string;
 }
 
 export type Row = Record<string, unknown>;

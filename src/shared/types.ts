@@ -159,7 +159,7 @@ export interface Clip {
 export type ClipWithProject = Clip & { projectTitle?: string; projectPlatform?: PlatformId };
 
 // ---------------------------------------------------------------------------
-// Campagnes : espace privé (brief en D1 + fichiers raw/, refs/, proofs/ en KV) — rien dans le dépôt public
+// Campagnes : espace privé (brief + fichiers raw/, refs/, proofs/ dans Neon) — rien dans le dépôt public
 // ---------------------------------------------------------------------------
 
 export type CampaignStatus = "draft" | "generating" | "done" | "error";

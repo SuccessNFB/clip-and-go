@@ -246,7 +246,7 @@ export default function CreatePage() {
                       <div className="dropzone-file">
                         <b>{file.name}</b>
                         <span>
-                          {formatBytes(file.size)} · {Math.ceil(file.size / ((status?.limits.chunkMb ?? 8) * 1048576))} morceaux à envoyer
+                          {formatBytes(file.size)} · {Math.ceil(file.size / ((status?.limits.chunkMb ?? 4) * 1048576))} morceaux à envoyer
                         </span>
                       </div>
                       <button

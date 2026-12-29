@@ -96,7 +96,7 @@ Côté Worker :
 bash scripts/revert-github-actions.sh
 ```
 
-Le script retire le LaunchAgent et met `local_runner_enabled=0` dans D1. Au prochain lancement, le Worker réveille à
+Le script retire le LaunchAgent et met `local_runner_enabled=0` dans la base (Neon). Au prochain lancement, le Worker réveille à
 nouveau le workflow GitHub Actions (`GITHUB_DISPATCH_TOKEN` et `RUNNER_SECRET` sont restés en place). Arrêtez aussi
 une éventuelle fenêtre `demarrer-moteur-local.command` ouverte : sinon son ping suivant (`mode=local`) réactiverait
 le mode local.

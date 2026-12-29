@@ -5,3 +5,5 @@ RUNNER_SECRET=chaine-aleatoire-de-64-caracteres-hex
 # Optionnel : jeton dédié au moteur local (Mac), créé par scripts/setup-local-runner.sh
 # LOCAL_RUNNER_SECRET=chaine-aleatoire-de-64-caracteres-hex
 GITHUB_DISPATCH_TOKEN=jeton-github-avec-scope-workflow
+# Neon (PostgreSQL) : base de données + stockage privé des médias (projet « CLIP & GO »)
+NEON_DATABASE_URL=postgresql://utilisateur:motdepasse@ep-xxx.eu-central-1.aws.neon.tech/clip_and_go?sslmode=require

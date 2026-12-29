@@ -36,7 +36,7 @@
     "APP_NAME": "CLIP & GO by SuccessNFB",
     "APP_URL": "https://clip-and-go.fagebisson-nollan.workers.dev",
     "GITHUB_REPO": "SuccessNFB/clip-and-go",
-    "CHUNK_MB": "8",
+    "CHUNK_MB": "4",
     "MAX_UPLOAD_MB": "400",
     "MAX_SOURCE_MIN": "45"
   }

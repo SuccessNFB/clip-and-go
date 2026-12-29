@@ -32,7 +32,7 @@ const ALLOWED_KINDS: Record<string, CampaignFileKind[]> = {
   refs: ["image", "video"],
   proofs: ["image"],
 };
-const MAX_CHUNKS = 64;
+const MAX_CHUNKS = 100;
 /** Limite des images et de l'audio (les vidéos vont jusqu'à MAX_UPLOAD_MB). Tout va dans KV. */
 const SMALL_MAX_BYTES = 10 * 1024 * 1024;
 const MIME: Record<string, string> = {
@@ -381,7 +381,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     });
   });
 
-  // --- Création : espace privé (brief en D1, fichiers en KV) — aucun commit GitHub ---
+  // --- Création : espace privé (brief et fichiers dans Neon) — aucun commit GitHub ---
   app.post("/api/campaigns", async (c) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") return error("Requête invalide.");
@@ -608,7 +608,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     for (let i = 0; i < chunks; i++) if (!uploaded.has(i)) missing.push(i);
     if (missing.length) return error("Il manque des morceaux du fichier.", 400, { missing });
 
-    // Les morceaux KV constituent le stockage définitif du fichier : rien n'est commité dans git.
+    // Les morceaux stockés dans Neon constituent le stockage définitif du fichier : rien n'est commité dans git.
     await env.DB.prepare("UPDATE campaign_files SET status = 'ready', storage = 'kv', updated_at = ? WHERE id = ?").bind(nowMs(), fileId).run();
     const updated = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ?").bind(fileId).first<Row>();
     return json({ ok: true, file: mapFile(updated || file) });

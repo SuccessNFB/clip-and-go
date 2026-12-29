@@ -1,16 +1,17 @@
 # Campagnes — guide complet
 
 Une **campagne** regroupe tout ce qu'il faut pour produire les clips d'un client ou d'un projet :
-un brief éditable, des rushes et des preuves, stockés dans l'**espace privé du studio** (base Cloudflare D1 pour le
-brief, Cloudflare KV pour les fichiers). **Rien n'est commité dans le dépôt GitHub public.**
+un brief éditable, des rushes et des preuves, stockés dans l'**espace privé du studio** sur **Neon PostgreSQL**
+(projet « CLIP & GO » : base `clip_and_go` pour le brief et les fichiers, table `kv_store` pour le contenu des
+médias). **Rien n'est commité dans le dépôt GitHub public.**
 
 ```
 campaigns/<slug>/        # dossier logique (stockage privé, pas un dossier du dépôt git)
-├── brief.json           # source de vérité de la génération (base D1, pré-rempli à la création)
-├── raw/                 # rushes : vidéos (rendues en clips), images, musique d'ambiance (KV)
-├── refs/                # références visuelles : exemples de clips, moodboard, logos (KV)
-├── renders/             # manifeste des rendus : manifest/<projet> en KV (écrit à la fin d'une génération)
-└── proofs/              # preuves J+3 : captures de statistiques, résultats (KV)
+├── brief.json           # source de vérité de la génération (base Neon, pré-rempli à la création)
+├── raw/                 # rushes : vidéos (rendues en clips), images, musique d'ambiance (Neon)
+├── refs/                # références visuelles : exemples de clips, moodboard, logos (Neon)
+├── renders/             # manifeste des rendus : manifest/<projet> dans Neon (écrit à la fin d'une génération)
+└── proofs/              # preuves J+3 : captures de statistiques, résultats (Neon)
 ```
 
 **Règle d'or : chaque génération lit uniquement le brief et les fichiers du dossier logique `raw/` de cette
@@ -22,7 +23,7 @@ dans un dossier temporaire du runner : il ne lit jamais le dépôt git pour les 
 
 Studio → **Projets** → **Nouveau projet**. Le studio demande un nom, un brief, un style, puis :
 
-1. crée l'espace privé `campaigns/<slug>/` dans le stockage du studio (base D1 + KV) — **aucun commit GitHub** ;
+1. crée l'espace privé `campaigns/<slug>/` dans le stockage du studio (base + stockage Neon) — **aucun commit GitHub** ;
 2. enregistre le brief (nom, brief libre, style, musique, options de montage) ;
 3. vous redirige vers la page du projet pour déposer vidéos et musique, puis cliquer sur **Créer les clips**.
 
@@ -47,16 +48,16 @@ volume sous la voix.
 
 | Dossier | Contenu accepté | Stockage |
 | --- | --- | --- |
-| `raw/` | vidéos (MP4, MOV, M4V, MKV, WEBM, AVI), audio (MP3, WAV, M4A, OGG, FLAC), images (logo / filigrane uniquement) | **Privé** : Cloudflare KV par morceaux (8 Mo par défaut), servi au runner par l'API. Vidéo jusqu'à 400 Mo. |
-| `refs/` | images (10 Mo max) et vidéos | **Privé** : Cloudflare KV. |
-| `proofs/` | images (JPG, PNG, WEBP — 10 Mo max) | **Privé** : Cloudflare KV. |
+| `raw/` | vidéos (MP4, MOV, M4V, MKV, WEBM, AVI), audio (MP3, WAV, M4A, OGG, FLAC), images (logo / filigrane uniquement) | **Privé** : table Neon `kv_store` par morceaux (4 Mo par défaut), servi au runner par l'API. Vidéo jusqu'à 400 Mo. |
+| `refs/` | images (10 Mo max) et vidéos | **Privé** : table Neon `kv_store`. |
+| `proofs/` | images (JPG, PNG, WEBP — 10 Mo max) | **Privé** : table Neon `kv_store`. |
 
-Tout fichier de campagne reste dans le stockage privé Cloudflare KV (clé `cup/<campagne>/<fichier>/<morceau>`,
-sans expiration). Il n'est jamais commité dans le dépôt public. Les images et les fichiers sont servis aux personnes
+Tout fichier de campagne reste dans le stockage privé Neon (clé `cup/<campagne>/<fichier>/<morceau>` dans
+`kv_store`, sans expiration). Il n'est jamais commité dans le dépôt public. Les images et les fichiers sont servis aux personnes
 connectées au studio par `GET /api/campaigns/:id/files/:fileId/content`.
 
 Le nom du fichier est normalisé (minuscules, tirets, extension conservée). Déposer un fichier qui existe déjà
-le remplace. Supprimer un fichier le retire du KV et de la campagne.
+le remplace. Supprimer un fichier le retire du stockage Neon et de la campagne.
 
 ## Le brief (`brief.json`)
 
@@ -111,7 +112,7 @@ Exemple de fichier pré-rempli :
 | `music` | Fichier audio du dossier `raw/` à mixer en fond (boucle, volume bas, fondu). Vide = aucune musique. |
 
 Chaque champ est modifiable sur la page de la campagne ; **Enregistrer le brief** réécrit le brief dans la base
-privée D1 (aucun commit GitHub) puis la génération suivante l'utilise tel quel.
+privée Neon (aucun commit GitHub) puis la génération suivante l'utilise tel quel.
 
 ## Campagne stricte (conformité anti-IA)
 
@@ -168,7 +169,7 @@ prise en charge, le clip garde l'audio original et le manifeste l'indique (`"tts
 Page de la campagne → **Générer les clips** (il faut au moins une vidéo dans `raw/`, et le brief enregistré).
 
 1. Le Worker crée un projet de type `campaign` et le met en file. Le **moteur local** sur votre Mac le réclame en quelques secondes (sans GitHub Actions) quand il est en ligne ; s'il est arrêté (Mac éteint, en déplacement) ou si le moteur local est désactivé, le workflow GitHub Actions est réveillé automatiquement en secours — voir [MOTEUR-LOCAL.md](MOTEUR-LOCAL.md).
-2. Le runner demande le brief et la liste des fichiers `raw/` à l'API du Worker, télécharge les morceaux KV dans
+2. Le runner demande le brief et la liste des fichiers `raw/` à l'API du Worker, télécharge les morceaux Neon dans
    un dossier temporaire (`raw/`), puis liste uniquement ce dossier.
 3. Pour chaque vidéo de `raw/` (4 max, 10 clips au total) :
    - **sous-titres WhisperX** (alignement mot-à-mot sur l'audio source, mots verbatim) — repli Whisper Workers AI
@@ -190,7 +191,7 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
      vidéo ; au choix **HyperFrames** (HTML/CSS/GSAP) ou **FFmpeg** (ASS), avec bascule FFmpeg/ASS en secours ;
      publication des MP4 et covers.
 4. Fin : le manifeste de rendu (clips, moteur, `strict`, `compliance`, `graphics` (moteur + cadrage),
-   `voiceover`, `tts`, `music`, `sfx`, crédits, coupe, source de transcription) est écrit dans le stockage privé KV
+   `voiceover`, `tts`, `music`, `sfx`, crédits, coupe, source de transcription) est écrit dans le stockage privé Neon
    (`manifest/<projet>`), la campagne passe en **Clips prêts** et
    les clips sont dans **Bibliothèque** et sur la page du projet. Les MP4 et couvertures sont publiés dans les
    releases GitHub du dépôt (contenu public destiné aux réseaux).
@@ -220,7 +221,7 @@ Studio (cookie de session) :
   `DELETE /api/campaigns/:id`
 - `POST /api/campaigns/:id/files` `{folder, name, size}` → `PUT …/files/:fileId/chunks/:index` →
   `POST …/files/:fileId/complete` · `DELETE /api/campaigns/:id/files/:fileId` ·
-  `GET /api/campaigns/:id/files/:fileId/content` (fichier servi depuis le KV privé)
+  `GET /api/campaigns/:id/files/:fileId/content` (fichier servi depuis le stockage privé Neon)
 - `POST /api/campaigns/:id/generate`
 
 Runner (Bearer `RUNNER_SECRET`) :

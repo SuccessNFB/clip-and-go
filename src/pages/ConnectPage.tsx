@@ -104,7 +104,7 @@ export default function ConnectPage() {
             <span className="chk"><Icon name="check" size={14} /></span>
             <div>
               <b>Studio CLIP &amp; GO — prêt</b>
-              <p>Worker Cloudflare, base D1, stockage KV, Workers AI et dépôt GitHub du moteur de rendu sont branchés.</p>
+              <p>Worker Cloudflare, base et stockage Neon (projet « CLIP & GO »), Workers AI et dépôt GitHub du moteur de rendu sont branchés.</p>
             </div>
             <span className="pill pill-ok"><span className="pill-dot" /> Actif</span>
           </li>
