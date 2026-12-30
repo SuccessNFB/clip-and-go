@@ -8,8 +8,6 @@ import "../landing.css";
 // ouvertures de session via /studio (redirige vers /login si besoin).
 // ---------------------------------------------------------------------------
 
-const REPO = "https://github.com/SuccessNFB/clip-and-go";
-
 type StyleVars = React.CSSProperties & Record<`--${string}`, string | number>;
 
 function LogoMark() {
@@ -37,14 +35,6 @@ function W({
     <span className="lp-w" style={{ "--i": i } as StyleVars}>
       <span className={soft ? "lp-soft" : lt ? "lp-lt" : undefined}>{children}</span>
     </span>
-  );
-}
-
-function Ext({ href, children }: { href: string; children: React.ReactNode }) {
-  return (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
   );
 }
 
@@ -94,10 +84,15 @@ function RotatingWords() {
   return (
     <span className="lp-type">
       <span className="lp-sr">{SLOGANS.join(", ")}</span>
-      <span className="lp-type-word" aria-hidden="true">
-        {word.slice(0, len)}
+      {/* Réserve la largeur du mot complet : le texte tapé reste ancré à gauche
+          au lieu de glisser vers la gauche à chaque caractère. */}
+      <span className="lp-type-ghost" aria-hidden="true">
+        {word}
       </span>
-      <span className="lp-caret" aria-hidden="true" />
+      <span className="lp-type-live" aria-hidden="true">
+        <span className="lp-type-word">{word.slice(0, len)}</span>
+        <span className="lp-caret" />
+      </span>
     </span>
   );
 }
@@ -424,7 +419,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 <RotatingWords />
               </div>
               <p className="lp-hero-sub lp-rv" style={{ "--base": "650ms" } as StyleVars}>
-                Transformez une longue vidéo en clips courts, sous-titrés et prêts à publier.
+                Une longue vidéo. Des clips courts, sous-titrés, prêts à publier.
               </p>
             </div>
 
@@ -447,23 +442,23 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     </svg>
                   </div>
                   <div className="lp-bubble lp-msg">
-                    Transforme ce rush en 3 clips verticaux pour TikTok, ton éditorial, sans voix-off IA.
+                    Transforme ce rush en 3 clips verticaux pour TikTok, sans voix-off IA.
                   </div>
                   <div className="lp-ai lp-msg">
                     <div className="lp-ai-ic"><LogoMark /></div>
                     <div
                       className="lp-ai-t"
-                      data-text="J'ai repéré le meilleur passage à 0:12 : accroche immédiate, sous-titres mot-à-mot, cadrage 9:16 et style Neon Punch. Score 92/100."
+                      data-text="Meilleur passage à 0:12 : accroche immédiate, sous-titres mot-à-mot, format 9:16. Score 92/100."
                     />
                   </div>
-                  <div className="lp-bubble lp-msg">
+                  <div className="lp-bubble lp-msg lp-chat-extra">
                     Ajoute la musique d'ambiance et coupe les silences.
                   </div>
-                  <div className="lp-ai lp-msg">
+                  <div className="lp-ai lp-msg lp-chat-extra">
                     <div className="lp-ai-ic"><LogoMark /></div>
                     <div
                       className="lp-ai-t"
-                      data-text="C'est fait : silences coupés, musique mixée, 3 clips prêts à publier en 1080×1920."
+                      data-text="C'est fait : silences coupés, musique mixée, 3 clips prêts à publier."
                     />
                   </div>
                   <div className="lp-cd lp-msg">
@@ -525,8 +520,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <W i={4} lt>avec une vraie direction</W>
                 </h2>
                 <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  Whisper transcrit chaque mot, le score hook-first choisit les meilleurs moments et Remotion 4K
-                  habille chaque clip — sans publier votre brief dans le dépôt public.
+                  Whisper transcrit, le score hook-first choisit, Remotion 4K habille chaque clip.
                 </p>
               </div>
 
@@ -539,8 +533,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <div>
                     <h3>Chaque rush cache<br /><span>ses meilleurs moments.</span></h3>
                     <p className="lp-desc">
-                      CLIP &amp; GO transcrit chaque mot avec Whisper, détecte les accroches et garde votre ton — sans
-                      réécrire vos propos.
+                      Whisper transcrit chaque mot et garde votre ton, sans réécrire vos propos.
                     </p>
                   </div>
                   <div>
@@ -569,7 +562,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   </div>
                   <div className="lp-txt">
                     <h3>Sous-titres mot-à-mot</h3>
-                    <p>Whisper aligne chaque mot sur l'audio source : un karaoké lisible, synchronisé, sans dérive.</p>
+                    <p>Chaque mot est aligné sur l'audio : un karaoké lisible et synchronisé.</p>
                   </div>
                 </article>
 
@@ -610,7 +603,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   </div>
                   <div className="lp-txt">
                     <h3>Score hook-first</h3>
-                    <p>Chaque passage est noté : accroche, clarté, rythme. Vous gardez les clips qui retiennent.</p>
+                    <p>Accroche, clarté, rythme : gardez les passages qui retiennent.</p>
                   </div>
                 </article>
 
@@ -634,7 +627,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   </div>
                   <div className="lp-txt">
                     <h3>Un style cohérent, à chaque clip</h3>
-                    <p>Dix styles signature et votre logo : un seul univers, du premier au dernier mot.</p>
+                    <p>Dix styles signature et votre logo : un seul univers.</p>
                   </div>
                 </article>
 
@@ -648,10 +641,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   </div>
                   <div className="lp-txt">
                     <h3>Du brief au fichier final</h3>
-                    <p>
-                      Projets organisés (vidéos, musique, brief), musique du projet ou son tendance TikTok, SFX libres
-                      et export MP4 prêt à publier : le studio va jusqu'au bout.
-                    </p>
+                    <p>Projets, musique, SFX et export MP4 prêt à publier.</p>
                   </div>
                 </article>
               </div>
@@ -671,8 +661,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <W i={3} lt>aux clips prêts à publier</W>
                 </h2>
                 <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  Chaque clip sort en 2160×3840 (4K vertical) : Remotion Motion 4K, HyperFrames ou FFmpeg, rendu
-                  automatiquement dans le cloud Vercel.
+                  Chaque clip sort en 2160×3840 (4K vertical), rendu dans le cloud Vercel.
                 </p>
               </div>
 
@@ -681,9 +670,9 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <div className="lp-g-card lp-rv" style={{ "--d": 1 } as StyleVars}>
                     <div className="lp-lbl">Créer des variantes</div>
                     <div className="lp-thumbs">
-                      <img src="/landing/clip-podcast.jpg" alt="Exemple de clip podcast" />
-                      <img src="/landing/clip-creator.jpg" alt="Exemple de clip créateur" />
-                      <img src="/landing/clip-street.jpg" alt="Exemple de clip street" />
+                      <img src="/landing/clip-podcast.jpg" alt="Aperçu d'un clip podcast" />
+                      <img src="/landing/clip-creator.jpg" alt="Aperçu d'un clip créateur" />
+                      <img src="/landing/clip-street.jpg" alt="Aperçu d'un clip street" />
                     </div>
                     <div className="lp-g-foot">
                       <span>10 styles signature</span>
@@ -832,7 +821,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 <W i={1}>au clip.</W>
               </h2>
               <p className="lp-rv" style={{ "--d": 2 } as StyleVars}>
-                Ouvrez le studio, déposez votre rush ou créez un projet : vos clips arrivent prêts à publier.
+                Déposez votre rush ou créez un projet : vos clips arrivent prêts à publier.
               </p>
               <div className="lp-cta-bar lp-rv" style={{ "--d": 3 } as StyleVars}>
                 <span>Studio privé · accès par code · 0 €</span>
@@ -850,32 +839,8 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <div className="lp-foot-brand"><LogoMark /> <b>CLIP &amp; GO</b></div>
                   <h3>À propos</h3>
                   <p>
-                    CLIP &amp; GO transforme les longues vidéos des créateurs et des studios en clips verticaux prêts à
-                    publier — open-source, propulsé par Vercel Sandbox et Neon.
+                    CLIP &amp; GO transforme vos longues vidéos en clips verticaux prêts à publier.
                   </p>
-                  <div className="lp-socials">
-                    <a
-                      href={REPO}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="GitHub — CLIP & GO"
-                    >
-                      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                        <path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z" />
-                      </svg>
-                    </a>
-                    <a
-                      href="https://github.com/SuccessNFB"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="SuccessNFB sur GitHub"
-                    >
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                        <circle cx="12" cy="8" r="4" />
-                        <path d="M4.5 21c0-4.2 3.4-6.6 7.5-6.6s7.5 2.4 7.5 6.6" />
-                      </svg>
-                    </a>
-                  </div>
                 </div>
 
                 <div className="lp-rv" style={{ "--d": 1 } as StyleVars}>
@@ -886,29 +851,11 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     <li><Link to="/studio/library">Bibliothèque</Link></li>
                   </ul>
                 </div>
-                <div className="lp-rv" style={{ "--d": 2 } as StyleVars}>
-                  <h3>Ressources</h3>
-                  <ul>
-                    <li><Ext href={`${REPO}/blob/main/docs/CAMPAGNES.md`}>Guide projets</Ext></li>
-                    <li><Ext href={`${REPO}/blob/main/docs/CONFORMITE-IA.md`}>Conformité IA</Ext></li>
-                    <li><Ext href={`${REPO}/blob/main/README.md`}>Documentation</Ext></li>
-                  </ul>
-                </div>
-                <div className="lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  <h3>Projet</h3>
-                  <ul>
-                    <li><Ext href="https://github.com/SuccessNFB">SuccessNFB</Ext></li>
-                    <li><Ext href={`${REPO}/blob/main/LICENSE`}>Licence open-source</Ext></li>
-                    <li><Ext href={`${REPO}/blob/main/README.md`}>Documentation</Ext></li>
-                    <li><Ext href={`${REPO}/issues`}>Signaler un problème</Ext></li>
-                  </ul>
-                </div>
-                <div className="lp-mark lp-rv" style={{ "--d": 4 } as StyleVars}>
+                <div className="lp-mark lp-rv" style={{ "--d": 2 } as StyleVars}>
                   <LogoMark />
                 </div>
               </div>
               <div className="lp-legal">
-                <Ext href={`${REPO}/blob/main/LICENSE`}>Licence open-source</Ext>
                 <span>© CLIP &amp; GO by SuccessNFB 2026</span>
                 <a href="#product">Retour en haut</a>
               </div>

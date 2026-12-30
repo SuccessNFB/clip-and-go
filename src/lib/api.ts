@@ -1,8 +1,14 @@
 import type {
+  AgentActivityItem,
   AgentChatInput,
   AgentChatResponse,
+  AgentFeedbackRating,
+  AgentInsightSummary,
+  AgentLaunchRecord,
+  AgentMemoryProfile,
   AgentPlan,
   AgentPlanInput,
+  AgentStreamEvent,
   Campaign,
   CampaignBriefInput,
   CampaignDetail,
@@ -116,6 +122,30 @@ export const api = {
   agent: {
     plan: (input: AgentPlanInput) => request<{ plan: AgentPlan }>("/api/agent/plan", { method: "POST", json: input }),
     chat: (input: AgentChatInput) => request<AgentChatResponse>("/api/agent/chat", { method: "POST", json: input }),
+    memory: () => request<{ memory: AgentMemoryProfile }>("/api/agent/memory"),
+    forget: () => request<{ ok: boolean; memory: AgentMemoryProfile }>("/api/agent/memory", { method: "DELETE" }),
+    insights: () => request<{ insights: AgentInsightSummary }>("/api/agent/insights"),
+    recordLaunch: (input: {
+      projectId?: string | null;
+      campaignId?: string | null;
+      title: string;
+      request?: string;
+      style: string;
+      platform: string;
+      minDur?: number;
+      maxDur?: number;
+      brandName?: string;
+      brandCategory?: string;
+      sound?: string;
+    }) => request<{ ok: boolean; launch: AgentLaunchRecord }>("/api/agent/launches", { method: "POST", json: input }),
+    feedback: (input: {
+      launchId?: string;
+      projectId?: string;
+      rating: AgentFeedbackRating;
+      note?: string;
+      views?: number | null;
+      sound?: string;
+    }) => request<{ ok: boolean; insights: AgentInsightSummary }>("/api/agent/feedback", { method: "POST", json: input }),
   },
 
   clips: {
@@ -149,6 +179,128 @@ export const api = {
       }),
   },
 };
+
+/**
+ * Conversation avec Clipio en temps réel : lit le flux NDJSON du serveur
+ * (meta → delta* → done) et transmet chaque fragment de texte dès qu'il arrive.
+ */
+export interface AgentStreamHandlers {
+  onMeta?: (event: Extract<AgentStreamEvent, { type: "meta" }>) => void;
+  onDelta?: (text: string, full: string) => void;
+  /** Étape de l'activité de l'agent : à créer ou à mettre à jour (même id). */
+  onActivity?: (item: AgentActivityItem) => void;
+  /** Mémoire enrichie par le modèle après coup (l'interface est déjà débloquée par `done`). */
+  onMemory?: (memory: AgentMemoryProfile) => void;
+  signal?: AbortSignal;
+}
+
+export async function streamAgentChat(
+  input: AgentChatInput,
+  handlers: AgentStreamHandlers = {},
+): Promise<AgentChatResponse> {
+  let res: Response;
+  try {
+    res = await fetch("/api/agent/chat/stream", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/x-ndjson" },
+      body: JSON.stringify(input),
+      credentials: "same-origin",
+      signal: handlers.signal,
+    });
+  } catch (e) {
+    if ((e as Error)?.name === "AbortError") throw e;
+    throw new ApiError("Connexion au serveur impossible. Vérifiez votre réseau.", 0);
+  }
+  if (!res.ok) {
+    if (res.status === 401 && window.location.pathname !== "/login") {
+      window.location.assign("/login");
+    }
+    const raw = await res.text().catch(() => "");
+    let data: unknown = null;
+    try {
+      data = raw ? JSON.parse(raw) : null;
+    } catch {
+      data = raw;
+    }
+    const obj = data && typeof data === "object" ? (data as { error?: unknown; detail?: unknown }) : null;
+    const msg =
+      (obj && typeof obj.error === "string" && obj.error) ||
+      (obj && typeof obj.detail === "string" && obj.detail) ||
+      `Erreur ${res.status}`;
+    throw new ApiError(msg, res.status, data);
+  }
+  if (!res.body) throw new ApiError("Flux de réponse indisponible.", 500);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  return await new Promise<AgentChatResponse>((resolve, reject) => {
+    let buffer = "";
+    let full = "";
+    let settled = false;
+    let completed = false;
+    let streamError = "";
+    const fail = (message: string) => {
+      if (settled) return;
+      settled = true;
+      reject(new ApiError(message, 500));
+    };
+    const handleLine = (line: string) => {
+      const text = line.trim();
+      if (!text) return;
+      let event: AgentStreamEvent;
+      try {
+        event = JSON.parse(text) as AgentStreamEvent;
+      } catch {
+        return;
+      }
+      if (event.type === "meta") {
+        handlers.onMeta?.(event);
+      } else if (event.type === "activity") {
+        handlers.onActivity?.(event.item);
+      } else if (event.type === "delta") {
+        if (!event.text) return;
+        full += event.text;
+        handlers.onDelta?.(event.text, full);
+      } else if (event.type === "done") {
+        completed = true;
+        const response = { ...event.response, reply: event.response.reply || full };
+        if (!settled) {
+          settled = true;
+          // L'interface est débloquée dès `done` ; le flux continue en arrière-plan pour `memory`.
+          resolve(response);
+        }
+      } else if (event.type === "memory") {
+        handlers.onMemory?.(event.memory);
+      } else if (event.type === "error") {
+        streamError = event.error || "Erreur de l'agent.";
+        if (!completed) fail(streamError);
+      }
+    };
+    const pump = async () => {
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? "";
+          for (const line of lines) handleLine(line);
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) handleLine(buffer);
+        if (!completed) fail(streamError || "La réponse de Clipio s'est interrompue.");
+      } catch (e) {
+        if (!completed) fail((e as Error)?.message || "La réponse de Clipio s'est interrompue.");
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // Lecteur déjà libéré.
+        }
+      }
+    };
+    void pump();
+  });
+}
 
 /** Envoie un fichier (image, vidéo, audio) dans le dossier raw/, refs/ ou proofs/ d'une campagne. */
 export async function uploadCampaignFile(

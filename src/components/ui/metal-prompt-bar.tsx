@@ -117,6 +117,22 @@ export function MetalPromptBar({
     el.style.height = `${Math.min(el.scrollHeight, line * maxRows)}px`;
   };
 
+  // Ajuste la hauteur au placeholder (souvent sur plusieurs lignes sur mobile)
+  // et après le chargement des polices ou un changement de largeur.
+  React.useEffect(() => {
+    const fit = () => {
+      if (textareaRef.current) resize(textareaRef.current);
+    };
+    fit();
+    const raf = requestAnimationFrame(fit);
+    window.addEventListener("resize", fit);
+    void document.fonts?.ready.then(fit);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("resize", fit);
+    };
+  }, [placeholder, maxRows]);
+
   const submit = () => {
     if (!canSend) return;
     const finish = (accepted: boolean | void) => {

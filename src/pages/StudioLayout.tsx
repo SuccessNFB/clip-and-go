@@ -7,6 +7,7 @@ import { ClipioMascot } from "../components/ClipioMascot";
 
 const NAV = [
   { to: "/studio", label: "Accueil", icon: "home", end: true },
+  { to: "/studio/chat", label: "Chat", icon: "sparkles" },
   { to: "/studio/library", label: "Bibliothèque", icon: "film" },
   { to: "/studio/campaigns", label: "Projets", icon: "layers" },
 ];
@@ -51,11 +52,11 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
             <span className={`dot ${cloudOnline ? "on" : ""}`} />
             <span>{cloudOnline ? "Rendu cloud actif" : "Rendu cloud prêt"}</span>
           </div>
-          <Link to="/studio" className="side-clipio" title="Clipio, votre agent de clipping">
+          <Link to="/studio/chat" className="side-clipio" title="Espace chat Clipio, votre cerveau clipping">
             <ClipioMascot size="compact" awake={cloudOnline} mood={cloudOnline ? "working" : "idle"} />
             <span className="side-clipio-text">
-              <b>Clipio</b>
-              <small>{cloudOnline ? "Monte vos clips…" : "Prêt à clipper"}</small>
+              <b>Clipio · Chat</b>
+              <small>Marque, tendances & sons</small>
             </span>
           </Link>
           <button className="side-logout" onClick={onLogout}>

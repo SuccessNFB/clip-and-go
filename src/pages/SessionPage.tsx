@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
-import { Spinner, useToast } from "../lib/ui";
+import { Spinner, usePresence, useToast } from "../lib/ui";
 import type { CampaignDetail, Clip, Project, StyleId } from "../shared/types";
 import { ACTIVE_CLIP_STATUSES, PLATFORMS, STYLES, engineShort } from "../shared/types";
 import { VideoPlayer } from "../components/ui/video-player";
@@ -52,13 +52,6 @@ const CLIPIO_MSGS: Record<number, string[]> = {
     "Chaque image est rendue puis publiée dans ta bibliothèque.",
   ],
 };
-
-const TRANSCRIPT_DEMO = [
-  "Alors voilà comment…",
-  "…on accroche dès la première seconde",
-  "Tu regardes jusqu'au bout ?",
-  "Parce que c'est là que tout se joue.",
-];
 
 function stageFromProject(p: Project | null): number {
   if (!p) return 0;
@@ -115,6 +108,10 @@ function StageBriefAnim({ project }: { project: Project }) {
 }
 
 function StageTranscribeAnim({ project }: { project: Project }) {
+  const transcriptLines = (project.transcript || [])
+    .map((u) => String(u.text || "").trim())
+    .filter(Boolean)
+    .slice(0, 6);
   return (
     <div className="sess-anim sess-anim-transcribe">
       <div className="sess-table">
@@ -145,11 +142,20 @@ function StageTranscribeAnim({ project }: { project: Project }) {
           <div className="sess-track sess-track-subs">
             <span className="sess-track-label">Sous-titres</span>
             <div className="sess-subs">
-              {TRANSCRIPT_DEMO.map((line, i) => (
-                <span key={i} style={{ animationDelay: `${i * 1.15}s` }}>
-                  {line}
-                </span>
-              ))}
+              {transcriptLines.length > 0
+                ? transcriptLines.map((line, i) => (
+                    <span key={`${i}-${line.slice(0, 16)}`} style={{ animationDelay: `${i * 1.15}s` }}>
+                      {line.length > 48 ? `${line.slice(0, 47)}…` : line}
+                    </span>
+                  ))
+                : [0, 1, 2].map((i) => (
+                    <span
+                      key={`skeleton-${i}`}
+                      className="sess-sub-skeleton"
+                      style={{ animationDelay: `${i * 1.15}s`, width: `${34 + i * 8}%` }}
+                      aria-hidden="true"
+                    />
+                  ))}
             </div>
           </div>
           <div className="sess-playhead" aria-hidden="true">
@@ -165,40 +171,57 @@ function StageTranscribeAnim({ project }: { project: Project }) {
 }
 
 function StageSelectAnim({ project, clips }: { project: Project; clips: Clip[] }) {
-  const ranked = useMemo(() => {
-    const real = [...clips].sort((a, b) => b.score - a.score).slice(0, 5);
-    if (real.length) return real.map((c, i) => ({ key: c.id, rank: i + 1, title: c.title || `Moment fort #${i + 1}`, quote: c.quote || c.hook || "Passage repéré dans la transcription.", score: Math.round(c.score || 0), dur: (c.endSec || 0) - (c.startSec || 0) }));
-    return [0, 1, 2, 3, 4].map((i) => ({
-      key: `ph-${i}`,
-      rank: i + 1,
-      title: i === 0 ? "Meilleur moment en cours de repérage…" : `Candidat ${i + 1}`,
-      quote: "Clipio analyse les accroches, les chiffres et les punchlines de la transcription.",
-      score: [94, 88, 82, 77, 71][i],
-      dur: [32, 27, 41, 24, 36][i],
-    }));
-  }, [clips]);
+  const ranked = useMemo(
+    () =>
+      [...clips]
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 5)
+        .map((c, i) => ({
+          key: c.id,
+          rank: i + 1,
+          title: c.title || `Moment fort #${i + 1}`,
+          quote: c.quote || c.hook || "Passage repéré dans la transcription.",
+          score: Math.round(c.score || 0),
+          dur: (c.endSec || 0) - (c.startSec || 0),
+        })),
+    [clips],
+  );
 
   return (
     <div className="sess-anim sess-anim-select">
       <div className="sess-cands">
-        {ranked.map((c, i) => (
-          <div key={c.key} className={`sess-cand ${i === 0 ? "top" : ""}`} style={{ animationDelay: `${i * 0.16}s` }}>
-            <span className="sess-cand-rank">#{c.rank}</span>
-            <div className="sess-cand-body">
-              <b>{c.title}</b>
-              <p>« {c.quote.length > 86 ? `${c.quote.slice(0, 86)}…` : c.quote} »</p>
-              <small>{formatDur(c.dur)} · score {c.score}</small>
-            </div>
-            <div className="sess-cand-score" aria-hidden="true">
-              <svg viewBox="0 0 36 36">
-                <circle cx="18" cy="18" r="15" className="sess-ring-bg" />
-                <circle cx="18" cy="18" r="15" className="sess-ring-fg" style={{ strokeDasharray: `${(c.score / 100) * 94} 94` }} />
-              </svg>
-              <span>{c.score}</span>
-            </div>
-            {i === 0 && <span className="sess-cand-badge">Meilleur moment</span>}
-          </div>
-        ))}
+        {ranked.length > 0
+          ? ranked.map((c, i) => (
+              <div key={c.key} className={`sess-cand ${i === 0 ? "top" : ""}`} style={{ animationDelay: `${i * 0.16}s` }}>
+                <span className="sess-cand-rank">#{c.rank}</span>
+                <div className="sess-cand-body">
+                  <b>{c.title}</b>
+                  <p>« {c.quote.length > 86 ? `${c.quote.slice(0, 86)}…` : c.quote} »</p>
+                  <small>{formatDur(c.dur)} · score {c.score}</small>
+                </div>
+                <div className="sess-cand-score" aria-hidden="true">
+                  <svg viewBox="0 0 36 36">
+                    <circle cx="18" cy="18" r="15" className="sess-ring-bg" />
+                    <circle cx="18" cy="18" r="15" className="sess-ring-fg" style={{ strokeDasharray: `${(c.score / 100) * 94} 94` }} />
+                  </svg>
+                  <span>{c.score}</span>
+                </div>
+                {i === 0 && <span className="sess-cand-badge">Meilleur moment</span>}
+              </div>
+            ))
+          : [0, 1, 2].map((i) => (
+              <div
+                key={`placeholder-${i}`}
+                className="sess-cand sess-cand-skeleton"
+                style={{ animationDelay: `${i * 0.16}s` }}
+                aria-hidden="true"
+              >
+                <div className="sess-cand-body">
+                  <i className="sess-skel-line" style={{ width: i === 0 ? "56%" : "42%" }} />
+                  <i className="sess-skel-line" style={{ width: i === 0 ? "90%" : "72%" }} />
+                </div>
+              </div>
+            ))}
       </div>
       <div className="sess-anim-caption">
         <span className="sess-live-dot" /> {project.stage || "Repérage des meilleurs moments"} · {Math.round(project.progress)} %
@@ -279,6 +302,7 @@ export default function SessionPage() {
   const [msgIdx, setMsgIdx] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const [showStyles, setShowStyles] = useState(false);
+  const { mounted: stylesMounted, closing: stylesClosing, endExit: stylesEndExit } = usePresence(showStyles, 150);
   const [restyling, setRestyling] = useState<StyleId | null>(null);
   const [recopying, setRecopying] = useState(false);
   const [copyFlash, setCopyFlash] = useState(false);
@@ -414,8 +438,12 @@ export default function SessionPage() {
   }
 
   // Panneau de styles partagé : disponible à tout moment (clips prêts, aucun clip, erreur).
-  const stylesPanel = showStyles ? (
-    <div className="sess-styles">
+  const stylesPanel = stylesMounted ? (
+    <div
+      className={`sess-styles${stylesClosing ? " is-closing" : ""}`}
+      aria-hidden={stylesClosing || undefined}
+      onAnimationEnd={stylesClosing ? stylesEndExit : undefined}
+    >
       <div className="sess-styles-head">
         <b>Choisis le nouveau style</b>
         <span>Clipio relance un montage 4K avec ce style. Autant de fois que tu veux.</span>

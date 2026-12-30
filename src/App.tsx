@@ -5,6 +5,7 @@ import { Spinner, ToastProvider } from "./lib/ui";
 import Landing from "./pages/Landing";
 import Login from "./pages/Login";
 import StudioLayout from "./pages/StudioLayout";
+import ChatPage from "./pages/ChatPage";
 import DashboardPage from "./pages/DashboardPage";
 import SessionPage from "./pages/SessionPage";
 import LibraryPage from "./pages/LibraryPage";
@@ -64,6 +65,7 @@ export default function App() {
         <Route path="/login" element={authed ? <Navigate to="/studio" replace /> : <Login onAuthed={() => setAuthed(true)} />} />
         <Route element={gate(<StudioLayout onLogout={logout} />)}>
           <Route path="/studio" element={<DashboardPage />} />
+          <Route path="/studio/chat" element={<ChatPage />} />
           <Route path="/studio/library" element={<LibraryPage />} />
           <Route path="/studio/campaigns" element={<CampaignsPage />} />
           <Route path="/studio/campaigns/new" element={<NewCampaignPage />} />

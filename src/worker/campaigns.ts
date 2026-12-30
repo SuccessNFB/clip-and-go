@@ -5,6 +5,7 @@
 import type { Hono } from "hono";
 import type { Bindings, Row } from "./env";
 import type {
+  BrandKit,
   Campaign,
   CampaignAccount,
   CampaignBrief,
@@ -17,7 +18,7 @@ import type {
   PlatformId,
   StyleId,
 } from "../shared/types";
-import { isStrictBrief } from "../shared/types";
+import { isStrictBrief, removeBriefTextBlock } from "../shared/types";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 import { ghHeaders, githubRepo } from "./github";
 
@@ -147,6 +148,57 @@ function sanitizeRelPath(v: unknown): string {
     .join("/")
     .replace(/[^A-Za-z0-9._/-]/g, "-")
     .slice(0, 120);
+}
+
+/** Valide le kit de marque avant de l'enregistrer dans le brief (null si incomplet). */
+function sanitizeBrandKit(raw: unknown): BrandKit | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const name = str(o.name).trim().slice(0, 70);
+  if (!name) return null;
+  const rawColors = (o.colors && typeof o.colors === "object" ? o.colors : {}) as Record<string, unknown>;
+  const hex = (v: unknown) => {
+    const m = String(v ?? "").trim().toLowerCase();
+    return /^#[0-9a-f]{6}$/.test(m) ? m : "";
+  };
+  const accent = hex(rawColors.accent ?? o.accent);
+  const bg = hex(rawColors.bg ?? o.bg);
+  const ink = hex(rawColors.ink ?? o.ink);
+  if (!accent || !bg || !ink) return null;
+  const list = (v: unknown, n: number) =>
+    Array.isArray(v) ? v.map((x) => str(x).trim().slice(0, 90)).filter(Boolean).slice(0, n) : [];
+  const sources = Array.isArray(o.sources)
+    ? o.sources
+        .filter((s) => s && typeof s === "object" && str((s as Record<string, unknown>).url).startsWith("http"))
+        .map((s) => {
+          const so = s as Record<string, unknown>;
+          return { title: str(so.title, str(so.url)).slice(0, 120), url: str(so.url).slice(0, 400) };
+        })
+        .slice(0, 8)
+    : [];
+  return {
+    name,
+    category: str(o.category, "autre").slice(0, 40) || "autre",
+    categoryLabel: str(o.categoryLabel).slice(0, 60) || undefined,
+    tagline: str(o.tagline).slice(0, 140) || undefined,
+    description: str(o.description).slice(0, 600) || undefined,
+    tone: list(o.tone, 6),
+    audience: str(o.audience).slice(0, 140) || undefined,
+    values: list(o.values, 6),
+    keywords: list(o.keywords, 10),
+    colors: { accent, bg, ink },
+    font: o.font === "sans" ? "sans" : o.font === "display" ? "display" : undefined,
+    visualStyle: str(o.visualStyle).slice(0, 260) || undefined,
+    baseStyle: STYLES.includes(o.baseStyle as StyleId) ? (o.baseStyle as StyleId) : "clean",
+    styleRationale: str(o.styleRationale).slice(0, 240) || undefined,
+    doList: list(o.doList, 6),
+    avoid: list(o.avoid, 6),
+    musicVibe: list(o.musicVibe, 6),
+    sources,
+    confidence: Number.isFinite(Number(o.confidence))
+      ? Math.max(0.1, Math.min(1, Number(o.confidence)))
+      : undefined,
+  };
 }
 
 function sanitizeFileName(raw: string): string {
@@ -305,6 +357,7 @@ function normalizeBriefInput(
     progress: optBool("progress"),
     watermark: optBool("watermark"),
   };
+  const brandKit = sanitizeBrandKit(pick("brandKit", prev?.brandKit ?? null));
 
   return {
     version: 1,
@@ -334,6 +387,7 @@ function normalizeBriefInput(
     cutSilences,
     music,
     options,
+    brandKit,
   };
 }
 
@@ -787,6 +841,23 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     if (row.status === "generating") return error("Génération en cours : attendez la fin avant de supprimer un fichier.", 409);
     await cleanupFileChunks(env, id, fileId, Number(file.chunk_count ?? 0));
     await env.DB.prepare("DELETE FROM campaign_files WHERE id = ?").bind(fileId).run();
+    // Brief supprimé : son texte extrait ne doit pas rester dans les consignes de la campagne.
+    if (String(file.folder) === "refs") {
+      const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
+      if (brief) {
+        const cleaned = removeBriefTextBlock(String(brief.notes || ""), String(file.name));
+        if (cleaned.removed) {
+          const now = nowMs();
+          await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?")
+            .bind(
+              JSON.stringify({ ...brief, notes: cleaned.notes, updatedAt: new Date(now).toISOString() }),
+              now,
+              id,
+            )
+            .run();
+        }
+      }
+    }
     return json({ ok: true });
   });
 

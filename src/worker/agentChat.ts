@@ -1,0 +1,524 @@
+// Orchestration d'un tour de conversation avec Clipio :
+// 1. le moteur déterministe (agent.ts) calcule l'état, le plan et la décision (fiabilité) ;
+// 2. Clipio mène sa vraie enquête : marque/créateur (recherche web + pages + oEmbed), veille
+//    tendances & sons, apprentissages terrain, direction visuelle fidèle à la marque ;
+// 3. le vrai cerveau (brain.ts) rédige la réponse en streaming à partir de ce dossier ;
+// 4. une proposition finale prête à lancer est renvoyée avec la réponse ;
+// 5. la mémoire (memory.ts) est fusionnée puis réinjectée aux tours suivants.
+// Chaque étape est émise en NDJSON (`activity`) pour que l'interface montre l'agent au travail.
+
+import type {
+  AgentActivityItem,
+  AgentChatInput,
+  AgentChatResponse,
+  AgentMemoryProfile,
+  AgentPlan,
+  AgentProposal,
+  AgentStreamEvent,
+  BrandKit,
+  Campaign,
+  AgentTrendBrief,
+} from "../shared/types";
+import { PLATFORMS, STYLES } from "../shared/types";
+import { buildAgentConversation, extractExplicitPreferences, learnFromMessage } from "./agent";
+import {
+  brainConfig,
+  buildClipioMessages,
+  extractMemoryFromMessage,
+  streamBrainChat,
+} from "./brain";
+import type { Bindings } from "./env";
+import { emptyMemory, factSignature, getAgentMemory, mergeAgentMemory, type AgentMemoryPatch } from "./memory";
+import { brandSummary, extractBrandProfile } from "./research";
+import { getTrendBrief, trendBriefText } from "./trends";
+import { getAgentInsights, insightsText } from "./learning";
+
+const TRIVIAL_TURN_RE =
+  /^(?:oui|ouais|ok|okay|go|lance|vas[- ]?y|fonce|envoie|c'est parti|non|annule|annuler|reset|stop|merci|top|parfait)[\s!.,]*$/i;
+/** Attente maximale de l'extraction mémoire avant d'envoyer `done` (elle a déjà tourné pendant la réponse). */
+const EXTRACTION_BEFORE_DONE_MS = 350;
+/** Attente maximale après `done` pour recevoir l'extraction tardive. */
+const EXTRACTION_AFTER_DONE_MS = 5000;
+const LOCAL_STREAM_DELAY_MS = 22;
+
+function isTrivialTurn(message: string): boolean {
+  const m = String(message || "").trim();
+  return m.length < 8 || TRIVIAL_TURN_RE.test(m);
+}
+
+function hasPatch(patch: AgentMemoryPatch | null | undefined): patch is AgentMemoryPatch {
+  if (!patch) return false;
+  return Boolean(
+    (patch.preferences && Object.keys(patch.preferences).length > 0) || (patch.facts && patch.facts.length > 0),
+  );
+}
+
+function mergePatches(
+  a: AgentMemoryPatch | null | undefined,
+  b: AgentMemoryPatch | null | undefined,
+): AgentMemoryPatch | null {
+  const prefs = { ...(a?.preferences || {}), ...(b?.preferences || {}) };
+  const factsMap = new Map<string, { key?: string; value: string }>();
+  for (const f of [...(a?.facts || []), ...(b?.facts || [])]) {
+    if (!f || !f.value) continue;
+    const sig = factSignature(f.value);
+    const existing = factsMap.get(sig);
+    // Deux formulations proches du même souvenir : on garde la plus précise (la plus longue).
+    if (!existing || f.value.length > existing.value.length) factsMap.set(sig, f);
+  }
+  const facts = Array.from(factsMap.values()).slice(0, 8);
+  if (!Object.keys(prefs).length && !facts.length) return null;
+  return {
+    ...(Object.keys(prefs).length ? { preferences: prefs } : {}),
+    ...(facts.length ? { facts } : {}),
+  };
+}
+
+function splitForLocalStream(text: string): string[] {
+  const parts = String(text || "").match(/[^.!?…\n]+[.!?…]*\s*/g);
+  return parts && parts.length ? parts : [String(text || "")];
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function settleWithTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+): Promise<{ timedOut: boolean; value?: T }> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ timedOut: false as const, value })),
+      new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => resolve({ timedOut: true }), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function localReply(
+  baseReply: string,
+  brand: BrandKit | null | undefined,
+  trends: AgentTrendBrief | null | undefined,
+  plan: AgentPlan,
+  ready: boolean,
+): string {
+  const parts: string[] = [];
+  if (brand) parts.push(`J'ai analysé ${brand.name} (${brand.categoryLabel || brand.category}) et choisi une direction fidèle à sa palette.`);
+  parts.push(baseReply);
+  if (trends?.live && trends.sounds.length) {
+    parts.push(`Son tendance repéré : ${trends.sounds[0].title} (à ajouter dans ${plan.platformLabel || plan.platform} à la publication).`);
+  } else if (trends?.live && trends.trends.length) {
+    parts.push(`Tendance repérée : ${trends.trends[0].title}.`);
+  }
+  if (!ready && plan.action !== "choose") parts.push("Il me manque une vidéo ou un lien pour lancer.");
+  return parts.join(" ");
+}
+
+export interface RunAgentStreamArgs {
+  env: Bindings;
+  body: AgentChatInput;
+  campaigns: Campaign[];
+  emit: (event: AgentStreamEvent) => void;
+  /** Délai entre fragments en repli local (0 pour la version non streaming). */
+  localStreamDelayMs?: number;
+}
+
+/**
+ * Produit un tour complet de conversation et émet les événements NDJSON :
+ * meta → activity* → meta (marque + veille) → delta* → done (→ memory).
+ * En cas d'erreur du modèle, la réponse locale est envoyée en streaming.
+ */
+export async function runAgentStream(
+  args: RunAgentStreamArgs,
+): Promise<{ response: AgentChatResponse; memory: AgentMemoryProfile }> {
+  const { env, body, campaigns, emit } = args;
+  const localDelay = args.localStreamDelayMs ?? LOCAL_STREAM_DELAY_MS;
+  const message = String(body.message ?? "").trim().slice(0, 2000);
+
+  let memory: AgentMemoryProfile = emptyMemory();
+  try {
+    memory = await getAgentMemory(env);
+  } catch {
+    memory = emptyMemory();
+  }
+  const initialMemory = memory;
+
+  const base = buildAgentConversation(
+    { ...body, message, remembered: initialMemory.preferences || {} } as AgentChatInput,
+    campaigns,
+  );
+  const cfg = brainConfig(env);
+  emit({
+    type: "meta",
+    action: base.action,
+    plan: base.plan,
+    state: base.state,
+    choices: base.choices,
+    brain: cfg ? "live" : "local",
+  });
+
+  const activity = (
+    id: string,
+    type: AgentActivityItem["type"],
+    label: string,
+    status: AgentActivityItem["status"],
+    meta?: string,
+    detail?: string,
+  ) => {
+    emit({ type: "activity", item: { id, type, label, status, meta, detail } });
+  };
+
+  // Apprentissage déterministe immédiat (préférences et demandes explicites).
+  const learned = learnFromMessage(message);
+  // Extraction mémoire par le modèle, lancée en parallèle pour ne pas ajouter de latence.
+  const extractionPromise: Promise<AgentMemoryPatch | null> | null =
+    cfg && !isTrivialTurn(message)
+      ? extractMemoryFromMessage(cfg, { message, memory: initialMemory }).catch(() => null)
+      : null;
+
+  // --- 1. Compréhension de la demande ---
+  activity("understand", "step", "Je lis ta demande et le contexte du studio", "active");
+  let plan: AgentPlan = base.plan;
+  let state = base.state;
+  activity(
+    "understand",
+    "step",
+    "Demande comprise",
+    "complete",
+    plan.action === "existing"
+      ? `Projet « ${plan.campaignName || plan.createName} »`
+      : plan.action === "create"
+        ? `Nouveau projet « ${plan.createName || plan.create.name} »`
+        : plan.action === "choose"
+          ? "Projet à choisir"
+          : "Conseil / réponse",
+  );
+
+  // --- 2. Marque & créateur : vraie recherche + extraction complète ---
+  activity("brand", "tool", "J'analyse la marque, le créateur et les vidéos", "active");
+  const targetCampaign =
+    plan.action === "existing" ? campaigns.find((c) => c.id === plan.campaignId) || null : null;
+  let brand: BrandKit | null = null;
+  try {
+    brand = await extractBrandProfile(
+      env,
+      cfg,
+      {
+        message,
+        urls: state.sourceUrl ? [state.sourceUrl] : [],
+        fileNames: body.fileNames,
+        campaignName: targetCampaign?.name || plan.createName,
+        campaignNotes: targetCampaign?.brief?.notes,
+      },
+      (label, meta) => activity("brand", "tool", "J'analyse la marque, le créateur et les vidéos", "active", meta ?? label),
+    );
+  } catch (e) {
+    console.warn("Analyse de marque ignorée", (e as Error)?.message || e);
+    brand = null;
+  }
+  if (brand) {
+    activity(
+      "brand",
+      "tool",
+      `Marque identifiée : ${brand.name}`,
+      "complete",
+      `${brand.categoryLabel || brand.category}${brand.sources.length ? ` · ${brand.sources.length} source(s)` : ""}`,
+    );
+  } else {
+    activity("brand", "tool", "Marque analysée", "complete", "Aucune marque précise détectée — direction au plus juste");
+  }
+
+  // --- 3. Veille tendances & sons (réelle, sinon playbook sans invention) ---
+  activity("trends", "search", "Je cherche les tendances et les sons du moment", "active");
+  let trends: AgentTrendBrief | null = null;
+  try {
+    trends = await getTrendBrief(
+      env,
+      cfg,
+      {
+        platform: plan.platform,
+        language: state.language && state.language !== "auto" ? state.language : undefined,
+        brand,
+        message,
+      },
+      (label, meta) => activity("trends", "search", "Je cherche les tendances et les sons du moment", "active", meta ?? label),
+    );
+  } catch (e) {
+    console.warn("Veille tendances ignorée", (e as Error)?.message || e);
+    trends = null;
+  }
+  if (trends) {
+    activity(
+      "trends",
+      "search",
+      trends.live ? "Tendances et sons vérifiés sur le web" : "Tendances : playbook clipping",
+      "complete",
+      trends.live
+        ? `${trends.trends.length} tendance(s) · ${trends.sounds.length} son(s) · ${trends.provider || "recherche"}`
+        : "Recherche web indisponible — aucune tendance inventée",
+    );
+  } else {
+    activity("trends", "search", "Tendances : playbook clipping", "complete", "Veille indisponible pour ce tour");
+  }
+
+  // --- 4. Direction visuelle fidèle à la marque (sauf style explicite / préféré) ---
+  activity("style", "step", "Je choisis une direction visuelle fidèle à la marque", "active");
+  const manualStyle = body.auto === false && STYLES.some((s) => s.id === body.style) ? body.style : null;
+  const explicitStyle =
+    extractExplicitPreferences(base.state.request || "").style || manualStyle || initialMemory.preferences?.style || null;
+  let brandStyleApplied = false;
+  const oldStyleName = plan.styleName || STYLES.find((s) => s.id === plan.style)?.name || plan.style;
+  if (brand && !explicitStyle) {
+    const nextStyle = brand.baseStyle;
+    const nextName = STYLES.find((s) => s.id === nextStyle)?.name || nextStyle;
+    state = { ...state, style: nextStyle };
+    plan = {
+      ...plan,
+      style: nextStyle,
+      styleName: nextName,
+      create: { ...plan.create, style: nextStyle },
+      brand,
+      styleReason: brand.styleRationale || `Direction ${brand.categoryLabel || brand.category} fidèle à la marque ${brand.name}.`,
+      summary: plan.summary.replace(`style ${oldStyleName}`, `style ${nextName}`),
+    };
+    brandStyleApplied = true;
+    activity(
+      "style",
+      "step",
+      `Direction visuelle : ${nextName} · palette ${brand.name}`,
+      "complete",
+      `${brand.categoryLabel || brand.category} · accent ${brand.colors.accent}`,
+    );
+  } else if (brand) {
+    plan = {
+      ...plan,
+      brand,
+      styleReason: explicitStyle ? "Style demandé ou préféré par l'utilisateur, conservé." : "Style par défaut.",
+    };
+    activity("style", "step", `Direction visuelle : ${plan.styleName || plan.style}`, "complete", "Style demandé ou préféré conservé");
+  } else {
+    activity("style", "step", `Direction visuelle : ${plan.styleName || plan.style}`, "complete", "Aucune marque à appliquer");
+  }
+
+  // --- 5. Apprentissages terrain ---
+  activity("learn", "trace", "Je relis ce qui a marché (ou pas) pour toi", "active");
+  let insights = await getAgentInsights(env).catch(() => null);
+  activity(
+    "learn",
+    "trace",
+    "Apprentissages terrain relus",
+    "complete",
+    insights && insights.rated > 0
+      ? `${insights.rated} retour(s) · ${insights.winRate ?? 0} % positifs`
+      : insights && insights.totalLaunches > 0
+        ? `${insights.totalLaunches} lancement(s), en attente de retours`
+        : "Premier lancement — rien à comparer pour l'instant",
+  );
+
+  // --- 6. Proposition finale (exactement ce que la personne a écrit) ---
+  activity("plan", "step", "Je prépare la proposition de lancement", "active");
+  const urlFromState = state.sourceUrl || (message.match(/https?:\/\/[^\s<>"']+/i)?.[0] || "").replace(/[),.;!?]+$/, "") || null;
+  const targetHasVideos = targetCampaign ? (targetCampaign.rawVideos ?? 0) > 0 : false;
+  const hasVideos = Boolean(body.hasFiles) || targetHasVideos;
+  const sourceReady = Boolean(hasVideos || urlFromState);
+  const needsProjectChoice = plan.action === "choose";
+  const generating = targetCampaign?.status === "generating";
+  const ready = sourceReady && !needsProjectChoice && !generating;
+  const missing = generating
+    ? "Ce projet a déjà un rendu en cours. Attends la fin ou choisis un autre projet."
+    : needsProjectChoice
+      ? "Choisis un projet existant ci-dessous ou dis « nouveau projet » pour lancer."
+      : sourceReady
+        ? undefined
+        : "Ajoute une vidéo (trombone) ou colle un lien YouTube, TikTok ou Instagram, puis relance ou clique sur Lancer.";
+  const proposalTitle = targetCampaign?.name || plan.createName || plan.create?.name || "Nouveau projet";
+  const styleMeta = STYLES.find((s) => s.id === plan.style);
+  const platformMeta = PLATFORMS.find((p) => p.id === plan.platform);
+  const proposal: AgentProposal = {
+    id: `prop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    mode: plan.action === "existing" ? "existing" : "create",
+    campaignId: targetCampaign?.id,
+    title: proposalTitle,
+    request: (state.request || message).trim().slice(0, 1800),
+    summary: `${plan.summary}${brand ? ` · marque ${brand.name}` : ""}`,
+    platform: plan.platform,
+    platformLabel: plan.platformLabel || platformMeta?.label || plan.platform,
+    style: plan.style,
+    styleName: plan.styleName || styleMeta?.name || plan.style,
+    styleReason: plan.styleReason,
+    minDur: plan.minDur,
+    maxDur: plan.maxDur,
+    durationLabel: plan.durationLabel || `${plan.minDur} – ${plan.maxDur} s`,
+    language: plan.language,
+    clipCount: plan.clipCount,
+    ready,
+    missing,
+    sourceUrl: urlFromState,
+    brand: brand || undefined,
+    trends: trends || undefined,
+    sounds: trends?.sounds || [],
+    launch:
+      plan.action === "existing" && targetCampaign
+        ? { mode: "existing", campaignId: targetCampaign.id }
+        : plan.action === "create"
+          ? { mode: "create", createName: proposalTitle }
+          : undefined,
+    createdAt: Date.now(),
+  };
+  activity(
+    "plan",
+    "step",
+    ready ? "Proposition prête à lancer" : "Proposition préparée",
+    "complete",
+    `${proposal.platformLabel} · ${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brandStyleApplied ? " · palette marque" : ""}${ready ? "" : " · source manquante"}`,
+  );
+
+  // Mise à jour du plan pour l'interface (marque, style, tendances).
+  emit({
+    type: "meta",
+    action: base.action,
+    plan,
+    state,
+    choices: base.choices,
+    brain: cfg ? "live" : "local",
+    brand: brand || undefined,
+    trends: trends || undefined,
+  });
+
+  // --- 7. Réponse rédigée par le vrai modèle en streaming ---
+  let reply = "";
+  let usedBrain = false;
+  let llmPartial = "";
+  if (cfg) activity("reply", "text", "Clipio rédige ses conseils", "active", "Réponse en direct");
+  try {
+    if (cfg) {
+      const messages = buildClipioMessages({
+        base: { ...base, plan, state },
+        memory: initialMemory,
+        campaigns,
+        message,
+        history: body.history,
+        hasFiles: body.hasFiles,
+        brandText: brandSummary(brand),
+        trendsText: trendBriefText(trends),
+        insightsText: insightsText(insights),
+        proposalText: `${proposal.title} · ${proposal.platformLabel} · ${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brand ? ` · marque ${brand.name}` : ""} · ${ready ? "prête à lancer" : `pas encore prête (${missing || "source manquante"})`}`,
+      });
+      const full = await streamBrainChat(cfg, messages, (text) => {
+        if (!text) return;
+        llmPartial += text;
+        emit({ type: "delta", text });
+      });
+      reply = (full || llmPartial).trim();
+      if (reply) usedBrain = true;
+    }
+  } catch (e) {
+    console.warn("Cerveau Clipio indisponible, bascule sur la réponse locale :", (e as Error)?.message || e);
+    if (llmPartial.trim()) {
+      reply = llmPartial.trim();
+      usedBrain = true;
+    }
+  }
+  if (cfg) {
+    activity(
+      "reply",
+      "text",
+      usedBrain ? "Réponse rédigée par Clipio" : "Réponse locale (modèle indisponible)",
+      usedBrain ? "complete" : "error",
+      usedBrain ? "Streaming terminé" : "Bascule sur le moteur local",
+    );
+  }
+
+  if (!reply.trim()) {
+    reply = localReply(base.reply, brand, trends, plan, ready);
+    const chunks = splitForLocalStream(reply);
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      if (!chunk) continue;
+      emit({ type: "delta", text: chunk });
+      if (localDelay > 0 && i < chunks.length - 1) await sleep(localDelay);
+    }
+  }
+
+  // Mémoire : l'extraction a tourné pendant la recherche et la réponse. On l'attend très peu
+  // avant `done`, sinon elle continue après `done` et la mémoire est poussée via `memory`.
+  let earlyExtraction: AgentMemoryPatch | null = null;
+  let pendingExtraction: Promise<AgentMemoryPatch | null> | null = null;
+  if (extractionPromise) {
+    const first = await settleWithTimeout(extractionPromise, EXTRACTION_BEFORE_DONE_MS);
+    if (first.timedOut) pendingExtraction = extractionPromise;
+    else earlyExtraction = first.value ?? null;
+  }
+  const earlyPatch = mergePatches(learned as AgentMemoryPatch, earlyExtraction);
+  if (hasPatch(earlyPatch)) {
+    try {
+      memory = await mergeAgentMemory(env, earlyPatch);
+    } catch {
+      memory = initialMemory;
+    }
+  }
+
+  const response: AgentChatResponse = {
+    ...base,
+    reply,
+    plan,
+    state,
+    brain: usedBrain ? "live" : "local",
+    memory,
+    ...(brand ? { brand } : {}),
+    ...(trends ? { trends } : {}),
+    proposal,
+    ...(insights ? { insights } : {}),
+  };
+  emit({ type: "done", response });
+
+  let finalMemory = memory;
+  if (pendingExtraction) {
+    let lateExtraction: AgentMemoryPatch | null = null;
+    try {
+      const late = await settleWithTimeout(pendingExtraction, EXTRACTION_AFTER_DONE_MS);
+      lateExtraction = late.timedOut ? null : late.value ?? null;
+    } catch {
+      lateExtraction = null;
+    }
+    if (hasPatch(lateExtraction)) {
+      try {
+        finalMemory = await mergeAgentMemory(env, lateExtraction);
+        emit({ type: "memory", memory: finalMemory });
+      } catch {
+        // Mémoire tardive non enregistrée : la conversation reste valide.
+      }
+    }
+  }
+
+  return { response: { ...response, memory: finalMemory }, memory: finalMemory };
+}
+
+/** Version non streaming de /api/agent/chat (même cerveau, même mémoire). */
+export async function runAgentChat(
+  env: Bindings,
+  body: AgentChatInput,
+  campaigns: Campaign[],
+): Promise<AgentChatResponse> {
+  const doneResponses: AgentChatResponse[] = [];
+  const lateMemories: AgentMemoryProfile[] = [];
+  await runAgentStream({
+    env,
+    body,
+    campaigns,
+    localStreamDelayMs: 0,
+    emit: (event) => {
+      if (event.type === "done") doneResponses.push(event.response);
+      else if (event.type === "memory") lateMemories.push(event.memory);
+    },
+  });
+  const baseResponse = doneResponses[doneResponses.length - 1];
+  if (!baseResponse) throw new Error("Réponse vide de l'agent.");
+  const lateMemory = lateMemories[lateMemories.length - 1];
+  return lateMemory ? { ...baseResponse, memory: lateMemory } : baseResponse;
+}

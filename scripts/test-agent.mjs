@@ -34,7 +34,7 @@ await build({
 const { buildAgentPlan, buildAgentConversation } = await import(pathToFileURL(path.join(dir, "agent.js")).href);
 const { recopyClip, extractKeywords } = await import(pathToFileURL(path.join(dir, "copy.js")).href);
 const { parseGenerateOverrides } = await import(pathToFileURL(path.join(dir, "campaigns.js")).href);
-const { buildCompositionHtml } = await import(pathToFileURL(path.resolve("runner/lib/render.mjs")).href);
+const { buildCompositionHtml, buildAss, resolveBrandTokens } = await import(pathToFileURL(path.resolve("runner/lib/render.mjs")).href);
 
 const camp = (id, name) => ({ id, slug: name.toLowerCase().replace(/\s+/g, "-"), name, status: "done", generationId: "prj_1", folder: "campaigns/x", createdAt: 1, updatedAt: 1 });
 
@@ -296,6 +296,53 @@ try {
     assert.equal(badProto.ok, false);
   });
 
+  // --- Palette de marque dans le moteur de rendu ---
+  await check("Palette de marque : accents, carte de titre et encre appliqués aux tokens du layout", () => {
+    const brand = { colors: { accent: "#1c7c6b", bg: "#fbf5ec", ink: "#1f2d2a" } };
+    const tok = resolveBrandTokens("clean", brand);
+    assert.equal(tok.accent, "#1c7c6b");
+    assert.equal(tok.hl, "#1c7c6b");
+    assert.equal(tok.activeBg, "#1c7c6b");
+    assert.equal(tok.titleCard, "#fbf5ec");
+    assert.equal(tok.titleText, "#1f2d2a");
+    assert.equal(tok.capCard, "#fbf5ec");
+    assert.equal(tok.capInk, "#1f2d2a");
+    assert.ok(tok.onAccent === "#ffffff" || tok.onAccent === "#15130f");
+    // Tous les layouts (streamer, jeu vidéo, vidéaste, finance, fitness…) reçoivent la palette complète.
+    for (const sid of ["neon", "clean", "emerald", "street", "terracotta", "affiche", "sky", "cinema", "violet", "comic"]) {
+      const t = resolveBrandTokens(sid, brand);
+      assert.equal(t.accent, "#1c7c6b", `${sid} accent`);
+      assert.equal(t.titleCard, "#fbf5ec", `${sid} fond de titre`);
+      assert.equal(t.titleText, "#1f2d2a", `${sid} encre de titre`);
+      assert.equal(t.capCard, "#fbf5ec", `${sid} fond de sous-titres`);
+      assert.equal(t.capInk, "#1f2d2a", `${sid} encre de sous-titres`);
+      assert.notEqual(t.titleCard, null);
+      assert.notEqual(t.capCard, null);
+    }
+    // La police de marque (display ou sans) pilote titre et sous-titres.
+    const sans = resolveBrandTokens("clean", { colors: brand.colors, font: "sans" });
+    assert.equal(sans.titleFamily, "sans");
+    assert.equal(sans.capFont, "sans");
+    assert.equal(sans.titleWeight, 900);
+    const display = resolveBrandTokens("affiche", { colors: brand.colors, font: "display" });
+    assert.equal(display.titleFamily, "display");
+    assert.equal(display.capFont, "display");
+    assert.equal(display.titleWeight, 400);
+    const html = buildCompositionHtml({
+      duration: 30,
+      hook: "Accroche fidèle",
+      groups: [],
+      options: { captions: true, hook: true, progress: true, watermark: true },
+      styleId: "clean",
+      layout: "tiktok",
+      tokens: tok,
+    });
+    assert.ok(html.includes("#1c7c6b"), "couleur d'accent de marque présente dans la composition");
+    assert.ok(html.includes("#fbf5ec"), "fond de marque présent dans la carte de titre");
+    const fallback = resolveBrandTokens("clean", { colors: { accent: "pas-une-couleur", bg: "#fff", ink: "#000" } });
+    assert.equal(fallback.accent, resolveBrandTokens("clean", null).accent, "palette invalide → tokens d'origine");
+  });
+
   // --- Logo personnalisé : HyperFrames (HTML de composition) ---
   const LOGO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3Q6wAAAABJRU5ErkJggg==";
   const comp = (extra = {}) =>
@@ -326,6 +373,49 @@ try {
     assert.ok(!noWm.includes('id="wm"'));
     assert.ok(!noWm.includes('class="wmLogo"'));
     assert.ok(!noWm.includes('class="wmMark"'));
+  });
+
+  // --- Logo personnalisé : FFmpeg/ASS (script réellement rendu par libass) ---
+  const assFor = (extra = {}) =>
+    buildAss({
+      duration: 5,
+      hook: "Test logo",
+      groups: [],
+      options: { captions: true, hook: true, progress: true, watermark: true },
+      styleId: "neon",
+      logoTop: 46,
+      ...extra,
+    });
+
+  await check("FFmpeg/ASS : pastille filigrane + pastille blanche pour le logo personnalisé", () => {
+    const ass = assFor({ logoDataUrl: LOGO });
+    assert.ok(ass.includes("Style: Wm,"), "style filigrane présent");
+    assert.ok(ass.includes("CLIP & GO"), "texte de marque présent");
+    assert.ok(ass.includes("by SuccessNFB"), "signature présente");
+    assert.ok(ass.includes("\\pos(62,54)"), "pastille blanche du logo à la position attendue");
+    assert.ok(ass.includes("\\pos(109,72)"), "texte aligné après le logo");
+    assert.ok(!ass.includes("C&G"), "pastille C&G remplacée par le logo");
+  });
+
+  await check("FFmpeg/ASS : sans logo, pastille C&G ; filigrane coupé quand l'option est désactivée", () => {
+    const plain = assFor();
+    assert.ok(plain.includes("CLIP & GO"));
+    assert.ok(plain.includes("C&G"), "pastille C&G présente");
+    assert.ok(plain.includes("\\pos(62,56)"), "pastille C&G à la position attendue");
+    const cover = assFor({ logoTop: 64, logoDataUrl: LOGO });
+    assert.ok(cover.includes("\\pos(62,72)"), "position adaptée au layout cover");
+    const noWm = assFor({ logoDataUrl: LOGO, options: { captions: true, hook: true, progress: true, watermark: false } });
+    assert.ok(!noWm.includes("CLIP & GO"));
+    assert.ok(!noWm.includes("by SuccessNFB"));
+    assert.ok(!noWm.includes("Style: Wm,"));
+    assert.ok(!noWm.includes("\\p1"), "aucune pastille dessinée sans filigrane");
+  });
+
+  await check("FFmpeg/ASS : logo invalide → pastille C&G, pas de pastille blanche vide", () => {
+    const ass = assFor({ logoDataUrl: "data:image/png;base64," });
+    assert.ok(ass.includes("C&G"));
+    assert.ok(ass.includes("CLIP & GO"));
+    assert.ok(!ass.includes("\\pos(62,54)"), "pas de pastille blanche vide");
   });
 } finally {
   await rm(dir, { recursive: true, force: true });

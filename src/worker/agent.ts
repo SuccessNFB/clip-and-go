@@ -10,6 +10,7 @@ import type {
   AgentConversationState,
   AgentPlan,
   AgentPlanInput,
+  AgentRememberedPrefs,
   Campaign,
   PlatformId,
   StyleId,
@@ -28,14 +29,14 @@ function clampInt(n: number, min: number, max: number): number {
 }
 
 const STYLE_HINTS: { style: StyleId; words: string[] }[] = [
-  { style: "neon", words: ["neon", "punch", "nerveux", "qui claque"] },
-  { style: "clean", words: ["clean", "podcast", "editorial", "minimal", "sobre"] },
+  { style: "neon", words: ["neon", "punch", "punchy", "nerveux", "qui claque", "dynamique", "energique"] },
+  { style: "clean", words: ["clean", "podcast", "editorial", "minimal", "sobre", "conseil", "talk"] },
   { style: "emerald", words: ["emerald", "finance", "business", "argent", "bourse"] },
-  { style: "street", words: ["street", "urbain", "sport", "vlog", "streetwear"] },
+  { style: "street", words: ["street", "urbain", "sport", "vlog", "streetwear", "fitness", "gym", "workout", "muscu"] },
   { style: "terracotta", words: ["terracotta", "terre cuite", "signature", "clip and go"] },
   { style: "affiche", words: ["affiche", "manifeste", "poster"] },
   { style: "sky", words: ["sky", "ciel", "bleu", "lifestyle"] },
-  { style: "cinema", words: ["cinema", "dore", "film", "storytelling", "recit"] },
+  { style: "cinema", words: ["cinema", "dore", "film", "storytelling", "recit", "story", "documentaire", "docu"] },
   { style: "violet", words: ["violet", "electrique", "creatif"] },
   { style: "comic", words: ["comic", "bd", "manga", "pop"] },
 ];
@@ -59,22 +60,29 @@ function findPlatform(p: string): PlatformId | null {
 
 function findDurations(raw: string): { minDur: number; maxDur: number } | null {
   const p = norm(raw);
-  const range = p.match(/(\d{1,2})\s*(?:s|sec|secondes?)?\s*(?:-|–|—|a|et)\s*(\d{1,2})\s*(?:s|sec|secondes?)\b/);
+  const secUnit = "(?:s|sec|secs|secondes?|seconds?)";
+  const range = p.match(new RegExp(`(\\d{1,2})\\s*${secUnit}?\\s*(?:-|–|—|a|to|et)\\s*(\\d{1,2})\\s*${secUnit}\\b`));
   if (range) {
     let a = clampInt(Number(range[1]), 10, 90);
     let b = clampInt(Number(range[2]), 12, 120);
     if (b <= a + 4) b = Math.min(120, a + 20);
     return { minDur: a, maxDur: b };
   }
+  // Durées en minutes (« 2 minutes », « 1 min 30 ») : converties en secondes (plafond 120 s).
+  const minutes = p.match(/\b(\d{1,2})\s*(?:min|mins|minutes?)\b(?:\s*(\d{1,2})\s*(?:s|sec|secs|secondes?|seconds?)\b)?/);
+  if (minutes) {
+    const total = clampInt(Number(minutes[1]) * 60 + (minutes[2] ? Number(minutes[2]) : 0), 12, 120);
+    return { minDur: clampInt(total - 20, 10, 90), maxDur: total };
+  }
   const single =
-    p.match(/(?:en|de|duree|durent|dure|plutot|fais(?:-moi)?|clips?)\s+(?:des\s+clips\s+de\s+)?(\d{1,2})\s*(?:s|sec|secondes?)\b/) ||
-    p.match(/\b(\d{1,2})\s*(?:s|sec|secondes?)\b/);
+    p.match(new RegExp(`(?:en|de|duree|durent|dure|plutot|fais(?:-moi)?|clips?)\\s+(?:des\\s+clips\\s+de\\s+)?(\\d{1,2})\\s*${secUnit}\\b`)) ||
+    p.match(new RegExp(`\\b(\\d{1,2})\\s*${secUnit}\\b`));
   if (single) {
     const d = clampInt(Number(single[1]), 10, 90);
     return { minDur: clampInt(d - 5, 10, 90), maxDur: clampInt(d + 10, 12, 120) };
   }
-  if (/\b(courts?|courtes?|brefs?|rapides?)\b/.test(p)) return { minDur: 15, maxDur: 30 };
-  if (/\b(longs?|longues?|longues|approfondis?)\b/.test(p)) return { minDur: 30, maxDur: 60 };
+  if (/\b(courts?|courtes?|brefs?|rapides?|short|shorts|quick|brief)\b/.test(p)) return { minDur: 15, maxDur: 30 };
+  if (/\b(longs?|longues?|approfondis?|longer|detailed)\b/.test(p)) return { minDur: 30, maxDur: 60 };
   return null;
 }
 
@@ -84,6 +92,82 @@ function findLanguage(raw: string): string | null {
   if (/\b(en|version)\s+espagnol\b|\bspanish\b/.test(p)) return "es";
   if (/\b(en|version)\s+francais\b|\bfrench\b/.test(p)) return "fr";
   return null;
+}
+
+/** Préférences explicitement citées dans un message (style, plateforme, durée, langue). */
+export function extractExplicitPreferences(message: string): AgentRememberedPrefs {
+  const raw = String(message || "");
+  const p = norm(raw);
+  const out: AgentRememberedPrefs = {};
+  const style = findStyle(p);
+  if (style) out.style = style;
+  const platform = findPlatform(p);
+  if (platform) out.platform = platform;
+  const durs = findDurations(raw);
+  if (durs) {
+    out.minDur = durs.minDur;
+    out.maxDur = durs.maxDur;
+  }
+  const lang = findLanguage(raw);
+  if (lang) out.language = lang;
+  return out;
+}
+
+function hashFactKey(value: string): string {
+  let h = 5381;
+  const s = norm(value);
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return `note_${h.toString(36)}`;
+}
+
+/**
+ * Apprentissage déterministe immédiat : préférences citées et demandes explicites
+ * (« souviens-toi que… », « retiens que… », « je m'appelle… », « je préfère… »).
+ * Le modèle complète ensuite cette mémoire quand il est configuré.
+ */
+export function learnFromMessage(message: string): {
+  preferences: AgentRememberedPrefs;
+  facts: { key: string; value: string }[];
+} {
+  const raw = String(message || "").trim().slice(0, 2000);
+  const preferences = extractExplicitPreferences(raw);
+  const facts: { key: string; value: string }[] = [];
+
+  const nameMatch = raw.match(
+    /\b(?:je m'appelle|je me nomme|mon nom est|appelle[- ]moi|tu peux m'appeler)\s+([A-Za-zÀ-ÿ][A-Za-zÀ-ÿ'’\- ]{1,32})/i,
+  );
+  if (nameMatch) {
+    const stop = new Set(["et", "je", "qui", "que", "pour", "merci", "stp", "svp", "voila", "voilà", "mais", "car"]);
+    const kept: string[] = [];
+    for (const w of nameMatch[1].trim().split(/\s+/)) {
+      if (kept.length && stop.has(norm(w))) break;
+      kept.push(w);
+      if (kept.length >= 3) break;
+    }
+    const name = kept.join(" ").replace(/[.,;:!?]+$/g, "").trim();
+    if (name.length >= 2) facts.push({ key: "user_name", value: name.slice(0, 60) });
+  }
+
+  const rememberRe =
+    /\b(?:souviens[- ]toi(?:\s+que)?|retiens(?:\s+que)?|rappelle[- ]toi(?:\s+que)?|n'oublie pas que|m[ée]morise(?:\s+que)?)\b\s*[:,]?\s*(.{3,220})/i;
+  const rememberMatch = raw.match(rememberRe);
+  let rememberedSomething = false;
+  if (rememberMatch) {
+    const value = rememberMatch[1].replace(/\s+/g, " ").replace(/[.!?]+$/g, "").trim().slice(0, 220);
+    if (value.length >= 3) {
+      facts.push({ key: hashFactKey(value), value });
+      rememberedSomething = true;
+    }
+  }
+
+  if (!rememberedSomething && !Object.keys(preferences).length) {
+    const prefMatch = raw.match(/\b(?:je pr[ée]f[èe]re|j'aime bien|j'aime|je veux toujours|d[ée]sormais|à l'avenir)\b\s+(.{4,180})/i);
+    if (prefMatch) {
+      const value = prefMatch[1].replace(/\s+/g, " ").replace(/[.!?]+$/g, "").trim().slice(0, 180);
+      if (value.length >= 4) facts.push({ key: hashFactKey(value), value });
+    }
+  }
+  return { preferences, facts };
 }
 
 /** Extrait un nom de projet/campagne explicitement demandé (« projet Interview », « campagne : été »). */
@@ -317,6 +401,17 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     !input.auto && typeof input.language === "string" && /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(input.language)
       ? input.language.toLowerCase()
       : null;
+  const rem = input.remembered && typeof input.remembered === "object" ? input.remembered : null;
+  const rememberedStyle = rem && STYLES.some((s) => s.id === rem.style) ? (rem.style as StyleId) : null;
+  const rememberedPlatform = rem && PLATFORMS.some((x) => x.id === rem.platform) ? (rem.platform as PlatformId) : null;
+  const rememberedMin =
+    rem && rem.minDur != null && Number.isFinite(Number(rem.minDur)) ? clampInt(Number(rem.minDur), 10, 90) : null;
+  const rememberedMax =
+    rem && rem.maxDur != null && Number.isFinite(Number(rem.maxDur)) ? clampInt(Number(rem.maxDur), 12, 120) : null;
+  const rememberedLanguage =
+    rem && typeof rem.language === "string" && /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(rem.language)
+      ? rem.language.toLowerCase()
+      : null;
 
   const composePlan = (
     state: AgentConversationState,
@@ -400,7 +495,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     const emptyState: AgentConversationState = { started: false };
     return {
       action: "reset",
-      reply: "D'accord, on repart de zéro. Dépose tes vidéos ou colle un lien, puis dis-moi ce que tu veux.",
+      reply: "D'accord, on repart de zéro (je garde en mémoire ce que j'ai appris sur toi). Dépose tes vidéos ou colle un lien, puis dis-moi ce que tu veux.",
       plan: composePlan(emptyState, campaigns.length ? "choose" : "create", null, defaultName),
       state: emptyState,
     };
@@ -414,27 +509,28 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
   if (isHelp) {
     const helpState: AgentConversationState = {
       started: false,
-      style: manualStyle || "neon",
-      platform: manualPlatform || "tiktok",
-      minDur: manualMin ?? 20,
-      maxDur: manualMax ?? 45,
-      language: manualLanguage || "auto",
+      style: manualStyle || rememberedStyle || "neon",
+      platform: manualPlatform || rememberedPlatform || "tiktok",
+      minDur: manualMin ?? rememberedMin ?? 20,
+      maxDur: manualMax ?? rememberedMax ?? 45,
+      language: manualLanguage || rememberedLanguage || "auto",
     };
     return {
       action: "answer",
       reply:
-        "Salut ! Je suis Clipio. Dépose une ou plusieurs vidéos (ou colle un lien YouTube, TikTok ou Instagram), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, durée. Je te propose un plan, tu peux l'ajuster (« plutôt style podcast », « 30 à 60 s », « sur Instagram »), et tu lances quand c'est prêt avec « go ».",
+        "Salut ! Je suis Clipio. Dépose une ou plusieurs vidéos (ou colle un lien YouTube, TikTok ou Instagram), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, durée. Je te propose un plan, tu peux l'ajuster (« plutôt style podcast », « 30 à 60 s », « sur Instagram »), et tu lances quand c'est prêt avec « go ». Je retiens tes préférences pour les prochaines fois.",
       plan: composePlan(helpState, campaigns.length ? "choose" : "create", null, defaultName),
       state: prev || { started: false },
     };
   }
 
-  // --- Fusion de l'état : les choix précédents sont conservés, le nouveau message les complète. ---
-  let style: StyleId = prev?.style || manualStyle || "neon";
-  let platform: PlatformId = prev?.platform || manualPlatform || "tiktok";
-  let minDur = prev?.minDur ?? manualMin ?? 20;
-  let maxDur = prev?.maxDur ?? manualMax ?? 45;
-  let language = prev?.language || manualLanguage || "auto";
+  // --- Fusion de l'état : les choix précédents sont conservés, le nouveau message les complète.
+  // Les préférences apprises servent de valeurs par défaut au premier tour et sur un nouveau projet. ---
+  let style: StyleId = prev?.style || manualStyle || rememberedStyle || "neon";
+  let platform: PlatformId = prev?.platform || manualPlatform || rememberedPlatform || "tiktok";
+  let minDur = prev?.minDur ?? manualMin ?? rememberedMin ?? 20;
+  let maxDur = prev?.maxDur ?? manualMax ?? rememberedMax ?? 45;
+  let language = prev?.language || manualLanguage || rememberedLanguage || "auto";
 
   const foundStyle = findStyle(pn);
   if (foundStyle && (!firstTurn || !manualStyle)) style = foundStyle;

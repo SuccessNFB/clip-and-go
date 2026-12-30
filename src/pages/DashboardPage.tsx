@@ -1,14 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, ApiError, uploadCampaignFile } from "../lib/api";
+import { api, ApiError, streamAgentChat, uploadCampaignFile } from "../lib/api";
 import { Icon, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
-import type { AgentChatResponse, AgentConversationState, AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
+import type { AgentChatResponse, AgentConversationState, AgentMemoryProfile, AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
 import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
 import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
 import { ClipioMascot } from "../components/ClipioMascot";
 import { ClipioCompanion } from "../components/ClipioCompanion";
-import { Check, FileText, Film, Image as ImageIcon, Plus, Sparkles, X } from "lucide-react";
+import { PrepDialog, type PrepState } from "../components/PrepDialog";
+import { Brain, FileText, Film, Image as ImageIcon, Plus, Sparkles, X } from "lucide-react";
 
 type AttachKind = "video" | "photo" | "audio" | "brief" | "file";
 
@@ -19,25 +20,19 @@ interface Attachment {
   preview?: string;
 }
 
-interface PrepState {
-  title: string;
-  message: string;
-  pct: number;
-  files: { key: string; name: string; kind: AttachKind; pct: number }[];
-}
-
 interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   text: string;
   choices?: { label: string; value: string }[];
+  streaming?: boolean;
 }
 
 const SUGGESTIONS = [
-  "Crée des clips viraux pour ces vidéos",
-  "Fais des clips de 30 à 60 s en style podcast",
-  "Tire tous les meilleurs moments pour le projet Interview",
-  "Clips TikTok style néon, 20 à 45 secondes",
+  "Clips viraux",
+  "Podcast 30–60 s",
+  "Meilleurs moments",
+  "TikTok néon 20–45 s",
 ];
 
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi|mts|3gp)$/i;
@@ -99,6 +94,7 @@ export default function DashboardPage() {
   const [chat, setChat] = useState<ChatTurn[]>([]);
   const [chatState, setChatState] = useState<AgentConversationState | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
+  const [memory, setMemory] = useState<AgentMemoryProfile | null>(null);
   const [prep, setPrep] = useState<PrepState | null>(null);
   const [error, setError] = useState("");
 
@@ -114,6 +110,7 @@ export default function DashboardPage() {
     api.campaigns.list().then((r) => alive && setCampaigns(r.campaigns)).catch(() => undefined);
     api.projects.list().then((r) => alive && setProjects(r.projects)).catch(() => undefined);
     api.status().then((s) => alive && setMaxSourceMin(s.limits.maxSourceMin)).catch(() => undefined);
+    api.agent.memory().then((r) => alive && setMemory(r.memory)).catch(() => undefined);
     return () => {
       alive = false;
     };
@@ -212,6 +209,22 @@ export default function DashboardPage() {
     setPrompt("");
     setClipioOpen(false);
 
+    // Apprentissage terrain : chaque lancement (accueil compris) est enregistré pour Clipio.
+    const rememberLaunch = (projectId: string, campaignId: string | null, title: string) => {
+      void api.agent
+        .recordLaunch({
+          projectId,
+          campaignId,
+          title: title || "Projet sans titre",
+          request: promptText,
+          style: basePlan.style,
+          platform: basePlan.platform,
+          minDur: basePlan.minDur,
+          maxDur: basePlan.maxDur,
+        })
+        .catch(() => undefined);
+    };
+
     // Briefs joints (.txt, .md, PDF, DOCX) : leur texte extrait est ajouté au brief de la campagne.
     let notes = promptText ? `Demande : ${promptText}` : "";
     const briefSources = files.filter((a) => a.kind === "brief").map((a) => ({ file: a.file }));
@@ -230,12 +243,14 @@ export default function DashboardPage() {
         if (choice.mode === "existing" && choice.campaignId) {
           setPrep((p) => (p ? { ...p, message: "Lecture du brief…", pct: 40 } : p));
           let prevNotes = "";
+          let existingTitle = choice.createName || "Projet";
           try {
             const d = await api.campaigns.get(choice.campaignId);
             if (d.campaign.status === "generating") {
               throw new ApiError("Une génération est déjà en cours pour ce projet. Attends la fin ou choisis-en un autre.", 409);
             }
             prevNotes = d.campaign.brief?.notes || "";
+            existingTitle = d.campaign.name || existingTitle;
           } catch (e) {
             if (e instanceof ApiError) throw e;
           }
@@ -284,6 +299,7 @@ export default function DashboardPage() {
             engine: basePlan.engine || "remotion",
             sourceUrl: urlMatch[0],
           });
+          rememberLaunch(gen.generation.id, choice.campaignId, existingTitle);
           setPrep(null);
           navigate(`/studio/session/${gen.generation.id}`);
           return true;
@@ -302,6 +318,7 @@ export default function DashboardPage() {
           engine: basePlan.engine || "remotion",
           options: { ...options },
         });
+        rememberLaunch(res.project.id, null, res.project.title || title || "Projet");
         setPrep(null);
         navigate(`/studio/session/${res.project.id}`);
         return true;
@@ -417,6 +434,7 @@ export default function DashboardPage() {
         maxDur: basePlan.maxDur,
         engine: basePlan.engine || "remotion",
       });
+      rememberLaunch(gen.generation.id, campaignId, campaignName);
       setAttachments((prev) => {
         for (const a of prev) if (a.preview) URL.revokeObjectURL(a.preview);
         return [];
@@ -446,50 +464,83 @@ export default function DashboardPage() {
       role: "user",
       text: msg,
     };
+    const assistantId = `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const history = chat
+      .filter((m) => m.text.trim())
+      .slice(-12)
+      .map((m) => ({ role: m.role, text: m.text }));
     setChat((prev) => [...prev, userTurn]);
     setChatBusy(true);
+
+    let assistantAdded = false;
+    let acc = "";
+    const showStreamingText = (value: string) => {
+      if (!assistantAdded) {
+        assistantAdded = true;
+        setChat((prev) => [...prev, { id: assistantId, role: "assistant", text: value, streaming: true }]);
+      } else {
+        setChat((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: value, streaming: true } : m)));
+      }
+    };
+
     let res: AgentChatResponse;
     try {
-      res = await api.agent.chat({
-        message: msg,
-        state: chatState,
-        auto,
-        hasFiles: hasVideoFiles,
-        campaignId: projectChoice !== "auto" && projectChoice !== "new" ? projectChoice : null,
-        attachToCampaign: projectChoice !== "auto" && projectChoice !== "new",
-        newProject: projectChoice === "new",
-        createName: projectChoice === "new" && newProjectName.trim() ? newProjectName.trim() : null,
-        style: auto ? null : style,
-        platform: auto ? null : platform,
-        minDur: auto ? null : DURATIONS[durationIdx].min,
-        maxDur: auto ? null : DURATIONS[durationIdx].max,
-        language: auto ? null : language,
-      });
+      res = await streamAgentChat(
+        {
+          message: msg,
+          state: chatState,
+          history,
+          auto,
+          hasFiles: hasVideoFiles,
+          campaignId: projectChoice !== "auto" && projectChoice !== "new" ? projectChoice : null,
+          attachToCampaign: projectChoice !== "auto" && projectChoice !== "new",
+          newProject: projectChoice === "new",
+          createName: projectChoice === "new" && newProjectName.trim() ? newProjectName.trim() : null,
+          style: auto ? null : style,
+          platform: auto ? null : platform,
+          minDur: auto ? null : DURATIONS[durationIdx].min,
+          maxDur: auto ? null : DURATIONS[durationIdx].max,
+          language: auto ? null : language,
+          fileNames: files.slice(0, 8).map((a) => a.file.name),
+        },
+        {
+          onDelta: (_delta, full) => {
+            acc = full;
+            showStreamingText(acc);
+          },
+          onMemory: (nextMemory) => {
+            setMemory(nextMemory);
+          },
+        },
+      );
     } catch (e) {
       const msgErr = errMessage(e);
       setError(msgErr);
       toast(msgErr, "error");
-      setChat((prev) => [
-        ...prev,
-        {
-          id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          role: "assistant",
-          text: `Je n'ai pas réussi à répondre : ${msgErr}`,
-        },
-      ]);
+      const fallbackText = acc || `Je n'ai pas réussi à répondre : ${msgErr}`;
+      if (assistantAdded) {
+        setChat((prev) => prev.map((m) => (m.id === assistantId ? { ...m, text: fallbackText, streaming: false } : m)));
+      } else {
+        setChat((prev) => [...prev, { id: assistantId, role: "assistant", text: fallbackText }]);
+      }
       setChatBusy(false);
       return false;
     }
 
-    setChat((prev) => [
-      ...prev,
-      {
-        id: `a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        role: "assistant",
-        text: res.reply,
-        choices: res.choices,
-      },
-    ]);
+    const finalText = res.reply || acc;
+    if (assistantAdded) {
+      setChat((prev) =>
+        prev.map((m) =>
+          m.id === assistantId ? { ...m, text: finalText, choices: res.choices, streaming: false } : m,
+        ),
+      );
+    } else {
+      setChat((prev) => [
+        ...prev,
+        { id: assistantId, role: "assistant", text: finalText, choices: res.choices },
+      ]);
+    }
+    if (res.memory) setMemory(res.memory);
 
     if (res.action === "reset") {
       setChatState(null);
@@ -530,6 +581,16 @@ export default function DashboardPage() {
     setFocusKey((k) => k + 1);
   }
 
+  async function forgetMemory() {
+    try {
+      const res = await api.agent.forget();
+      setMemory(res.memory);
+      toast("Mémoire effacée.", "success");
+    } catch (e) {
+      toast(errMessage(e), "error");
+    }
+  }
+
   function onChipClick(chip: string) {
     if (chip === "Auto") {
       setAuto((v) => !v);
@@ -542,7 +603,29 @@ export default function DashboardPage() {
   const videoCount = attachments.filter((a) => a.kind === "video").length;
   const dur = DURATIONS[durationIdx];
   const currentStyle = STYLES.find((s) => s.id === style);
-  const lastAssistant = [...chat].reverse().find((m) => m.role === "assistant")?.text || "";
+  const lastMessage = chat[chat.length - 1];
+  const liveAssistant = lastMessage?.role === "assistant" && lastMessage.streaming ? lastMessage.text : "";
+  const lastAssistant =
+    [...chat].reverse().find((m) => m.role === "assistant" && m.text.trim())?.text || "";
+  const isStreamingNow = chat.some((m) => m.streaming);
+  const memorySummary = useMemo(() => {
+    if (!memory) return "";
+    const parts: string[] = [];
+    const st = STYLES.find((s) => s.id === memory.preferences.style);
+    if (st) parts.push(st.name);
+    const pl = PLATFORMS.find((p) => p.id === memory.preferences.platform);
+    if (pl) parts.push(pl.label);
+    if (memory.preferences.minDur != null || memory.preferences.maxDur != null) {
+      parts.push(`${memory.preferences.minDur ?? 20}–${memory.preferences.maxDur ?? 45} s`);
+    }
+    const factCount = memory.facts?.length ?? 0;
+    if (parts.length) return parts.join(" · ") + (factCount ? ` · +${factCount}` : "");
+    if (factCount) {
+      const first = memory.facts[0]?.value || "";
+      return factCount === 1 ? (first.length > 36 ? `${first.slice(0, 35)}…` : first) : `${factCount} souvenirs`;
+    }
+    return "";
+  }, [memory]);
 
   return (
     <div className="home">
@@ -573,11 +656,14 @@ export default function DashboardPage() {
         <div className="home-hero-copy">
           <span className="home-kicker">Studio · Accueil</span>
           <h1 className="home-title">
-            Que veux-tu <em>clipper</em> aujourd'hui ?
+            <span className="home-title-full">Que veux-tu <em>clipper</em> aujourd'hui ?</span>
+            <span className="home-title-mobile">On <em>clippe</em> quoi ?</span>
           </h1>
           <p className="home-sub">
-            Dépose tes vidéos, écris ton idée : <b>Clipio</b> lit le brief, regarde les vidéos, choisit les meilleurs
-            moments et monte des clips en <b>4K</b> prêts à publier.
+            <span className="home-sub-full">
+              Dépose tes vidéos ou colle un lien : <b>Clipio</b> choisit les meilleurs moments et monte des clips <b>4K</b> prêts à publier.
+            </span>
+            <span className="home-sub-mobile">Vidéos ou lien → clips prêts à publier.</span>
           </p>
         </div>
         <div className="home-hero-side">
@@ -588,13 +674,24 @@ export default function DashboardPage() {
               mood={prep ? "working" : chatBusy ? "thinking" : plan ? "happy" : "idle"}
             />
             <div>
-              <b>{prep ? "Je travaille…" : chatBusy ? "Je réfléchis…" : lastAssistant ? "Clipio" : "Salut, moi c'est Clipio"}</b>
+              <b>
+                {prep
+                  ? "Je travaille…"
+                  : chatBusy && !liveAssistant
+                    ? "Je réfléchis…"
+                    : chatBusy
+                      ? "Clipio parle…"
+                      : lastAssistant
+                        ? "Clipio"
+                        : "Salut, moi c'est Clipio"}
+              </b>
               <span>
                 {prep
                   ? prep.message
-                  : chatBusy
-                    ? "Un instant…"
-                    : lastAssistant || "Ton agent de clipping. Parle-moi comme à un collègue : je garde le fil de la conversation."}
+                  : liveAssistant ||
+                    (chatBusy
+                      ? "Un instant…"
+                      : lastAssistant || "Ton agent de clipping. Parle-moi comme à un collègue.")}
               </span>
             </div>
           </div>
@@ -606,16 +703,17 @@ export default function DashboardPage() {
             open={clipioOpen}
             onOpenChange={setClipioOpen}
             title="Salut, moi c'est Clipio 👋"
-            description="Ton agent de clipping. Je lis ton brief, je regarde les vidéos et je fabrique les clips."
+            description="Ton agent de clipping : je parle en direct, je lis le brief et je monte les clips."
             tips={[
-              "Dépose autant de vidéos que tu veux, des photos et tes briefs.",
-              "Parle-moi normalement : je garde le fil entre chaque message.",
-              "Ajuste en cours de route : « plutôt style podcast », « 30 à 60 s », « sur Instagram ».",
-              "Quand tout te convient, dis « go » ou clique sur « Oui, lance les clips ».",
+              "Dépose vidéos, photos et briefs.",
+              "Je retiens tes goûts d'une fois sur l'autre.",
+              "Ajuste : style, durée, plateforme.",
+              "Dis « go » pour lancer les clips.",
             ]}
             actions={[
-              { label: "Écrire mon prompt", hint: "Ex. « crée des clips viraux pour ces vidéos »", onClick: () => setFocusKey((k) => k + 1), icon: <Sparkles size={15} /> },
-              { label: "Voir la bibliothèque", hint: "Tous les clips rangés par projet", href: "/studio/library", icon: <Film size={15} /> },
+              { label: "Ouvrir l'espace chat", hint: "Marque, tendances, sons et proposition à lancer", href: "/studio/chat", icon: <Sparkles size={15} /> },
+              { label: "Écrire mon prompt", hint: "Décris ce que tu veux créer", onClick: () => setFocusKey((k) => k + 1), icon: <Sparkles size={15} /> },
+              { label: "Voir la bibliothèque", hint: "Tous les clips par projet", href: "/studio/library", icon: <Film size={15} /> },
             ]}
             prompt="Crée des clips viraux pour ces vidéos."
           />
@@ -625,12 +723,19 @@ export default function DashboardPage() {
       <section className="home-composer" aria-label="Demande de clips">
         {chat.length > 0 && (
           <div className="home-chat-head">
-            <span>
-              <Sparkles size={13} /> Conversation avec Clipio
+            <span className="home-chat-title">
+              <Sparkles size={13} />
+              <span className="home-chat-title-full">Conversation avec Clipio</span>
+              <span className="home-chat-title-short">Clipio en direct</span>
             </span>
-            <button type="button" className="home-link-btn" onClick={resetChat} disabled={chatBusy || Boolean(prep)}>
-              Nouvelle conversation
-            </button>
+            <div className="home-chat-tools">
+              <Link to="/studio/chat" className="home-link-btn">
+                Espace chat →
+              </Link>
+              <button type="button" className="home-link-btn" onClick={resetChat} disabled={chatBusy || Boolean(prep)}>
+                Nouvelle conversation
+              </button>
+            </div>
           </div>
         )}
         {chat.length > 0 && (
@@ -642,9 +747,9 @@ export default function DashboardPage() {
                     <Sparkles size={13} />
                   </span>
                 )}
-                <div className="home-chat-bubble">
+                <div className={`home-chat-bubble${m.streaming ? " is-streaming" : ""}`}>
                   <p>{m.text}</p>
-                  {m.role === "assistant" && m.choices && m.choices.length > 0 && (
+                  {m.role === "assistant" && !m.streaming && m.choices && m.choices.length > 0 && (
                     <div className="home-chat-choices">
                       {m.choices.map((c) => (
                         <button
@@ -661,7 +766,7 @@ export default function DashboardPage() {
                 </div>
               </div>
             ))}
-            {chatBusy && (
+            {chatBusy && !isStreamingNow && (
               <div className="home-chat-msg home-chat-assistant">
                 <span className="home-chat-avatar" aria-hidden="true">
                   <Sparkles size={13} />
@@ -683,8 +788,8 @@ export default function DashboardPage() {
           }}
           placeholder={
             chatState?.started
-              ? "Réponds à Clipio ou ajuste : « style podcast », « 30 à 60 s », « go »…"
-              : "Dis-moi ce que tu veux : « fais des clips viraux pour le projet Interview »…"
+              ? "Ajuste (style, durée, « go »)…"
+              : "Décris les clips que tu veux créer"
           }
           chips={["Agent", "Auto"]}
           activeChips={auto ? ["Agent", "Auto"] : ["Agent"]}
@@ -693,7 +798,7 @@ export default function DashboardPage() {
           attachCount={attachments.length}
           focusKey={focusKey}
           disabled={Boolean(prep) || chatBusy}
-          hint={chatBusy ? "Clipio répond…" : auto ? "Mode auto · Entrée pour envoyer" : "Entrée pour envoyer"}
+          hint={chatBusy ? "Clipio parle…" : auto ? "Mode auto · Entrée pour envoyer" : "Entrée pour envoyer"}
           onSubmit={handleSubmit}
           theme="dark"
         />
@@ -743,10 +848,27 @@ export default function DashboardPage() {
 
         <div className="home-composer-foot">
           <span>
-            {videoCount > 0 ? `${videoCount} vidéo${videoCount > 1 ? "s" : ""} prête${videoCount > 1 ? "s" : ""}` : "Autant de vidéos que tu veux"} · photos et briefs
-            bienvenus · colle un lien YouTube, TikTok ou Instagram pour créer les clips directement
+            <span className="home-foot-full">
+              {videoCount > 0 ? `${videoCount} vidéo${videoCount > 1 ? "s" : ""} prête${videoCount > 1 ? "s" : ""}` : "Vidéos, photos et briefs bienvenus"} · ou colle un lien YouTube, TikTok ou Instagram.
+            </span>
+            <span className="home-foot-mobile">
+              {videoCount > 0
+                ? `${videoCount} vidéo${videoCount > 1 ? "s" : ""} prête${videoCount > 1 ? "s" : ""} · photos, briefs ou lien.`
+                : "Vidéos, photos, briefs ou lien vidéo."}
+            </span>
           </span>
         </div>
+
+        {memorySummary && (
+          <div className="home-memory">
+            <span>
+              <Brain size={13} aria-hidden="true" /> Mémoire : {memorySummary}
+            </span>
+            <button type="button" className="home-link-btn" onClick={() => void forgetMemory()}>
+              Oublier
+            </button>
+          </div>
+        )}
 
         {error && (
           <p className="home-error" role="alert">
@@ -756,8 +878,9 @@ export default function DashboardPage() {
 
         {auto ? (
           <div className="home-auto-note">
-            <span>
-              <b>Mode auto :</b> Clipio choisit le projet, le style, la plateforme et la durée selon ta demande.
+            <span className="home-auto-text">
+              <b>Mode auto</b>
+              <span className="home-auto-desc"> · Clipio choisit le projet, le style et la durée.</span>
             </span>
             <button type="button" className="home-link-btn" onClick={() => setAuto(false)}>
               Régler manuellement
@@ -787,7 +910,7 @@ export default function DashboardPage() {
               {projectChoice === "new" && (
                 <label className="home-field">
                   <span>Nom du nouveau projet</span>
-                  <input value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} placeholder="Ex. Interview de Julie" maxLength={90} />
+                  <input value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} placeholder="Nom du projet" maxLength={90} />
                 </label>
               )}
               <label className="home-field">
@@ -879,7 +1002,11 @@ export default function DashboardPage() {
 
       {activeProject && (
         <Link to={`/studio/session/${activeProject.id}`} className="home-active">
-          <span className="home-active-dot" />
+          <span
+            className="home-active-ring"
+            style={{ "--p": `${Math.max(0, Math.min(100, Math.round(activeProject.progress)))}%` } as React.CSSProperties}
+            aria-hidden="true"
+          />
           <div>
             <b>{activeProject.title}</b>
             <small>
@@ -897,7 +1024,7 @@ export default function DashboardPage() {
           </span>
           <b>Projets</b>
           <p>Le tableau de bord de vos campagnes : clips, durée, progression, métriques.</p>
-          <span className="home-card-link">Ouvrir le dashboard →</span>
+          <span className="home-card-link">Ouvrir →</span>
         </Link>
         <Link to="/studio/library" className="home-card">
           <span className="home-card-icon home-card-icon-sky">
@@ -905,7 +1032,7 @@ export default function DashboardPage() {
           </span>
           <b>Bibliothèque</b>
           <p>Vos clips rangés par campagne et par projet, prêts à visionner ou télécharger.</p>
-          <span className="home-card-link">Parcourir les clips →</span>
+          <span className="home-card-link">Parcourir →</span>
         </Link>
         <Link to="/studio/campaigns/new" className="home-card">
           <span className="home-card-icon home-card-icon-terra">
@@ -913,7 +1040,7 @@ export default function DashboardPage() {
           </span>
           <b>Nouveau projet</b>
           <p>Montez une campagne avec vos vidéos, vos photos et votre brief, puis générez les clips.</p>
-          <span className="home-card-link">Créer un projet →</span>
+          <span className="home-card-link">Créer →</span>
         </Link>
         {latestProject && (
           <Link to={`/studio/session/${latestProject.id}`} className="home-card">
@@ -925,40 +1052,12 @@ export default function DashboardPage() {
               {latestProject.title} · {latestProject.clipsCount ?? 0} clip{(latestProject.clipsCount ?? 0) > 1 ? "s" : ""} ·{" "}
               {latestProject.status === "done" ? "terminée" : latestProject.status === "error" ? "en erreur" : "en cours"}
             </p>
-            <span className="home-card-link">Reprendre la session →</span>
+            <span className="home-card-link">Reprendre →</span>
           </Link>
         )}
       </section>
 
-      {prep && (
-        <div className="home-prep" role="dialog" aria-modal="true" aria-label="Préparation de la session">
-          <div className="home-prep-card">
-            <div className="home-prep-top">
-              <ClipioMascot awake talking mood="working" />
-              <div>
-                <b>{prep.title}</b>
-                <span>{prep.message}</span>
-              </div>
-              <span className="home-prep-pct">{Math.round(prep.pct)} %</span>
-            </div>
-            <div className="home-prep-bar" aria-hidden="true">
-              <i style={{ width: `${Math.max(4, Math.min(100, prep.pct))}%` }} />
-            </div>
-            {prep.files.length > 0 && (
-              <ul className="home-prep-files">
-                {prep.files.map((f) => (
-                  <li key={f.key}>
-                    <span>
-                      {f.kind === "video" ? <Film size={14} /> : <FileText size={14} />} {f.name}
-                    </span>
-                    <b>{f.pct >= 100 ? <Check size={14} /> : `${f.pct} %`}</b>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        </div>
-      )}
+      <PrepDialog prep={prep} />
     </div>
   );
 }

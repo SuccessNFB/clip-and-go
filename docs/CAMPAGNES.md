@@ -25,7 +25,7 @@ Studio → **Projets** → **Nouveau projet**. Le studio demande un nom, un brie
 (optionnel) et la musique, puis :
 
 1. crée l'espace privé `campaigns/<slug>/` dans le stockage du studio (base + stockage Neon) — **aucun commit GitHub** ;
-2. enregistre le brief (nom, brief libre, logo, musique, options de montage) ;
+2. enregistre le brief (nom, logo, musique, options de montage) et le texte extrait des briefs en fichiers ;
 3. vous redirige vers la page du projet pour déposer vidéos, photos, briefs et musique, puis cliquer sur **Créer les clips**.
 
 Le **style visuel**, la plateforme cible, la durée, la langue et le moteur de rendu se choisissent dans la carte
@@ -42,7 +42,7 @@ Sur la page du projet, la zone de dépôt accepte plusieurs vidéos sans limite 
 morceaux de 4 Mo, jusqu'à 4096 morceaux ≈ 16 Go par fichier). L'interface range les fichiers : vidéos, audio et
 images dans `raw/` ; briefs et documents (`.txt`, `.md`, `.markdown`, `.pdf`, `.doc`, `.docx`, `.rtf`, `.odt`, 25 Mo max)
 dans `refs/`. Le texte des fichiers `.txt`, `.md`, `.pdf` et `.docx` déposés comme brief est extrait automatiquement
-(lecture dans le navigateur) et ajouté au brief libre (`notes`), dans la limite de 3 500 caractères par fichier et
+(lecture dans le navigateur) et ajouté aux consignes du projet (`notes`), dans la limite de 3 500 caractères par fichier et
 6 000 caractères au total. Les fichiers `.doc`, `.rtf` et `.odt` restent joints dans `refs/` sans extraction
 automatique. Les images déposées servent de logo / filigrane. Les dossiers `refs/` et `proofs/` restent acceptés par
 l'API pour les anciens projets.
@@ -70,7 +70,8 @@ Tout fichier de campagne reste dans le stockage privé Neon (clé `cup/<campagne
 connectées au studio par `GET /api/campaigns/:id/files/:fileId/content`.
 
 Le nom du fichier est normalisé (minuscules, tirets, extension conservée). Déposer un fichier qui existe déjà
-le remplace. Supprimer un fichier le retire du stockage Neon et de la campagne.
+le remplace. Supprimer un fichier le retire du stockage Neon et de la campagne ; supprimer un brief retire aussi son
+texte des consignes.
 
 ## Le brief (`brief.json`)
 

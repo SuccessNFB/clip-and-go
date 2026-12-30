@@ -27,7 +27,7 @@ export const LANGUAGES = [
 
 export interface BriefForm {
   name: string;
-  /** Brief libre : consignes pour l'analyse quand l'IA est autorisée (ignoré en projet strict). */
+  /** Texte des briefs joints, extrait automatiquement (non saisi dans le formulaire). */
   notes: string;
   /** Projet strict : true → aucun texte LLM, aucun recadrage IA. */
   strict: boolean;
@@ -151,28 +151,12 @@ export default function BriefFields({
           <input
             value={form.name}
             onChange={(e) => onChange({ name: e.target.value })}
-            placeholder="Ex. : Lancement produit — janvier"
+            placeholder="Nom du projet"
             maxLength={90}
             required
           />
         </label>
       )}
-
-      <label className="field">
-        <span>Brief / consignes (optionnel)</span>
-        <textarea
-          rows={4}
-          value={form.notes}
-          onChange={(e) => onChange({ notes: e.target.value })}
-          placeholder="Ex. : 3 astuces pour vendre sans publicité. Commence par clarifier ton offre…"
-          maxLength={6000}
-        />
-        <small className="field-hint">
-          Consigne pour l'analyse quand l'IA est autorisée. En projet strict, les titres et captions viennent
-          uniquement de la transcription de la vidéo. Vous pouvez aussi déposer un brief en fichier (.txt, .md, .pdf, .docx) :
-          son texte est extrait automatiquement et ajouté aux consignes (zone « Briefs & références »).
-        </small>
-      </label>
 
       <h3 className="bf-sub">Musique & montage</h3>
       <label className="field">

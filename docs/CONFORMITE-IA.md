@@ -25,6 +25,7 @@ centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 | Voix-off IA (TTS) | **Retirée du code** : aucune route TTS, aucun appel Workers AI ; l'audio reste celui du rush. | Retirée : le studio garde toujours l'audio original du rush. |
 | Recadrage | FFmpeg déterministe (`cover` ou fond flouté), aucun recadrage IA. | Idem. |
 | SFX / musique | SFX earshot (rendus en code) ou Openverse (CC0) si `"sfx": true` ; musique uniquement depuis `raw/` si `music` est défini. Aucune IA. | Idem. |
+| Dialogue avec Clipio (accueil et espace chat `/studio/chat`) | Modèle de langage en streaming (Baseten) pour la conversation, la mémoire `agent_memory`, l'extraction de l'identité de marque (`brandKit`), la veille tendances/sons (`agent_trends`) et les apprentissages terrain (`agent_launches`, `agent_feedback`) : **aucun texte de clip n'est produit ni modifié en mode strict** (les consignes transmises restent celles du brief). La palette de marque `brandKit` ne change que l'habillage (couleurs), jamais le texte ni la voix. Sans clé, repli déterministe. | Idem. |
 
 ## 3. Garanties techniques (où c'est appliqué)
 

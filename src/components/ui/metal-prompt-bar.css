@@ -177,8 +177,13 @@
   flex: none;
 }
 
-/* Sans le texte d'aide (mobile), le bouton d'envoi reste collé au bord droit. */
+/* Sans le texte d'aide (mobile), le bouton d'envoi reste collé au bord droit.
+   On réserve la place de l'anneau métallique (canvas 122 px) pour qu'il ne
+   déborde pas de la carte ni du bord de l'écran. */
 @media (max-width: 639.98px) {
+  .mpb .mpb-row {
+    padding-right: 22px;
+  }
   .mpb .mpb-metal {
     margin-left: auto;
   }

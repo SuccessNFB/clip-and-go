@@ -171,7 +171,7 @@ export interface CampaignBrief {
   version: number;
   slug: string;
   name: string;
-  /** Brief libre : consignes pour l'IA quand elle est autorisée (ignoré en projet strict). */
+  /** Texte des briefs joints, extrait automatiquement ; utilisé pour l'analyse quand l'IA est autorisée (ignoré en projet strict). */
   notes: string;
   createdAt: string;
   updatedAt: string;
@@ -205,6 +205,8 @@ export interface CampaignBrief {
   music: string;
   /** Options d'habillage appliquées au montage (toutes activées par défaut). */
   options: BriefOverlayOptions;
+  /** Identité de marque extraite par Clipio : palette et direction visuelle appliquées au rendu. */
+  brandKit?: BrandKit | null;
 }
 
 export interface BriefOverlayOptions {
@@ -221,6 +223,28 @@ export interface BriefOverlayOptions {
 export function isStrictBrief(brief: { strict?: unknown; voiceover?: unknown } | null | undefined): boolean {
   if (!brief) return false;
   return typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false;
+}
+
+/** Bloc ajouté aux consignes pour un brief joint (même format que les briefs .txt/.md). */
+export function briefTextBlock(fileName: string, text: string, maxChars = 3500): string {
+  const clean = String(text || "").trim();
+  if (!clean) return "";
+  return `Brief joint (${fileName}) :\n${clean.slice(0, maxChars)}`;
+}
+
+/** Retire des consignes le bloc du brief `fileName` (fichier supprimé ou remplacé). */
+export function removeBriefTextBlock(notes: string, fileName: string): { notes: string; removed: boolean } {
+  const base = String(notes || "").trim();
+  const label = String(fileName || "").trim();
+  if (!base || !label) return { notes: base, removed: false };
+  const header = `Brief joint (${label}) :`;
+  const parts = base.split(/\n{2,}(?=Brief joint \()/);
+  const kept = parts.filter((part) => {
+    const firstLine = part.split("\n", 1)[0].trim();
+    return firstLine !== header;
+  });
+  if (kept.length === parts.length) return { notes: base, removed: false };
+  return { notes: kept.join("\n\n").trim(), removed: true };
 }
 
 /** Champs modifiables du brief depuis l'interface. */
@@ -248,6 +272,7 @@ export interface CampaignBriefInput {
   cutSilences?: boolean;
   music?: string;
   options?: Partial<BriefOverlayOptions>;
+  brandKit?: BrandKit | null;
 }
 
 export interface Campaign {
@@ -519,6 +544,166 @@ export interface AgentConversationState {
   request?: string;
 }
 
+/** Préférences que Clipio a apprises et réutilise d'une conversation à l'autre. */
+export interface AgentRememberedPrefs {
+  style?: StyleId;
+  platform?: PlatformId;
+  minDur?: number;
+  maxDur?: number;
+  language?: string;
+}
+
+export interface AgentHistoryTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface AgentMemoryFact {
+  key: string;
+  value: string;
+  updatedAt?: number;
+}
+
+/** Mémoire persistante de Clipio (préférences + faits retenus sur l'utilisateur). */
+export interface AgentMemoryProfile {
+  preferences: AgentRememberedPrefs;
+  facts: AgentMemoryFact[];
+  updatedAt?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Clipio — cerveau clipping : activité, marque, tendances, apprentissage et propositions
+// ---------------------------------------------------------------------------
+
+export type AgentActivityKind = "step" | "search" | "tool" | "trace" | "text";
+export type AgentActivityStatus = "pending" | "active" | "complete" | "error";
+export type AgentActivityContentType = AgentActivityKind | "mixed";
+
+/** Étape affichée dans le panneau d'activité de l'agent (style « agent activity »). */
+export interface AgentActivityItem {
+  id: string;
+  type: AgentActivityKind;
+  label: string;
+  status: AgentActivityStatus;
+  meta?: string;
+  detail?: string;
+}
+
+/** Identité de marque complète extraite d'une vidéo, d'un créateur ou d'un brief. */
+export interface BrandKit {
+  name: string;
+  category: string;
+  categoryLabel?: string;
+  tagline?: string;
+  description?: string;
+  tone: string[];
+  audience?: string;
+  values: string[];
+  keywords: string[];
+  colors: { accent: string; bg: string; ink: string };
+  font?: "display" | "sans";
+  visualStyle?: string;
+  /** Style de mise en page de base (parmi les styles du studio) adapté à la marque. */
+  baseStyle: StyleId;
+  styleRationale?: string;
+  doList: string[];
+  avoid: string[];
+  musicVibe: string[];
+  sources: { title: string; url: string }[];
+  confidence?: number;
+}
+
+export interface AgentTrendItem {
+  title: string;
+  detail: string;
+  format?: string;
+}
+
+export interface AgentSoundItem {
+  title: string;
+  artist?: string;
+  vibe?: string;
+  useFor?: string;
+}
+
+/** Veille tendances + sons pour une plateforme (issue d'une vraie recherche web ou du playbook). */
+export interface AgentTrendBrief {
+  platform: PlatformId;
+  region: string;
+  fetchedAt: number;
+  /** true = résultats de recherche web réels ; false = playbook seulement (pas de tendances inventées). */
+  live: boolean;
+  provider?: string;
+  summary: string;
+  trends: AgentTrendItem[];
+  sounds: AgentSoundItem[];
+  hashtags: string[];
+  musicTip: string;
+  playbook: string[];
+  sources: { title: string; url: string }[];
+}
+
+export type AgentFeedbackRating = "top" | "ok" | "flop";
+
+export interface AgentLaunchRecord {
+  id: string;
+  projectId?: string | null;
+  campaignId?: string | null;
+  title: string;
+  request?: string;
+  style: StyleId;
+  platform: PlatformId;
+  minDur?: number;
+  maxDur?: number;
+  brandName?: string;
+  brandCategory?: string;
+  sound?: string;
+  createdAt: number;
+  status?: string;
+  clipsCount?: number;
+  feedback?: AgentFeedbackRating | null;
+  feedbackNote?: string;
+  feedbackAt?: number;
+}
+
+/** Ce que Clipio a appris des lancements et retours de l'utilisateur. */
+export interface AgentInsightSummary {
+  totalLaunches: number;
+  rated: number;
+  wins: number;
+  winRate: number | null;
+  lessons: string[];
+  recent: AgentLaunchRecord[];
+}
+
+/** Proposition finale prête à lancer, fidèle à la demande écrite par l'utilisateur. */
+export interface AgentProposal {
+  id: string;
+  mode: "create" | "existing";
+  campaignId?: string;
+  title: string;
+  request: string;
+  summary: string;
+  platform: PlatformId;
+  platformLabel: string;
+  style: StyleId;
+  styleName: string;
+  styleReason?: string;
+  minDur: number;
+  maxDur: number;
+  durationLabel: string;
+  language: string;
+  clipCount: number;
+  ready: boolean;
+  missing?: string;
+  sourceUrl?: string | null;
+  brand?: BrandKit;
+  trends?: AgentTrendBrief;
+  sounds: AgentSoundItem[];
+  launch?: { mode: "create" | "existing"; campaignId?: string; createName?: string };
+  createdAt: number;
+}
+
 export interface AgentChatInput extends AgentPlanInput {
   message: string;
   state?: AgentConversationState | null;
@@ -526,6 +711,12 @@ export interface AgentChatInput extends AgentPlanInput {
   newProject?: boolean;
   /** Nom saisi dans le réglage manuel « Nouveau projet ». */
   createName?: string | null;
+  /** Derniers échanges visibles, pour que le modèle garde le contexte. */
+  history?: AgentHistoryTurn[];
+  /** Préférences apprises (remplies par le serveur, jamais par le client). */
+  remembered?: AgentRememberedPrefs | null;
+  /** Noms des fichiers joints (pour identifier une marque ou un créateur dans le nom du fichier). */
+  fileNames?: string[];
 }
 
 export interface AgentChatChoice {
@@ -540,7 +731,39 @@ export interface AgentChatResponse {
   state: AgentConversationState;
   choices?: AgentChatChoice[];
   launch?: { mode: "existing" | "create"; campaignId?: string; createName?: string };
+  /** Mémoire persistante mise à jour après ce tour. */
+  memory?: AgentMemoryProfile;
+  /** « live » = vrai modèle en streaming, « local » = moteur déterministe de secours. */
+  brain?: "live" | "local";
+  /** Identité de marque extraite pour ce tour. */
+  brand?: BrandKit;
+  /** Veille tendances et sons du moment. */
+  trends?: AgentTrendBrief;
+  /** Proposition finale prête à lancer. */
+  proposal?: AgentProposal;
+  /** Apprentissages terrain (lancements + retours) utilisés pour ce tour. */
+  insights?: AgentInsightSummary;
 }
+
+/** Événements envoyés en NDJSON par POST /api/agent/chat/stream. */
+export type AgentStreamEvent =
+  | {
+      type: "meta";
+      action: AgentChatResponse["action"];
+      plan: AgentPlan;
+      state: AgentConversationState;
+      choices?: AgentChatChoice[];
+      brain: "live" | "local";
+      brand?: BrandKit;
+      trends?: AgentTrendBrief;
+    }
+  | { type: "delta"; text: string }
+  /** Étape de l'activité de l'agent (créée ou mise à jour par son id). */
+  | { type: "activity"; item: AgentActivityItem }
+  | { type: "done"; response: AgentChatResponse }
+  /** Mémoire enrichie après coup par le modèle (arrive après `done`, sans bloquer l'interface). */
+  | { type: "memory"; memory: AgentMemoryProfile }
+  | { type: "error"; error: string };
 
 export interface AgentPlan {
   action: "existing" | "create" | "choose";
@@ -575,4 +798,8 @@ export interface AgentPlan {
   summary: string;
   /** Étapes de la session animée. */
   steps: string[];
+  /** Marque extraite et utilisée pour ce plan. */
+  brand?: BrandKit;
+  /** Raison du choix de style (marque, demande ou préférence). */
+  styleReason?: string;
 }

@@ -2,6 +2,10 @@
 // d'un logo (redimensionné et compressé sous 600 Ko) et lecture des briefs en fichiers
 // (.txt/.md, PDF et DOCX) pour enrichir les consignes du brief.
 
+import { briefTextBlock, removeBriefTextBlock } from "../shared/types";
+
+export { briefTextBlock, removeBriefTextBlock };
+
 export const LOGO_EXT_RE = /\.(png|jpe?g|webp)$/i;
 export const BRIEF_EXT_RE = /\.(txt|md|markdown|pdf|doc|docx|rtf|odt)$/i;
 export const LOGO_MAX_BYTES = 600 * 1024;
@@ -9,7 +13,7 @@ export const LOGO_MAX_BYTES = 600 * 1024;
 /** Extensions dont le texte est extrait automatiquement et ajouté aux consignes du brief. */
 const BRIEF_TEXT_EXT_RE = /\.(txt|md|markdown|pdf|docx)$/i;
 
-/** Limites des consignes : 3 500 caractères par brief, 6 000 au total (brief libre). */
+/** Limites des consignes : 3 500 caractères par brief, 6 000 au total. */
 export const BRIEF_FILE_MAX_CHARS = 3500;
 export const BRIEF_NOTES_MAX = 6000;
 
@@ -149,13 +153,6 @@ export async function extractBriefText(file: File): Promise<string> {
   return "";
 }
 
-/** Bloc ajouté aux consignes du brief (même format que les briefs .txt/.md). */
-export function briefTextBlock(fileName: string, text: string, maxChars = BRIEF_FILE_MAX_CHARS): string {
-  const clean = String(text || "").trim();
-  if (!clean) return "";
-  return `Brief joint (${fileName}) :\n${clean.slice(0, maxChars)}`;
-}
-
 export interface BriefSource {
   file: File;
   /** Nom affiché dans les consignes (par défaut le nom du fichier). */
@@ -179,8 +176,11 @@ export async function addBriefFilesToNotes(
     if (!file || !isBriefTextExtractable(file.name)) continue;
     const label = src.label || file.name;
     try {
-      const block = briefTextBlock(label, await extractBriefText(file));
-      if (!block || notes.includes(block)) continue;
+      const block = briefTextBlock(label, await extractBriefText(file), BRIEF_FILE_MAX_CHARS);
+      if (!block) continue;
+      if (notes.includes(block)) continue;
+      // Un brief réajouté ou remplacé met à jour son bloc au lieu d'empiler l'ancien.
+      notes = removeBriefTextBlock(notes, label).notes;
       if (notes.length >= BRIEF_NOTES_MAX) continue;
       notes = `${notes ? `${notes}\n\n` : ""}${block}`.trim().slice(0, BRIEF_NOTES_MAX);
       added++;

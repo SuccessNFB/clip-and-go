@@ -101,6 +101,32 @@ try {
     assert.equal(second.notes, first.notes);
   });
 
+  await check("brief supprimé : son texte est retiré des consignes, les autres restent", async () => {
+    const a = new File(["Contenu A"], "a.txt", { type: "text/plain" });
+    const b = new File(["Contenu B"], "b.md");
+    const both = await mod.addBriefFilesToNotes("Consignes existantes.", [{ file: a }, { file: b }]);
+    const cleaned = mod.removeBriefTextBlock(both.notes, "a.txt");
+    assert.equal(cleaned.removed, true);
+    assert.ok(!cleaned.notes.includes("Brief joint (a.txt)"));
+    assert.ok(!cleaned.notes.includes("Contenu A"));
+    assert.ok(cleaned.notes.startsWith("Consignes existantes.\n\nBrief joint (b.md) :\nContenu B"));
+    assert.equal(mod.removeBriefTextBlock(cleaned.notes, "absent.pdf").removed, false);
+  });
+
+  await check("brief remplacé : même nom met à jour le bloc sans l'empiler", async () => {
+    const v1 = new File(["Version 1"], "brief.txt", { type: "text/plain" });
+    const v2 = new File(["Version 2"], "brief.txt", { type: "text/plain" });
+    const first = await mod.addBriefFilesToNotes("", [{ file: v1 }]);
+    const second = await mod.addBriefFilesToNotes(first.notes, [{ file: v2 }]);
+    assert.equal(second.added, 1);
+    assert.ok(second.notes.includes("Version 2"));
+    assert.ok(!second.notes.includes("Version 1"));
+    assert.equal(second.notes.split("Brief joint (brief.txt) :").length - 1, 1);
+    const third = await mod.addBriefFilesToNotes(second.notes, [{ file: v2 }]);
+    assert.equal(third.added, 0);
+    assert.equal(third.notes, second.notes);
+  });
+
   await check("limites : 3 500 caractères par brief et 6 000 au total", async () => {
     const long = makeDocx(["A".repeat(5000)], "long.docx");
     const res = await mod.addBriefFilesToNotes("", [{ file: long }]);

@@ -18,15 +18,42 @@ export const SANDBOX_NAME = "clipio-render";
 /** Durée de vie d'une session sandbox (limite Hobby : 45 min) ; la sandbox est stoppée avant en fin de file. */
 const SANDBOX_TIMEOUT_MS = 40 * 60 * 1000;
 const TRIGGER_COOLDOWN_MS = 15_000;
+/** Délai max de bootstrap complet d'une sandbox fraîche (workerLaunchScript attend 20 min). */
+export const BOOTSTRAP_GRACE_MS = 22 * 60 * 1000;
 
 export interface TriggerResult {
   ok: boolean;
   detail?: string;
   /** Moteur unique : le cloud (sandbox Vercel). */
   mode?: "cloud";
+  /** Nom de la sandbox réellement utilisée pour ce déclenchement. */
+  sandboxName?: string;
+  /** Vrai si la sandbox vient d'être créée de zéro (sans snapshot). */
+  fresh?: boolean;
 }
 
 const ROOT = "/home/ubuntu";
+const MAX_SANDBOX_NAME = 32;
+
+/** Nom de base configuré (RENDER_SANDBOX_NAME ou « clipio-render »). */
+export function sandboxBaseName(env: Bindings): string {
+  const raw = (env.RENDER_SANDBOX_NAME || SANDBOX_NAME).toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+  return /^[a-z_]/.test(raw) ? raw : `s-${raw}`;
+}
+
+/** Nom de la sandbox active : la dernière créée (rotation après blocage anti-robot) ou le nom configuré. */
+export function activeSandboxName(env: Bindings, settings: Record<string, string> = {}): string {
+  const saved = String(settings.sandbox_name || "").trim();
+  return saved || sandboxBaseName(env);
+}
+
+/** Nouveau nom unique (≤ 32 caractères, minuscules/chiffres/tirets) pour une sandbox fraîche. */
+function freshSandboxName(base: string): string {
+  const suffix = `-f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 4)}`;
+  const room = Math.max(1, MAX_SANDBOX_NAME - suffix.length);
+  const prefix = base.slice(0, room).replace(/-+$/, "") || "clipio";
+  return `${prefix}${suffix}`.slice(0, MAX_SANDBOX_NAME);
+}
 
 function bootstrapScript(env: Bindings): string {
   const repo = githubRepo(env);
@@ -72,14 +99,20 @@ function workerLaunchScript(env: Bindings): string {
     `  if [ "$(id -u)" = "0" ]; then runuser -u ubuntu -- env HOME=${ROOT} PATH="$PATH" bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; else HOME=${ROOT} bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; fi`,
     `fi`,
     `echo "=== run $(date -u +%FT%TZ) ===" >> ${ROOT}/worker.log`,
-    `exec node runner/worker.mjs >> ${ROOT}/worker.log 2>&1`,
+    // Un seul worker par sandbox : un déclenchement concurrent (watchdog, double clic) sort sans effet.
+    `if command -v flock >/dev/null 2>&1; then`,
+    `  exec flock -n ${ROOT}/worker.lock node runner/worker.mjs >> ${ROOT}/worker.log 2>&1`,
+    `else`,
+    `  exec node runner/worker.mjs >> ${ROOT}/worker.log 2>&1`,
+    `fi`,
   ].join("\n");
 }
 
-function runnerEnv(env: Bindings): Record<string, string> {
+function runnerEnv(env: Bindings, sandboxName: string): Record<string, string> {
   const token = env.GITHUB_DISPATCH_TOKEN || "";
   return {
     APP_URL: env.APP_URL || "https://clip-and-go.vercel.app",
+    RUNNER_SANDBOX_NAME: sandboxName,
     RUNNER_SECRET: env.RUNNER_SECRET || "",
     GITHUB_REPO: githubRepo(env),
     GITHUB_DISPATCH_TOKEN: token,
@@ -98,31 +131,29 @@ function runnerEnv(env: Bindings): Record<string, string> {
   };
 }
 
-function sandboxName(env: Bindings): string {
-  return env.RENDER_SANDBOX_NAME || SANDBOX_NAME;
-}
-
 /**
- * Réveille le moteur de rendu cloud (sandbox Vercel) : reprend la sandbox persistante,
+ * Réveille le moteur de rendu cloud (sandbox Vercel) : reprend la sandbox active,
  * met le code du runner à jour et lance le worker en arrière-plan.
+ * Avec `fresh`, crée une sandbox neuve sous un nouveau nom (sans snapshot).
  */
-export async function triggerRunner(env: Bindings, opts: { force?: boolean } = {}): Promise<TriggerResult> {
+export async function triggerRunner(env: Bindings, opts: { force?: boolean; fresh?: boolean } = {}): Promise<TriggerResult> {
   try {
     const settings = await getSettings(env);
     const now = nowMs();
     const engine = engineState(settings, now);
-    if (!opts.force && engine.runnerOnline) {
+    if (!opts.force && !opts.fresh && engine.runnerOnline) {
       return { ok: true, mode: "cloud", detail: "Rendu cloud déjà en cours." };
     }
     const last = Number(settings.sandbox_last_trigger || 0);
-    if (!opts.force && last > 0 && now - last < TRIGGER_COOLDOWN_MS) {
+    if (!opts.force && !opts.fresh && last > 0 && now - last < TRIGGER_COOLDOWN_MS) {
       return { ok: true, mode: "cloud", detail: "Rendu cloud déjà lancé." };
     }
+    const targetName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
     // Verrou optimiste : évite deux créations simultanées de sandbox sur double clic.
     await setSetting(env, "sandbox_last_trigger", String(now));
 
     const sandbox = await Sandbox.getOrCreate({
-      name: sandboxName(env),
+      name: targetName,
       timeout: SANDBOX_TIMEOUT_MS,
       resources: { vcpus: 4 },
       onCreate: async (sb) => {
@@ -135,7 +166,7 @@ export async function triggerRunner(env: Bindings, opts: { force?: boolean } = {
       cmd: "bash",
       args: ["-c", workerLaunchScript(env)],
       cwd: ROOT,
-      env: runnerEnv(env),
+      env: runnerEnv(env, targetName),
       detached: true,
     });
     try {
@@ -143,21 +174,79 @@ export async function triggerRunner(env: Bindings, opts: { force?: boolean } = {
     } catch {
       // Session déjà prolongée au maximum : sans conséquence.
     }
-    await setSetting(env, "sandbox_name", sandboxName(env));
-    return { ok: true, mode: "cloud", detail: "Rendu lancé dans le cloud Vercel." };
+    await setSetting(env, "sandbox_name", targetName);
+    return {
+      ok: true,
+      mode: "cloud",
+      detail: opts.fresh ? "Rendu relancé dans une sandbox fraîche." : "Rendu lancé dans le cloud Vercel.",
+      sandboxName: targetName,
+      fresh: Boolean(opts.fresh),
+    };
   } catch (e) {
     return { ok: false, mode: "cloud", detail: `Sandbox Vercel : ${(e as Error).message || "erreur inconnue"}` };
   }
 }
 
-/** Stoppe la sandbox de rendu (snapshot automatique) — fin de file ou runner bloqué. */
+/** Stoppe la sandbox de rendu active (snapshot automatique) — fin de file ou runner bloqué. */
 export async function stopSandbox(env: Bindings, name?: string): Promise<boolean> {
   try {
-    const sandbox = await Sandbox.get({ name: name || sandboxName(env) });
+    const target = name || activeSandboxName(env, await getSettings(env));
+    const sandbox = await Sandbox.get({ name: target });
     await sandbox.stop();
     return true;
   } catch (e) {
     console.warn("stopSandbox", (e as Error).message);
     return false;
+  }
+}
+
+/** Supprime définitivement une sandbox et ses snapshots orphelins (sans snapshot de sortie). */
+export async function deleteSandbox(env: Bindings, name?: string): Promise<boolean> {
+  try {
+    const target = name || activeSandboxName(env, await getSettings(env));
+    const sandbox = await Sandbox.get({ name: target });
+    await sandbox.delete({ deleteOrphanSnapshots: true });
+    return true;
+  } catch (e) {
+    const status = (e as { response?: { status?: number } }).response?.status;
+    // Sandbox déjà absente : le nom est libre pour une création fraîche.
+    if (status === 404) return true;
+    console.warn("deleteSandbox", name || "", (e as Error).message);
+    return false;
+  }
+}
+
+export interface FreshSandboxResult extends TriggerResult {
+  previousName?: string;
+  deletedOld?: boolean;
+}
+
+/**
+ * Remplace la sandbox active par une sandbox fraîche (sans snapshot) : nouveau nom,
+ * bootstrap complet, worker relancé, puis suppression de l'ancienne sandbox.
+ * Utilisé après un blocage anti-robot YouTube pour repartir d'une IP/empreinte propre.
+ */
+export async function restartInFreshSandbox(env: Bindings): Promise<FreshSandboxResult> {
+  let previousName = sandboxBaseName(env);
+  try {
+    const settings = await getSettings(env);
+    previousName = activeSandboxName(env, settings);
+    const res = await triggerRunner(env, { force: true, fresh: true });
+    if (!res.ok) return { ...res, previousName };
+    // Le bootstrap complet dure plusieurs minutes : le watchdog attend au lieu de relancer/arrêter la sandbox.
+    await setSetting(env, "cloud_runner_last_seen", "0").catch(() => undefined);
+    await setSetting(env, "sandbox_boot_until", String(nowMs() + BOOTSTRAP_GRACE_MS)).catch(() => undefined);
+    let deletedOld = false;
+    if (previousName && previousName !== res.sandboxName) {
+      deletedOld = await deleteSandbox(env, previousName);
+    }
+    return { ...res, previousName, deletedOld };
+  } catch (e) {
+    return {
+      ok: false,
+      mode: "cloud",
+      detail: `Sandbox Vercel : ${(e as Error).message || "erreur inconnue"}`,
+      previousName,
+    };
   }
 }

@@ -16,7 +16,14 @@ import type { Bindings, D1Prepared } from "./env";
 import { RUNNER_STATUSES } from "./constants";
 import { engineState } from "./engine";
 import { purgeExpiredNeonKV } from "./neon";
-import { stopSandbox, triggerRunner } from "./sandboxRunner";
+import {
+  activeSandboxName,
+  deleteSandbox,
+  restartInFreshSandbox,
+  sandboxBaseName,
+  stopSandbox,
+  triggerRunner,
+} from "./sandboxRunner";
 import { getSettings, setSetting } from "./settings";
 import { nowMs } from "./util";
 
@@ -24,6 +31,8 @@ export const MAX_AUTO_ATTEMPTS = 3;
 /** Un projet actif doit aussi être sans mise à jour depuis ce délai pour être repris. */
 const ACTIVE_STALE_MS = 2 * 60 * 1000;
 const FAILED_MSG = "Le moteur de rendu a été interrompu plusieurs fois. Relancez le projet.";
+const FRESH_BOOT_FAILED_MSG =
+  "La nouvelle sandbox n'a pas pu démarrer. Réessayez le projet ou importez le fichier MP4.";
 const WATCHDOG_THROTTLE_MS = 60_000;
 const QUEUED_STALL_MS = 90_000;
 
@@ -106,10 +115,15 @@ export async function requeueStaleProjects(
 /** Passage du watchdog : reprise des projets bloqués puis réveil de la sandbox Vercel si nécessaire. */
 export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): Promise<WatchdogResult> {
   const now = opts.now ?? Date.now();
-  const engine = engineState(await getSettings(env), now);
+  const settings = await getSettings(env);
+  const engine = engineState(settings, now);
   const runnerOnline = engine.runnerOnline;
+  // Sandbox fraîche en cours de bootstrap : ne pas la stopper ni la relancer en double.
+  const bootUntil = Number(settings.sandbox_boot_until || 0);
+  const freshBooting = bootUntil > now;
+  const bootExpired = bootUntil > 0 && bootUntil <= now;
 
-  const { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
+  let { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
 
   const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first<{ n: number }>();
   const queued = Number(countRow?.n ?? 0);
@@ -134,6 +148,53 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
   if (queued === 0 && requeued === 0) {
     // Aucun projet en file : un projet actif sous verrou vivant n'a besoin de personne.
     detail = activeLive > 0 ? "projet actif (verrou vivant)" : "file vide";
+  } else if (freshBooting && activeLive === 0) {
+    // Le worker de la sandbox fraîche démarre après le bootstrap complet : il réclamera la file.
+    detail = "sandbox fraîche en cours de démarrage";
+  } else if (bootExpired && !runnerOnline && activeLive === 0) {
+    // Le bootstrap de la sandbox fraîche n'a jamais abouti : échec explicite des relances bloquées
+    // et remise à zéro de la sandbox active pour que les projets suivants repartent proprement.
+    const stuckRes = await env.DB.prepare(
+      "SELECT id, campaign_id FROM projects WHERE status='queued' AND stage LIKE ?",
+    )
+      .bind("Relance automatique sur une sandbox fraîche%")
+      .all<{ id: string; campaign_id?: string | null }>();
+    const stuckRows = stuckRes.results || [];
+    const stmts: D1Prepared[] = [];
+    for (const r of stuckRows) {
+      const pid = String(r.id);
+      stmts.push(
+        env.DB.prepare(
+          "UPDATE projects SET status='error', stage='Erreur', error=?, lease_until=NULL, updated_at=? WHERE id=?",
+        ).bind(FRESH_BOOT_FAILED_MSG, now, pid),
+      );
+      if (r.campaign_id) {
+        stmts.push(
+          env.DB.prepare("UPDATE campaigns SET status='error', error=?, updated_at=? WHERE id=?").bind(
+            FRESH_BOOT_FAILED_MSG,
+            now,
+            String(r.campaign_id),
+          ),
+        );
+      }
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+    failed += stuckRows.length;
+    const failedActive = activeSandboxName(env, settings);
+    await deleteSandbox(env, failedActive).catch(() => false);
+    await setSetting(env, "sandbox_name", sandboxBaseName(env)).catch(() => undefined);
+    await setSetting(env, "sandbox_boot_until", "0").catch(() => undefined);
+    await setSetting(env, "cloud_runner_last_seen", "0").catch(() => undefined);
+    const remainingRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first<{
+      n: number;
+    }>();
+    if (Number(remainingRow?.n ?? 0) > 0) {
+      const retry = await restartInFreshSandbox(env);
+      dispatched = retry.ok;
+    }
+    detail = stuckRows.length
+      ? `${stuckRows.length} projet(s) en échec : sandbox fraîche non démarrée après le bootstrap`
+      : "sandbox fraîche non démarrée : nouvelle sandbox relancée";
   } else if (runnerOnline && (activeLive > 0 || !runnerStalled)) {
     detail = "runner actif";
   } else {

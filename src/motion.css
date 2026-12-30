@@ -1,0 +1,23 @@
+/* ==========================================================================
+   Mouvement partagé — règles appliquées à toute l'app (web / mobile)
+   - ouverture : 250 ms, ease-out (jamais linéaire)
+   - fermeture : 150 ms, même courbe et même chemin
+   - les éléments qui apparaissent partent de 95 % + fondu (jamais de 0)
+   - mouvement réduit : durées quasi nulles, les fades restent lisibles
+   ========================================================================== */
+
+:root {
+  --motion-open: 250ms;
+  --motion-close: 150ms;
+  --motion-fast: 180ms;
+  --motion-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-scale-from: 0.95;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-open: 1ms;
+    --motion-close: 1ms;
+    --motion-fast: 1ms;
+  }
+}

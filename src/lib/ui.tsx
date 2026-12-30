@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ClipStatus, PlatformId, StyleId } from "../shared/types";
 
 // ---------------------------------------------------------------------------
@@ -98,28 +98,99 @@ interface ToastItem {
   id: number;
   message: string;
   kind: ToastKind;
+  dismissed?: boolean;
 }
 const ToastCtx = createContext<(message: string, kind?: ToastKind) => void>(() => {});
 export function useToast() {
   return useContext(ToastCtx);
 }
 
+function prefersReducedMotion() {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/**
+ * Garde un élément monté le temps de sa sortie animée (150 ms, ou 0 ms en mouvement réduit).
+ * `endExit` est à brancher sur `onAnimationEnd` : le démontage suit la fin réelle de l'animation,
+ * avec un minuteur de secours si l'événement n'arrive pas (animation coupée, onglet en arrière-plan).
+ */
+export function usePresence(open: boolean, exitMs = 150) {
+  const [mounted, setMounted] = useState(open);
+  const timer = useRef<number | null>(null);
+  const clearTimer = useCallback(() => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+  }, []);
+  const endExit = useCallback(() => {
+    clearTimer();
+    setMounted(false);
+  }, [clearTimer]);
+  useEffect(() => {
+    if (open) {
+      clearTimer();
+      setMounted(true);
+      return;
+    }
+    if (!mounted) return;
+    const reduce = prefersReducedMotion();
+    timer.current = window.setTimeout(endExit, reduce ? 0 : exitMs + 80);
+    return clearTimer;
+  }, [open, mounted, exitMs, clearTimer, endExit]);
+  return { mounted, closing: mounted && !open, endExit };
+}
+
+const TOAST_LIFETIME_MS = 5200;
+
+function ToastView({ item, onDone }: { item: ToastItem; onDone: (id: number) => void }) {
+  const [visible, setVisible] = useState(true);
+  const { mounted, closing, endExit } = usePresence(visible && !item.dismissed, 150);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(false), TOAST_LIFETIME_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  useEffect(() => {
+    if (!mounted) onDone(item.id);
+  }, [mounted, item.id, onDone]);
+  if (!mounted) return null;
+  return (
+    <div
+      className={`toast toast-${item.kind}${closing ? " is-leaving" : ""}`}
+      onAnimationEnd={closing ? endExit : undefined}
+    >
+      <span className="toast-dot" />
+      <span>{item.message}</span>
+    </div>
+  );
+}
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
   const push = useCallback((message: string, kind: ToastKind = "info") => {
     const id = Date.now() + Math.random();
-    setItems((prev) => [...prev.slice(-3), { id, message, kind }]);
-    window.setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 5200);
+    setItems((prev) => {
+      const active = prev.filter((t) => !t.dismissed);
+      if (active.length >= 4) {
+        const oldest = active[0];
+        return [...prev.map((t) => (t.id === oldest.id ? { ...t, dismissed: true } : t)), { id, message, kind }];
+      }
+      return [...prev, { id, message, kind }];
+    });
+  }, []);
+  const remove = useCallback((id: number) => {
+    setItems((prev) => prev.filter((t) => t.id !== id));
   }, []);
   return (
     <ToastCtx.Provider value={push}>
       {children}
       <div className="toasts" aria-live="polite">
         {items.map((t) => (
-          <div key={t.id} className={`toast toast-${t.kind}`}>
-            <span className="toast-dot" />
-            <span>{t.message}</span>
-          </div>
+          <ToastView key={t.id} item={t} onDone={remove} />
         ))}
       </div>
     </ToastCtx.Provider>
@@ -141,10 +212,11 @@ export function Modal({
   children: React.ReactNode;
   wide?: boolean;
 }) {
+  const { mounted, closing, endExit } = usePresence(open, 150);
   useEffect(() => {
-    if (!open) return;
+    if (!mounted) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape" && open) onClose();
     };
     document.addEventListener("keydown", onKey);
     const prev = document.body.style.overflow;
@@ -153,10 +225,15 @@ export function Modal({
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = prev;
     };
-  }, [open, onClose]);
-  if (!open) return null;
+  }, [mounted, open, onClose]);
+  if (!mounted) return null;
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className={`modal-backdrop${closing ? " is-closing" : ""}`}
+      aria-hidden={closing || undefined}
+      onMouseDown={(e) => !closing && e.target === e.currentTarget && onClose()}
+      onAnimationEnd={closing ? endExit : undefined}
+    >
       <div className={`modal ${wide ? "modal-wide" : ""}`} role="dialog" aria-modal="true">
         <button className="modal-close" onClick={onClose} aria-label="Fermer">
           <Icon name="x" size={20} />

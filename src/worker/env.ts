@@ -50,6 +50,17 @@ export interface Bindings {
   RENDER_SANDBOX_NAME?: string;
   /** Secret du cron Vercel quotidien (/api/cron/watchdog). */
   CRON_SECRET?: string;
+  /** Cerveau conversationnel de Clipio : API compatible OpenAI (Baseten Model APIs). */
+  BASETEN_API_KEY?: string;
+  BASETEN_MODEL_ID?: string;
+  BASETEN_API_URL?: string;
+  /** Recherche web pour les tendances et l'extraction de marque (un fournisseur suffit). */
+  TAVILY_API_KEY?: string;
+  NOVADA_API_KEY?: string;
+  BRAVE_SEARCH_API_KEY?: string;
+  SERPER_API_KEY?: string;
+  /** "1" = désactive les requêtes web externes (tests hors ligne). */
+  CLIPIO_RESEARCH_OFFLINE?: string;
 }
 
 export type Row = Record<string, unknown>;

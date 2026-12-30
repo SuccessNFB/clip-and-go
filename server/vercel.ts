@@ -33,6 +33,13 @@ function vercelEnv(): Bindings {
     NEON_DATABASE_URL: url,
     RENDER_SANDBOX_NAME: process.env.RENDER_SANDBOX_NAME || "clipio-render",
     CRON_SECRET: process.env.CRON_SECRET,
+    BASETEN_API_KEY: process.env.BASETEN_API_KEY,
+    BASETEN_MODEL_ID: process.env.BASETEN_MODEL_ID,
+    BASETEN_API_URL: process.env.BASETEN_API_URL,
+    TAVILY_API_KEY: process.env.TAVILY_API_KEY,
+    NOVADA_API_KEY: process.env.NOVADA_API_KEY,
+    BRAVE_SEARCH_API_KEY: process.env.BRAVE_SEARCH_API_KEY,
+    SERPER_API_KEY: process.env.SERPER_API_KEY,
   };
 }
 

@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
-import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, LOGO_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
+import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, LOGO_EXT_RE, prepareLogoFile, removeBriefTextBlock, sanitizeFileName } from "../lib/files";
 import BriefFields, { LANGUAGES, briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import {
   ACTIVE_CLIP_STATUSES,
@@ -193,7 +193,7 @@ export default function CampaignPage() {
       if (added) {
         setForm((prev) => (prev ? { ...prev, notes } : prev));
         setDirty(true);
-        toast("Brief ajouté aux consignes : enregistrez le brief.", "info");
+        toast("Brief lu pour l'analyse : enregistrez le brief.", "info");
       }
     }
     setBusy("");
@@ -224,12 +224,12 @@ export default function CampaignPage() {
         toast(`Texte de ${label} non extrait : ${err.message}.`, "error"),
       );
       if (!added) {
-        toast("Le texte de ces briefs est déjà dans les consignes.", "info");
+        toast("Le texte de ces briefs est déjà pris en compte.", "info");
         return;
       }
       setForm((prev) => (prev ? { ...prev, notes } : prev));
       setDirty(true);
-      toast(`Texte de ${added} brief(s) ajouté aux consignes : enregistrez le brief.`, "success");
+      toast(`Texte de ${added} brief(s) ajouté à l'analyse : enregistrez le brief.`, "success");
     } finally {
       setBusy("");
     }
@@ -292,12 +292,24 @@ export default function CampaignPage() {
     setBusy(f.id);
     try {
       const wasLogo = Boolean(form?.logo) && sanitizeFileName(form!.logo) === sanitizeFileName(f.name);
+      const cleanedNotes =
+        form && f.folder === "refs" && f.kind === "file"
+          ? removeBriefTextBlock(form.notes, f.name)
+          : { notes: form?.notes || "", removed: false };
       await api.campaigns.removeFile(id, f.id);
       if (wasLogo) {
         await api.campaigns.update(id, { logo: "" });
         setForm((prev) => (prev ? { ...prev, logo: "" } : prev));
       }
-      toast(`${f.name} supprimé.`, "success");
+      if (cleanedNotes.removed) {
+        setForm((prev) => (prev ? { ...prev, notes: cleanedNotes.notes } : prev));
+      }
+      toast(
+        cleanedNotes.removed
+          ? `${f.name} supprimé. Son texte a été retiré des consignes.`
+          : `${f.name} supprimé.`,
+        "success",
+      );
       await load();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Suppression impossible.", "error");
@@ -584,7 +596,7 @@ export default function CampaignPage() {
               inputMode="url"
               value={linkUrl}
               onChange={(e) => setLinkUrl(e.target.value)}
-              placeholder="https://www.youtube.com/watch?v=… ou lien TikTok / Instagram"
+              placeholder="Collez le lien de la vidéo"
               aria-label="Lien YouTube, TikTok ou Instagram"
               disabled={genActive || generating || generatingLink}
               maxLength={1200}
@@ -827,7 +839,7 @@ export default function CampaignPage() {
                   </h2>
                   <p>
                     Vos briefs en fichiers (.txt, .md, .pdf, .docx) et vos références. Le texte des briefs .txt, .md, PDF et
-                    DOCX est lu automatiquement et ajouté aux consignes du projet. Pour un brief déjà déposé, utilisez « Lire les
+                    DOCX est lu automatiquement et utilisé pour l'analyse du projet. Pour un brief déjà déposé, utilisez « Lire les
                     briefs ».
                   </p>
                 </div>
@@ -838,7 +850,7 @@ export default function CampaignPage() {
                       className="btn btn-outline btn-sm"
                       onClick={() => void extractRefBriefs()}
                       disabled={genActive || Boolean(busy)}
-                      title="Extraire le texte des briefs déjà déposés et l'ajouter aux consignes"
+                      title="Extraire le texte des briefs déjà déposés pour l'analyse"
                     >
                       {busy === "briefs" ? <Spinner size={13} /> : <Icon name="file" size={14} />} Lire les briefs
                     </button>
@@ -895,7 +907,10 @@ export default function CampaignPage() {
               </span>
               <div>
                 <h2>Brief du projet</h2>
-                <p>Enregistré dans le stockage privé du studio. Mis à jour {timeAgo(c.updatedAt)}.</p>
+                <p>
+                  Enregistré dans le stockage privé du studio. Mis à jour {timeAgo(c.updatedAt)}. Les briefs en fichier
+                  s'ajoutent dans « Briefs &amp; références ».
+                </p>
               </div>
             </div>
             <BriefFields

@@ -29,6 +29,12 @@ import {
   transcribeWithWhisperX,
 } from "./lib/campaign.mjs";
 import { buildSfxBank, sfxCuesForClip } from "./lib/sfx.mjs";
+import {
+  YOUTUBE_ANTIBOT_FINAL_MESSAGE,
+  YOUTUBE_ANTIBOT_MESSAGE,
+  YOUTUBE_ANTIBOT_RETRY_FAILED_MESSAGE,
+  isYouTubeAntiBotError,
+} from "./lib/youtube.mjs";
 
 // Moteur de rendu 100 % cloud : lancé par le workflow GitHub Actions (.github/workflows/render-worker.yml).
 const APP_URL = (process.env.APP_URL || "https://clip-and-go.fagebisson-nollan.workers.dev").replace(/\/+$/, "");
@@ -41,6 +47,7 @@ const IDLE_EXIT_SECONDS = Number(process.env.IDLE_EXIT_SECONDS || 60);
 const AUDIO_CHUNK_SEC = 420;
 const QUALITY = process.env.HYPERFRAMES_QUALITY || "looks";
 const WORKER_ID = `${os.hostname()}-${String(process.env.VERCEL_SANDBOX_ID || process.env.GITHUB_RUN_ID || "cloud")}`;
+const RUNNER_SANDBOX_NAME = process.env.RUNNER_SANDBOX_NAME || "";
 // Sortie propre : à la fin de la session, demande au Worker de mettre la sandbox en veille.
 const STOP_ON_EXIT = process.env.STOP_ON_EXIT === "1";
 // Transcription locale faster-whisper (sandbox) : script à côté de worker.mjs.
@@ -61,6 +68,7 @@ let workerState = {
   lastPingOk: null,
   lastPingAt: 0,
   lastError: "",
+  handingOff: false,
 };
 
 /** Pause simple entre deux passages de la boucle de claim. */
@@ -69,6 +77,16 @@ function pause(ms) {
 }
 
 class UserError extends Error {}
+
+/** Blocage anti-robot YouTube : dépend de la sandbox, donc relançable sur une sandbox fraîche. */
+class YouTubeAntiBotError extends UserError {
+  constructor(message = YOUTUBE_ANTIBOT_MESSAGE, detail = "") {
+    super(message);
+    this.name = "YouTubeAntiBotError";
+    this.code = "YOUTUBE_ANTIBOT";
+    this.detail = detail;
+  }
+}
 
 function fmtDur(sec) {
   const s = Math.round(sec);
@@ -240,6 +258,7 @@ async function downloadUrl(url, dir) {
   ];
   if (await hasChromeImpersonation()) attempts.push(["--impersonate", "chrome"]);
   let lastErr = "";
+  let antiBotErr = "";
   for (let i = 0; i < attempts.length; i++) {
     const res = await run("yt-dlp", [...baseArgs, ...attempts[i], url], { allowFail: true, timeoutMs: 12 * 60 * 1000 });
     if (res.code === 0) {
@@ -258,14 +277,17 @@ async function downloadUrl(url, dir) {
       if (f.startsWith("source.")) await rm(path.join(dir, f), { force: true }).catch(() => {});
     }
     const tail = String(lastErr).trim().split("\n").filter(Boolean).slice(-1)[0] || "";
+    const antiBot = isYouTubeAntiBotError(url, lastErr);
+    if (antiBot) antiBotErr = lastErr;
     // Erreurs définitives (vidéo privée, supprimée, lien inconnu) : inutile d'essayer d'autres clients.
-    const fatal = /video is unavailable|private video|has been removed|is not available|unsupported url|is not a valid url|not found|404/i.test(lastErr);
-    if (fatal || !/youtube|sign in|bot|cookies|nsig|player|impersonate|drm|too many requests|try again/i.test(lastErr)) break;
+    const fatal = !antiBot && /video is unavailable|private video|has been removed|is not available|unsupported url|is not a valid url|not found|404/i.test(lastErr);
+    if (fatal || (!antiBot && !/youtube|sign in|bot|cookies|nsig|player|impersonate|drm|too many requests|try again/i.test(lastErr))) break;
     log(`yt-dlp essai ${i + 1} échoué : ${tail.slice(0, 180)}`);
   }
   // Liens directs vers un fichier vidéo : téléchargement HTTP simple.
   const direct = await directDownload(url, dir);
   if (direct) return direct;
+  if (antiBotErr) throw new YouTubeAntiBotError(YOUTUBE_ANTIBOT_MESSAGE, String(antiBotErr).slice(-500));
   const ytdlpMissing = /ENOENT|not found|introuvable/i.test(lastErr);
   const isYouTube = /youtube\.com|youtu\.be/i.test(url);
   const hint = ytdlpMissing
@@ -521,6 +543,58 @@ function friendlyError(e) {
   return `Le moteur de rendu a échoué : ${msg.slice(0, 300)}`;
 }
 
+/** Demande au Worker de relancer le projet sur une sandbox fraîche après un blocage anti-robot. */
+async function requestFreshSandbox(projectId, err) {
+  workerState.handingOff = true;
+  const res = await api(`/api/runner/projects/${projectId}/anti-bot`, {
+    method: "POST",
+    body: {
+      reason: "youtube-antibot",
+      detail: String(err?.detail || err?.message || "").slice(0, 500),
+    },
+    allowFail: true,
+  }).catch((e) => ({ ok: false, error: e.message }));
+  if (res && res.ok && res.accepted) {
+    log(
+      `blocage anti-robot YouTube → relance automatique sur une sandbox fraîche` +
+        (res.sandbox ? ` (${res.sandbox})` : "") +
+        (res.relaunch != null ? ` — relance ${res.relaunch}/${res.maxRelaunches ?? "?"}` : ""),
+    );
+    return { outcome: "fresh-sandbox" };
+  }
+  workerState.handingOff = false;
+  if (res && res.ok && res.reason === "not-active") {
+    log("relance sur sandbox fraîche ignorée : projet déjà repris ou supprimé");
+    return { outcome: "ignored" };
+  }
+  if (res && res.ok && res.reason === "exhausted") {
+    return { outcome: "failed", message: YOUTUBE_ANTIBOT_FINAL_MESSAGE };
+  }
+  const detail = String(res?.error || res?.detail || "").trim();
+  return {
+    outcome: "failed",
+    message: `${YOUTUBE_ANTIBOT_RETRY_FAILED_MESSAGE}${detail ? ` (${detail.slice(0, 180)})` : ""}`,
+  };
+}
+
+/** Handoff anti-robot, sinon signalement d'échec classique (avec le nom de la sandbox appelante). */
+async function handleJobFailure(projectId, e, label) {
+  let err = e;
+  if (e instanceof YouTubeAntiBotError) {
+    const handoff = await requestFreshSandbox(projectId, e);
+    if (handoff.outcome === "fresh-sandbox" || handoff.outcome === "ignored") return handoff.outcome;
+    err = new YouTubeAntiBotError(handoff.message);
+  }
+  const message = friendlyError(err);
+  log(`échec ${label}`, message);
+  if (err?.stack) console.log(String(err.stack).split("\n").slice(0, 6).join("\n"));
+  await api(`/api/runner/projects/${projectId}/fail`, {
+    method: "POST",
+    body: { error: message, sandbox: RUNNER_SANDBOX_NAME || undefined },
+  }).catch((e2) => log("fail report failed", e2.message));
+  return undefined;
+}
+
 async function processJob(project) {
   if (project.sourceType === "campaign") return processCampaignJob(project);
   const id = project.id;
@@ -622,10 +696,8 @@ async function processJob(project) {
     });
     log(`projet ${id} terminé : ${rendered.length} clip(s) en ligne`);
   } catch (e) {
-    const message = friendlyError(e);
-    log("échec projet", message);
-    if (e?.stack) console.log(String(e.stack).split("\n").slice(0, 6).join("\n"));
-    await api(`/api/runner/projects/${id}/fail`, { method: "POST", body: { error: message } }).catch((e2) => log("fail report failed", e2.message));
+    const outcome = await handleJobFailure(id, e, "projet");
+    if (outcome) return outcome;
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
@@ -879,6 +951,7 @@ async function processCampaignJob(project) {
             quality: QUALITY,
             audioMix,
             logoDataUrl,
+            brand: brief.brandKit || null,
             log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
           });
           rendered.push({
@@ -989,10 +1062,8 @@ async function processCampaignJob(project) {
     });
     log(`campagne ${campaign.slug} terminée : ${rendered.length} clip(s) — audio original`);
   } catch (e) {
-    const message = friendlyError(e);
-    log("échec campagne", message);
-    if (e?.stack) console.log(String(e.stack).split("\n").slice(0, 6).join("\n"));
-    await api(`/api/runner/projects/${id}/fail`, { method: "POST", body: { error: message } }).catch((e2) => log("fail report failed", e2.message));
+    const outcome = await handleJobFailure(id, e, "campagne");
+    if (outcome) return outcome;
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
@@ -1011,6 +1082,7 @@ export async function startWorker() {
     lastPingOk: null,
     lastPingAt: 0,
     lastError: "",
+    handingOff: false,
   };
   const pingPath = `/api/runner/ping`;
   log(`moteur prêt (cloud) — app=${APP_URL} repo=${GITHUB_REPO}`);
@@ -1026,7 +1098,7 @@ export async function startWorker() {
   // Heartbeat : le Worker sait que le runner est vivant pendant un long rendu.
   // Le watchdog ne reprend un projet actif que si le runner a vraiment disparu.
   const heartbeat = setInterval(() => {
-    ping().catch(() => {});
+    if (!workerState.handingOff) ping().catch(() => {});
   }, 45000);
   heartbeat.unref?.();
   const startedAt = Date.now();
@@ -1048,12 +1120,17 @@ export async function startWorker() {
       }
       if (claim?.project) {
         workerState.activeProject = claim.project.id;
+        let outcome;
         try {
-          await processJob(claim.project);
+          outcome = await processJob(claim.project);
         } finally {
           workerState.activeProject = null;
           workerState.processed++;
           lastJobAt = Date.now();
+        }
+        if (outcome === "fresh-sandbox") {
+          log("projet relancé sur une sandbox fraîche — arrêt de l'ancienne sandbox");
+          break;
         }
         continue;
       }
@@ -1074,12 +1151,16 @@ export async function startWorker() {
     clearInterval(heartbeat);
     workerState.running = false;
     workerState.activeProject = null;
-    if (STOP_ON_EXIT) {
+    if (STOP_ON_EXIT && !workerState.handingOff) {
       // Sortie propre de la sandbox : signale la fin de session au Worker (mise en veille).
       // L'arrêt (snapshot) prend ~5 à 10 s côté Vercel : on attend jusqu'à 75 s.
       try {
         await Promise.race([
-          api("/api/runner/sleep", { method: "POST", body: {}, allowFail: true }),
+          api("/api/runner/sleep", {
+            method: "POST",
+            body: RUNNER_SANDBOX_NAME ? { name: RUNNER_SANDBOX_NAME } : {},
+            allowFail: true,
+          }),
           sleep(75000),
         ]);
         log("signal de mise en veille du moteur envoyé");
@@ -1089,6 +1170,8 @@ export async function startWorker() {
     }
   }
 }
+
+export { downloadUrl, processJob };
 
 const IS_MAIN = process.argv[1] ? path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) : false;
 if (IS_MAIN) {

@@ -44,6 +44,19 @@ function strList(v, maxItems = 20) {
   return [];
 }
 
+function sanitizeBrand(v) {
+  if (!v || typeof v !== "object") return null;
+  const name = String(v.name || "").trim().slice(0, 70);
+  const c = v.colors && typeof v.colors === "object" ? v.colors : {};
+  const hex = (x) => {
+    const s = String(x || "").trim().toLowerCase();
+    return /^#[0-9a-f]{6}$/.test(s) ? s : "";
+  };
+  const accent = hex(c.accent), bg = hex(c.bg), ink = hex(c.ink);
+  if (!name || !accent || !bg || !ink) return null;
+  return { name, category: String(v.category || "autre").slice(0, 40), baseStyle: STYLES.includes(v.baseStyle) ? v.baseStyle : "clean", colors: { accent, bg, ink } };
+}
+
 function rawBasename(v) {
   const base = String(v ?? "").replace(/\\/g, "/").split("/").pop() || "";
   return base.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
@@ -92,6 +105,7 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     maxDur,
     sfx: b.sfx !== false,
     cutSilences: b.cutSilences !== false,
+    brandKit: sanitizeBrand(b.brandKit),
   };
 }
 

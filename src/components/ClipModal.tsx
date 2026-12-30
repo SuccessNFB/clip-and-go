@@ -38,6 +38,12 @@ export default function ClipModal({
   const [deleting, setDeleting] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [error, setError] = useState("");
+  // Dernier clip affiché : garde le contenu pendant la sortie animée de la modale.
+  const [shown, setShown] = useState<ClipWithProject | null>(clip);
+
+  useEffect(() => {
+    if (clip) setShown(clip);
+  }, [clip]);
 
   useEffect(() => {
     if (!clip) return;
@@ -61,14 +67,14 @@ export default function ClipModal({
     return [caption.trim(), tags].filter(Boolean).join("\n\n");
   }, [caption, hashtags]);
 
-  if (!clip) return null;
-
-  const dirty =
-    title !== clip.title ||
-    hook !== (clip.hook || "") ||
-    caption !== (clip.caption || "") ||
-    description !== (clip.description || "") ||
-    hashtags !== (clip.hashtags || []).map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ");
+  const data = clip ?? shown;
+  const dirty = clip
+    ? title !== clip.title ||
+      hook !== (clip.hook || "") ||
+      caption !== (clip.caption || "") ||
+      description !== (clip.description || "") ||
+      hashtags !== (clip.hashtags || []).map((h) => (h.startsWith("#") ? h : `#${h}`)).join(" ")
+    : false;
 
   async function save() {
     if (!clip) return;
@@ -116,10 +122,11 @@ export default function ClipModal({
 
   return (
     <Modal open={!!clip} onClose={onClose} wide>
-      <div className="clip-modal">
+      {data && (
+        <div className="clip-modal">
         <div className="cm-player">
-          {clip.videoUrl ? (
-            <VideoPlayer src={clip.videoUrl} poster={clip.coverUrl || undefined} compact className="vp-clip" />
+          {data.videoUrl ? (
+            <VideoPlayer src={data.videoUrl} poster={data.coverUrl || undefined} compact className="vp-clip" />
           ) : (
             <div className="cm-novid">
               <Spinner size={22} />
@@ -127,15 +134,15 @@ export default function ClipModal({
             </div>
           )}
           <div className="cm-player-meta">
-            <ScoreBadge score={clip.score} />
-            <span>{clip.durationSec ? formatDuration(clip.durationSec) : `${Math.round(clip.endSec - clip.startSec)} s`}</span>
-            {clip.width && clip.height ? <span>{clip.width}×{clip.height}</span> : null}
-            {clip.renderEngine ? <span>Moteur : {engineLabel(clip.renderEngine)}</span> : null}
-            {clip.sizeBytes ? <span>{(clip.sizeBytes / 1048576).toFixed(1)} Mo</span> : null}
+            <ScoreBadge score={data.score} />
+            <span>{data.durationSec ? formatDuration(data.durationSec) : `${Math.round(data.endSec - data.startSec)} s`}</span>
+            {data.width && data.height ? <span>{data.width}×{data.height}</span> : null}
+            {data.renderEngine ? <span>Moteur : {engineLabel(data.renderEngine)}</span> : null}
+            {data.sizeBytes ? <span>{(data.sizeBytes / 1048576).toFixed(1)} Mo</span> : null}
           </div>
           <div className="cm-player-actions">
-            {clip.videoUrl && (
-              <a className="btn btn-primary btn-sm" href={clip.videoUrl} download target="_blank" rel="noreferrer">
+            {data.videoUrl && (
+              <a className="btn btn-primary btn-sm" href={data.videoUrl} download target="_blank" rel="noreferrer">
                 <Icon name="download" size={16} /> Télécharger le MP4
               </a>
             )}
@@ -144,32 +151,32 @@ export default function ClipModal({
 
         <div className="cm-info">
           <div className="cm-head">
-            <span className="kicker">Clip #{clip.idx + 1}</span>
-            <h2>{clip.title}</h2>
+            <span className="kicker">Clip #{data.idx + 1}</span>
+            <h2>{data.title}</h2>
             <p className="cm-sub">
-              Extrait {formatDuration(clip.startSec)} → {formatDuration(clip.endSec)} · créé le {formatDate(new Date(clip.createdAt).toISOString())}
+              Extrait {formatDuration(data.startSec)} → {formatDuration(data.endSec)} · créé le {formatDate(new Date(data.createdAt).toISOString())}
             </p>
           </div>
 
-          {clip.scores && (
+          {data.scores && (
             <div className="cm-scores">
-              <ScoreBar label="Accroche" value={clip.scores.hook ?? clip.score} />
-              <ScoreBar label="Clarté" value={clip.scores.clarity} />
-              <ScoreBar label="Émotion" value={clip.scores.emotion} />
-              <ScoreBar label="Partage" value={clip.scores.share} />
+              <ScoreBar label="Accroche" value={data.scores.hook ?? data.score} />
+              <ScoreBar label="Clarté" value={data.scores.clarity} />
+              <ScoreBar label="Émotion" value={data.scores.emotion} />
+              <ScoreBar label="Partage" value={data.scores.share} />
             </div>
           )}
 
-          {clip.reason && (
+          {data.reason && (
             <div className="cm-note">
               <Icon name="sparkles" size={15} />
               <div>
                 <b>Pourquoi ce moment ?</b>
-                <p>{clip.reason}</p>
+                <p>{data.reason}</p>
               </div>
             </div>
           )}
-          {clip.quote && <blockquote className="cm-quote">« {clip.quote} »</blockquote>}
+          {data.quote && <blockquote className="cm-quote">« {data.quote} »</blockquote>}
 
           <div className="cm-fields">
             <label className="field">
@@ -186,7 +193,7 @@ export default function ClipModal({
             </label>
             <label className="field">
               <span>Hashtags (séparés par des espaces)</span>
-              <input value={hashtags} onChange={(e) => setHashtags(e.target.value)} placeholder="#astuce #business #podcast" />
+              <input value={hashtags} onChange={(e) => setHashtags(e.target.value)} placeholder="Ajoute des hashtags" />
             </label>
             <label className="field">
               <span>Description interne</span>
@@ -219,7 +226,8 @@ export default function ClipModal({
             )}
           </div>
         </div>
-      </div>
+        </div>
+      )}
     </Modal>
   );
 }

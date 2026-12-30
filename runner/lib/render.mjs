@@ -270,6 +270,74 @@ const ON_ACCENT = {
 };
 for (const k of Object.keys(STYLE_TOKENS)) STYLE_TOKENS[k].onAccent = ON_ACCENT[k];
 
+function brandHex(v) {
+  const s = String(v || "").trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(s) ? s : "";
+}
+
+function brandLum(hex) {
+  const c = (v) => {
+    const x = v / 255;
+    return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+  };
+  const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+  return 0.2126 * c(r) + 0.7152 * c(g) + 0.0722 * c(b);
+}
+
+/**
+ * Applique la palette de marque extraite (brandKit) sur les tokens d'un layout existant :
+ * le layout garde sa structure, mais les couleurs (accent, fond de carte, encre) suivent la marque.
+ */
+export function resolveBrandTokens(styleId, brand) {
+  const sid = styleId in STYLE_TOKENS ? styleId : "neon";
+  const base = STYLE_TOKENS[sid];
+  if (!brand || typeof brand !== "object" || !brand.colors || typeof brand.colors !== "object") return base;
+  const accent = brandHex(brand.colors.accent);
+  const bg = brandHex(brand.colors.bg);
+  const ink = brandHex(brand.colors.ink);
+  if (!accent || !bg || !ink) return base;
+  const onAccent = brandLum(accent) > 0.45 ? "#15130f" : "#ffffff";
+  const out = {
+    ...base,
+    accent,
+    onAccent,
+    hl: accent,
+    activeBg: accent,
+    activeText: onAccent,
+    bar: base.bar ? accent : null,
+    // La palette complète de la marque s'applique à TOUS les layouts : carte de titre
+    // (fond + encre) et cartes de sous-titres, même ceux qui n'en avaient pas par défaut.
+    titleCard: bg,
+    titleText: ink,
+    titleShadow: false,
+    capCard: bg,
+    capInk: ink,
+  };
+  if (!base.titleCard) {
+    // Layout sans carte à l'origine : on garde son inclinaison (souvent 0) et ses contours.
+    out.titleRotate = base.titleRotate ?? 0;
+    out.capCardRadius = base.capCardRadius ?? 22;
+    out.capRadius = base.capRadius ?? 10;
+    out.capCardShadow = base.capCardShadow ?? "0 10px 0 rgba(0,0,0,.22)";
+    out.capActiveShadow = "none";
+    if (!base.capStroke) out.capStroke = null;
+  }
+  if (!base.capCard) {
+    // Sans carte de base, on retire le contour/ombre sombre pour que l'encre de marque reste lisible.
+    out.capStroke = null;
+    out.capShadow = false;
+    out.capActiveShadow = "none";
+    if (base.capBorder === undefined) out.capBorder = null;
+  }
+  if (brand.font === "sans" || brand.font === "display") {
+    out.titleFamily = brand.font;
+    out.titleWeight = brand.font === "sans" ? 900 : 400;
+    out.capFont = brand.font;
+    out.capWeight = brand.font === "sans" ? 800 : 400;
+  }
+  return out;
+}
+
 /** Décor propre à chaque nouvel habillage (HyperFrames : HTML + CSS injectés dans la composition). */
 export const STYLE_DECOR = {
   terracotta: {
@@ -679,9 +747,9 @@ export function buildTitleHtml(hook) {
 // Composition HyperFrames
 // ---------------------------------------------------------------------------
 
-export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout, logoDataUrl = null }) {
+export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout, logoDataUrl = null, tokens = null }) {
   const sid = styleId in STYLE_TOKENS ? styleId : "neon";
-  const tok = STYLE_TOKENS[sid];
+  const tok = tokens || STYLE_TOKENS[sid];
   const deco = STYLE_DECOR[sid] || null;
   const D = Number(duration.toFixed(3));
   const title = buildTitleHtml(hook || "");
@@ -918,6 +986,41 @@ function assColor(hex) {
   return `&H00${b}${g}${r}`.toUpperCase();
 }
 
+/** Couleur ASS pour une balise d'override (\1c&HBBGGRR&). */
+function assBgr(hex) {
+  return `&H${assColor(hex).slice(4)}&`;
+}
+
+/** Valide le logo personnalisé (data URL image) une seule fois pour l'ASS et le filtre FFmpeg. */
+function parseLogoDataUrl(logoDataUrl) {
+  const m = logoDataUrl ? /^data:image\/(png|jpe?g|webp);base64,([\s\S]+)$/i.exec(String(logoDataUrl)) : null;
+  if (!m) return null;
+  return { ext: m[1].toLowerCase() === "jpeg" ? "jpg" : m[1].toLowerCase(), base64: m[2] };
+}
+
+/** Géométrie partagée du filigrane (unités ASS 1080×1920 ; le rendu FFmpeg est en 4K, ×2). */
+function watermarkLayout(logoTop = 46, hasLogo = false) {
+  const top = Math.round(Number(logoTop) || 46);
+  const x = 54;
+  const pad = 8;
+  const logoSize = 36;
+  const badgeW = 50;
+  const badgeH = 32;
+  return {
+    top,
+    x,
+    pillW: hasLogo ? 316 : 332,
+    pillH: 52,
+    pillRadius: 26,
+    logoCircle: { x: x + pad, y: top + pad, size: logoSize },
+    // Marge blanche entre la pastille et le logo (2 px en 1080, soit 4 px en 4K).
+    logoInset: 2,
+    cgBadge: { x: x + pad, y: top + 10, w: badgeW, h: badgeH },
+    textX: hasLogo ? x + pad + logoSize + 11 : x + pad + badgeW + 11,
+    textY: top + 26,
+  };
+}
+
 function assTime(sec) {
   const cs = Math.max(0, Math.round(sec * 100));
   const h = Math.floor(cs / 360000);
@@ -927,8 +1030,8 @@ function assTime(sec) {
   return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(c).padStart(2, "0")}`;
 }
 
-export function buildAss({ duration, hook, groups, options, styleId }) {
-  const tok = STYLE_TOKENS[styleId] || STYLE_TOKENS.neon;
+export function buildAss({ duration, hook, groups, options, styleId, logoTop = 46, logoDataUrl = null, tokens = null }) {
+  const tok = tokens || STYLE_TOKENS[styleId] || STYLE_TOKENS.neon;
   const accent = assColor(tok.activeBg);
   const white = "&H00FFFFFF";
   const title = wrapTitle(hook || "", 3);
@@ -950,6 +1053,43 @@ export function buildAss({ duration, hook, groups, options, styleId }) {
       events.push(`Dialogue: 1,${assTime(g.start)},${assTime(g.end)},Caption,,0,0,0,,{\\an2\\pos(540,1420)}${parts.trim()}`);
     }
   }
+  // Filigrane complet (même pastille que Remotion/HyperFrames) : fond sombre, pastille logo ou C&G, texte de marque.
+  const showWm = options.watermark !== false;
+  const logo = showWm ? parseLogoDataUrl(logoDataUrl) : null;
+  const hasLogo = Boolean(logo);
+  const wm = showWm ? watermarkLayout(logoTop, hasLogo) : null;
+  if (wm) {
+    const dark = tok.watermark !== "cream";
+    const wmFg = assBgr(dark ? "#ffffff" : "#f4ead8");
+    const wmBg = assBgr(dark ? "#000000" : "#15130f");
+    const wmBgAlpha = dark ? "&H66&" : "&H1F&";
+    const { x, top, pillW, pillH, pillRadius, logoCircle, cgBadge, textX, textY } = wm;
+    const pill = `m ${pillRadius} 0 l ${pillW - pillRadius} 0 b ${pillW - 11} 0 ${pillW} 11 ${pillW} ${pillRadius} b ${pillW} ${pillH - 11} ${pillW - 11} ${pillH} ${pillW - pillRadius} ${pillH} l ${pillRadius} ${pillH} b 11 ${pillH} 0 ${pillH - 11} 0 ${pillRadius} b 0 11 11 0 ${pillRadius} 0`;
+    events.push(
+      `Dialogue: 2,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an7\\pos(${x},${top})\\p1\\c${wmBg}\\1a${wmBgAlpha}\\bord0\\shad0}${pill}{\\p0}`,
+    );
+    if (hasLogo) {
+      // Pastille blanche ronde : le logo personnalisé est composé par FFmpeg par-dessus, au même emplacement.
+      const circle = `m 18 0 b 28 0 36 8 36 18 b 36 28 28 36 18 36 b 8 36 0 28 0 18 b 0 8 8 0 18 0`;
+      events.push(
+        `Dialogue: 3,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an7\\pos(${logoCircle.x},${logoCircle.y})\\p1\\c&HFFFFFF&\\1a&H00&\\bord0\\shad0}${circle}{\\p0}`,
+      );
+    } else {
+      const badge = `m 16 0 l 34 0 b 43 0 50 7 50 16 b 50 25 43 32 34 32 l 16 32 b 7 32 0 25 0 16 b 0 7 7 0 16 0`;
+      const badgeBg = assBgr(tok.accent);
+      const badgeFg = assBgr(tok.onAccent || (dark ? "#08090c" : "#ffffff"));
+      events.push(
+        `Dialogue: 3,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an7\\pos(${cgBadge.x},${cgBadge.y})\\p1\\c${badgeBg}\\1a&H00&\\bord0\\shad0}${badge}{\\p0}`,
+      );
+      events.push(
+        `Dialogue: 4,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an5\\pos(${cgBadge.x + cgBadge.w / 2},${cgBadge.y + cgBadge.h / 2})\\fnDejaVu Sans\\fs17\\b1\\c${badgeFg}\\1a&H00&}C&G`,
+      );
+    }
+    events.push(
+      `Dialogue: 4,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an4\\pos(${textX},${textY})\\fnDejaVu Sans\\fs20\\b1\\c${wmFg}\\1a&H00&}CLIP & GO{\\fs15\\b0\\1a&H50&}  by SuccessNFB`,
+    );
+  }
+  const wmStyle = showWm ? `Style: Wm,DejaVu Sans,20,${white},${white},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n` : "";
   return `[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -961,7 +1101,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Title,DejaVu Sans,${titleSize},${white},${white},&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,7,3,8,60,60,170,1
 Style: Caption,DejaVu Sans,78,${accent},${white},&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,8,3,2,50,50,330,1
-
+${wmStyle}
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 ${events.join("\n")}
@@ -971,19 +1111,23 @@ ${events.join("\n")}
 export async function renderWithFfmpeg({ base, out, ass, tmpDir, log = () => {}, logoDataUrl = null, watermark = true, duration = 0, logoTop = 46 }) {
   const assPath = path.join(tmpDir, "subs.ass");
   await writeFile(assPath, ass, "utf8");
-  // Logo personnalisé : incrusté en haut à gauche dans une pastille blanche ronde (même esprit que Remotion/HyperFrames).
-  const data = watermark && logoDataUrl ? /^data:image\/(png|jpe?g|webp);base64,([\s\S]+)$/i.exec(logoDataUrl) : null;
+  // Logo personnalisé : incrusté dans la pastille blanche ronde dessinée par l'ASS (même esprit que Remotion/HyperFrames).
+  const data = watermark ? parseLogoDataUrl(logoDataUrl) : null;
+  const dur = Math.max(0.2, Number(duration) || 1);
   if (data) {
-    const ext = data[1].toLowerCase() === "jpeg" ? "jpg" : data[1].toLowerCase();
-    const logoPath = path.join(tmpDir, `wm-logo.${ext}`);
-    await writeFile(logoPath, Buffer.from(data[2], "base64"));
-    const dur = Math.max(0.2, Number(duration) || 1);
+    const logoPath = path.join(tmpDir, `wm-logo.${data.ext}`);
+    await writeFile(logoPath, Buffer.from(data.base64, "base64"));
+    const wm = watermarkLayout(logoTop, true);
+    const circleX = wm.logoCircle.x * 2;
+    const circleY = wm.logoCircle.y * 2;
+    const circleSize = wm.logoCircle.size * 2;
+    const logoSize = (wm.logoCircle.size - wm.logoInset * 2) * 2;
     const filter =
       `[0:v]ass=subs.ass[basev];` +
-      `color=c=0xffffff:s=112x112:r=30:d=${dur.toFixed(3)},format=rgba,geq=r=255:g=255:b=255:a='if(lte(hypot(X-56,Y-56),52),255,0)'[wmBg];` +
-      `[1:v]scale=82:82:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba[wmLogo];` +
-      `[wmBg][wmLogo]overlay=(W-w)/2:(H-h)/2[wm];` +
-      `[basev][wm]overlay=x=124:y=${Math.round((Number(logoTop) + 4) * 2)}:format=auto[vout]`;
+      `[1:v]scale=${logoSize}:${logoSize}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=${logoSize}:${logoSize}:(ow-iw)/2:(oh-ih)/2:color=0x00000000[wmPad];` +
+      `color=c=black:s=${logoSize}x${logoSize}:r=30:d=${dur.toFixed(3)},format=gray,geq=lum='if(lte(hypot(X-${logoSize / 2 - 0.5},Y-${logoSize / 2 - 0.5}),${logoSize / 2 - 1}),255,0)'[wmMask];` +
+      `[wmPad][wmMask]alphamerge[wmLogo];` +
+      `[basev][wmLogo]overlay=x=${circleX}+(${circleSize}-w)/2:y=${circleY}+(${circleSize}-h)/2:format=auto[vout]`;
     await run(
       "ffmpeg",
       [
@@ -1041,7 +1185,9 @@ async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => 
 // Orchestration d'un clip
 // ---------------------------------------------------------------------------
 
-export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null }) {
+export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null }) {
+  const safeStyleId = styleId in STYLE_TOKENS ? styleId : "neon";
+  const tok = resolveBrandTokens(safeStyleId, brand);
   const idx = clip.idx;
   const start = Number(clip.startSec);
   const end = Number(clip.endSec);
@@ -1085,12 +1231,11 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         fps: 30,
         scale: remotionScale(),
         props: {
-          styleId: styleId in STYLE_TOKENS ? styleId : "neon",
-          tokens: STYLE_TOKENS[styleId] || STYLE_TOKENS.neon,
+          styleId: safeStyleId,
+          tokens: tok,
           layout,
           title: (() => {
             const td = buildTitleData(clip.hook || clip.title || "");
-            const tok = STYLE_TOKENS[styleId] || STYLE_TOKENS.neon;
             return { ...td, fontSize: Math.max(40, Math.round(td.fontSize * (tok.titleScale ?? 1))) };
           })(),
           hook: String(clip.hook || clip.title || ""),
@@ -1121,9 +1266,10 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         hook: clip.hook || clip.title,
         groups,
         options,
-        styleId,
+        styleId: safeStyleId,
         layout,
         logoDataUrl: logoDataUrl || null,
+        tokens: tok,
       });
       await writeFile(path.join(compDir, "index.html"), html, "utf8");
       // La composition HyperFrames rend en 1080×1920 : on suréchantillonne en 2160×3840.
@@ -1143,7 +1289,17 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
 
   if (!rendered) {
     try {
-      const ass = buildAss({ duration, hook: clip.hook || clip.title, groups, options, styleId });
+      const logoTop = layout === "cover" ? 64 : 46;
+      const ass = buildAss({
+        duration,
+        hook: clip.hook || clip.title,
+        groups,
+        options,
+        styleId: safeStyleId,
+        logoTop,
+        logoDataUrl: logoDataUrl || null,
+        tokens: tok,
+      });
       await renderWithFfmpeg({
         base: baseUsed,
         out: finalOut,
@@ -1153,7 +1309,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         logoDataUrl: logoDataUrl || null,
         watermark: options?.watermark !== false,
         duration,
-        logoTop: layout === "cover" ? 64 : 46,
+        logoTop,
       });
       rendered = true;
     } catch (e2) {

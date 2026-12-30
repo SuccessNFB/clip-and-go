@@ -15,6 +15,7 @@ import type {
   PlatformId,
   Project,
   ProjectOptions,
+  AgentStreamEvent,
   StatusInfo,
   StyleId,
   Utterance,
@@ -25,16 +26,19 @@ import {
   transcribeAudio,
   type AnalyzedClip,
 } from "./ai";
-import { buildAgentConversation, buildAgentPlan } from "./agent";
+import { buildAgentPlan } from "./agent";
+import { runAgentChat, runAgentStream } from "./agentChat";
+import { clearAgentMemory, getAgentMemory } from "./memory";
+import { getAgentInsights, recordAgentFeedback, recordAgentLaunch } from "./learning";
 import { recopyClip } from "./copy";
 import type { Bindings, Row } from "./env";
 import { withNeon } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
-import { stopSandbox, triggerRunner } from "./sandboxRunner";
+import { activeSandboxName, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
 import { ACTIVE_STATUSES } from "./constants";
 import { engineState } from "./engine";
 import { getSettings, setSetting } from "./settings";
-import { maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
+import { MAX_AUTO_ATTEMPTS, maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
 import {
   checkPassword,
@@ -322,15 +326,13 @@ app.post("/api/agent/plan", async (c) => {
   return json({ plan });
 });
 
-// Agent Clipio conversationnel : mémoire des choix, questions, confirmation avant lancement.
-app.post("/api/agent/chat", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as Partial<AgentChatInput>;
-  const { results } = await c.env.DB.prepare(
+async function loadAgentCampaigns(env: Bindings): Promise<Campaign[]> {
+  const { results } = await env.DB.prepare(
     `SELECT c.*,
       (SELECT COUNT(*) FROM campaign_files f WHERE f.campaign_id = c.id AND f.folder = 'raw' AND f.kind = 'video' AND f.status = 'ready') AS raw_videos
      FROM campaigns c ORDER BY c.created_at DESC LIMIT 60`,
   ).all<Row>();
-  const campaigns: Campaign[] = (results || []).map((r) => ({
+  return (results || []).map((r) => ({
     id: String(r.id),
     slug: String(r.slug),
     name: String(r.name ?? ""),
@@ -339,14 +341,107 @@ app.post("/api/agent/chat", async (c) => {
     generationId: r.generation_id ? String(r.generation_id) : null,
     folder: `campaigns/${String(r.slug)}`,
     rawVideos: r.raw_videos != null ? Number(r.raw_videos) : 0,
+    brief: safeJsonParse<CampaignBrief | undefined>(r.brief, undefined),
     createdAt: Number(r.created_at ?? 0),
     updatedAt: Number(r.updated_at ?? 0),
   }));
-  const response = buildAgentConversation(
+}
+
+// Agent Clipio conversationnel : cerveau LLM en streaming + mémoire persistante.
+app.post("/api/agent/chat", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<AgentChatInput>;
+  const campaigns = await loadAgentCampaigns(c.env);
+  const response = await runAgentChat(
+    c.env,
     { ...body, message: String(body.message ?? "") } as AgentChatInput,
     campaigns,
   );
   return json(response);
+});
+
+// Même conversation, mais la réponse arrive en temps réel (NDJSON : meta → delta* → done).
+app.post("/api/agent/chat/stream", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Partial<AgentChatInput>;
+  const campaigns = await loadAgentCampaigns(c.env);
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let closed = false;
+      const send = (event: AgentStreamEvent) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+        } catch {
+          closed = true;
+        }
+      };
+      try {
+        await runAgentStream({
+          env: c.env,
+          body: { ...body, message: String(body.message ?? "") } as AgentChatInput,
+          campaigns,
+          emit: send,
+        });
+      } catch (e) {
+        send({ type: "error", error: (e as Error)?.message || "L'agent n'a pas pu répondre." });
+      } finally {
+        if (!closed) {
+          try {
+            controller.close();
+          } catch {
+            // Flux déjà fermé par le client.
+          }
+        }
+      }
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "no-cache, no-store, no-transform",
+      "x-accel-buffering": "no",
+    },
+  });
+});
+
+// Mémoire apprise par Clipio (préférences + faits) : consultation et oubli.
+app.get("/api/agent/memory", async (c) => json({ memory: await getAgentMemory(c.env) }));
+app.delete("/api/agent/memory", async (c) => json({ ok: true, memory: await clearAgentMemory(c.env) }));
+
+// Apprentissage terrain de Clipio : lancements enregistrés et retours de performance.
+app.get("/api/agent/insights", async (c) => json({ insights: await getAgentInsights(c.env) }));
+
+app.post("/api/agent/launches", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const launch = await recordAgentLaunch(c.env, {
+    projectId: typeof body.projectId === "string" ? body.projectId : null,
+    campaignId: typeof body.campaignId === "string" ? body.campaignId : null,
+    title: typeof body.title === "string" ? body.title : "",
+    request: typeof body.request === "string" ? body.request : "",
+    style: typeof body.style === "string" ? body.style : undefined,
+    platform: typeof body.platform === "string" ? body.platform : undefined,
+    minDur: Number(body.minDur),
+    maxDur: Number(body.maxDur),
+    brandName: typeof body.brandName === "string" ? body.brandName : undefined,
+    brandCategory: typeof body.brandCategory === "string" ? body.brandCategory : undefined,
+    sound: typeof body.sound === "string" ? body.sound : undefined,
+  });
+  return json({ ok: true, launch }, 201);
+});
+
+app.post("/api/agent/feedback", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const out = await recordAgentFeedback(c.env, {
+    launchId: typeof body.launchId === "string" ? body.launchId : null,
+    projectId: typeof body.projectId === "string" ? body.projectId : null,
+    rating: typeof body.rating === "string" ? body.rating : undefined,
+    note: typeof body.note === "string" ? body.note : undefined,
+    views: body.views as number | string | null | undefined,
+    sound: typeof body.sound === "string" ? body.sound : undefined,
+  });
+  if (!out.ok) return error("Retour invalide : indique si le clip a marché (top), moyen (ok) ou flop.", 400);
+  return json({ ok: true, insights: out.insights });
 });
 
 // Agent Clipio : refait le copy (titre, accroche, description, légende, hashtags) des clips d'un projet.
@@ -632,9 +727,17 @@ app.get("/api/runner/ping", async (c) => {
 app.post("/api/runner/watchdog", async (c) => json(await runWatchdog(c.env)));
 
 // Fin de file côté worker : heartbeat remis à zéro, puis sandbox stoppée (snapshot automatique).
+// Un ancien worker (sandbox remplacée par une sandbox fraîche) ne doit jamais arrêter la nouvelle.
 app.post("/api/runner/sleep", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { name?: string };
+  const caller = str(body.name).trim();
+  const active = activeSandboxName(c.env, await getSettings(c.env));
+  if (caller && caller !== active) {
+    return json({ ok: true, stopped: false, ignored: true, active });
+  }
   await setSetting(c.env, "cloud_runner_last_seen", "0").catch(() => undefined);
-  const stop = stopSandbox(c.env, c.env.RENDER_SANDBOX_NAME || undefined).catch(() => false);
+  await setSetting(c.env, "sandbox_boot_until", "0").catch(() => undefined);
+  const stop = stopSandbox(c.env, active).catch(() => false);
   // L'arrêt (snapshot) prend environ 5 à 10 s : on attend la fin pour ne pas geler la fonction
   // avant que la sandbox soit réellement arrêtée. Le worker patiente 75 s de son côté.
   const stopped = await Promise.race([
@@ -695,6 +798,103 @@ app.post("/api/runner/projects/:id/progress", async (c) => {
     .bind(status, progress, stage, now + leaseSec * 1000, body.durationSec != null ? Number(body.durationSec) : null, now, id)
     .run();
   return json({ ok: true });
+});
+
+// Blocage anti-robot YouTube dans la sandbox : le projet est remis en file et relancé
+// automatiquement sur une sandbox fraîche (nouveau nom, sans snapshot), dans la limite
+// de MAX_AUTO_ATTEMPTS tentatives au total (1er essai + 2 relances).
+app.post("/api/runner/projects/:id/anti-bot", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const now = nowMs();
+  const status = String(row.status ?? "");
+  const stage = String(row.stage ?? "");
+  const maxRelaunches = Math.max(0, MAX_AUTO_ATTEMPTS - 1);
+  const settings = await getSettings(env);
+  const relaunchStageRe = /Relance automatique sur une sandbox fraîche/i;
+  const acceptAlreadyQueued = (rowNow: Row | null = row, sandbox: string = activeSandboxName(env, settings)) =>
+    json({
+      ok: true,
+      accepted: true,
+      alreadyQueued: true,
+      relaunch: Number(rowNow?.attempts ?? 0),
+      maxRelaunches,
+      sandbox,
+    });
+  // Appel répété (retry ou ancien worker) après une relance déjà enregistrée ou en cours : idempotent.
+  if ((status === "queued" || status === "claimed") && relaunchStageRe.test(stage)) {
+    return acceptAlreadyQueued();
+  }
+  if (!ACTIVE_STATUSES.includes(status as (typeof ACTIVE_STATUSES)[number]) || status === "queued") {
+    return json({ ok: true, accepted: false, reason: "not-active" });
+  }
+  const attempts = Number(row.attempts ?? 0);
+  if (attempts >= MAX_AUTO_ATTEMPTS) {
+    return json({ ok: true, accepted: false, reason: "exhausted", relaunch: attempts, maxRelaunches });
+  }
+  const relaunch = Math.max(1, attempts);
+  const nextStage = `Relance automatique sur une sandbox fraîche (anti-robot YouTube ${relaunch}/${maxRelaunches})`;
+  // Réserve le projet de façon atomique (non réclamable) pendant la création de la sandbox fraîche.
+  // RETURNING id : fiable sur Neon (où meta.changes vaut 0 pour un UPDATE sans RETURNING) comme sur D1.
+  const claim = await env.DB.prepare(
+    `UPDATE projects SET status='claimed', stage=?, error=NULL, progress=0, lease_until=NULL, updated_at=?
+     WHERE id=? AND status IN ('downloading','transcribing','analyzing','rendering') RETURNING id`,
+  )
+    .bind(nextStage, now, id)
+    .run();
+  const claimRows = (claim as { results?: { id?: string }[] })?.results || [];
+  if (!claimRows.length) {
+    const current = await runnerProject(env, id);
+    const curStatus = String(current?.status ?? "");
+    const curStage = String(current?.stage ?? "");
+    if ((curStatus === "queued" || curStatus === "claimed") && relaunchStageRe.test(curStage)) {
+      return acceptAlreadyQueued(current, activeSandboxName(env, await getSettings(env)));
+    }
+    return json({ ok: true, accepted: false, reason: "not-active" });
+  }
+  const fresh = await restartInFreshSandbox(env);
+  if (!fresh.ok) {
+    // Relance impossible : le projet retrouve son état actif pour que l'ancien worker signale l'échec.
+    await env.DB.prepare(
+      `UPDATE projects SET status=?, stage=?, error=?, progress=?, lease_until=?, updated_at=?
+       WHERE id=? AND status='claimed' AND stage=?`,
+    )
+      .bind(status, stage, row.error ?? null, Number(row.progress ?? 0), row.lease_until ?? null, Number(row.updated_at ?? now), id, nextStage)
+      .run()
+      .catch(() => undefined);
+    return json({
+      ok: true,
+      accepted: false,
+      reason: "sandbox-failed",
+      error: fresh.detail || "Relance sur une sandbox fraîche impossible.",
+    });
+  }
+  const queuedAt = nowMs();
+  const stmts: D1Prepared[] = [
+    env.DB.prepare(
+      "UPDATE projects SET status='queued', progress=0, stage=?, error=NULL, lease_until=NULL, updated_at=? WHERE id=? AND status='claimed'",
+    ).bind(nextStage, queuedAt, id),
+  ];
+  if (row.source_type === "campaign" && row.campaign_id) {
+    stmts.push(
+      env.DB.prepare("UPDATE campaigns SET status='generating', error=NULL, updated_at=? WHERE id=?").bind(
+        queuedAt,
+        String(row.campaign_id),
+      ),
+    );
+  }
+  await env.DB.batch(stmts);
+  return json({
+    ok: true,
+    accepted: true,
+    relaunch,
+    maxRelaunches,
+    sandbox: fresh.sandboxName,
+    previousSandbox: fresh.previousName,
+    deletedOld: fresh.deletedOld,
+  });
 });
 
 app.post("/api/runner/projects/:id/transcribe", async (c) => {
@@ -981,7 +1181,18 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
   const env = c.env;
   const row = await runnerProject(env, id);
   if (!row) return error("Projet introuvable.", 404);
-  const body = (await c.req.json().catch(() => ({}))) as { error?: string };
+  const body = (await c.req.json().catch(() => ({}))) as { error?: string; sandbox?: string };
+  // Échec tardif d'une ancienne sandbox (remplacée par une sandbox fraîche) : ne jamais écraser la relance.
+  const callerSandbox = str(body.sandbox).trim();
+  if (callerSandbox) {
+    const active = activeSandboxName(env, await getSettings(env));
+    if (callerSandbox !== active) return json({ ok: true, ignored: true, reason: "old-sandbox" });
+  }
+  // Projet déjà relancé, en cours de relance ou terminé : l'échec tardif est ignoré.
+  if (row.status === "queued" || row.status === "done") return json({ ok: true, ignored: true });
+  if (row.status === "claimed" && /Relance automatique sur une sandbox fraîche/i.test(String(row.stage ?? ""))) {
+    return json({ ok: true, ignored: true, reason: "relaunch-in-progress" });
+  }
   const message = str(body.error, "Le rendu a échoué.").slice(0, 600);
   const now = nowMs();
   const failStmts: D1Prepared[] = [

@@ -112,7 +112,7 @@ export default function NewCampaignPage() {
     setSubmitting(true);
     let campaignId = "";
     try {
-      // Les briefs joints (.txt, .md, PDF, DOCX) enrichissent le brief libre du projet.
+      // Les briefs joints (.txt, .md, PDF, DOCX) enrichissent les consignes d'analyse du projet.
       let notes = form.notes.trim();
       const briefSources = files.filter((f) => f.kind === "brief").map((f) => ({ file: f.file }));
       if (briefSources.some((s) => isBriefTextExtractable(s.file.name))) setProgress("Lecture des briefs joints…");

@@ -29,7 +29,19 @@ async function check(name, fn) {
 }
 
 function makeState() {
-  return { projects: [], campaigns: [], settings: {}, created: 0, stopped: 0, commands: [], fail: false };
+  return {
+    projects: [],
+    campaigns: [],
+    settings: {},
+    created: 0,
+    createdNames: [],
+    stopped: 0,
+    stoppedNames: [],
+    deleted: 0,
+    deletedNames: [],
+    commands: [],
+    fail: false,
+  };
 }
 
 function installStub(state) {
@@ -62,9 +74,21 @@ function makeEnv(state) {
             .map((p) => ({ ...p }));
           return { results };
         }
+        if (sql.includes("SELECT id, campaign_id FROM projects WHERE status='queued' AND stage LIKE")) {
+          const prefix = String(binds[0] ?? "").replace(/%$/, "");
+          return {
+            results: state.projects
+              .filter((p) => p.status === "queued" && String(p.stage || "").startsWith(prefix))
+              .map((p) => ({ id: p.id, campaign_id: p.campaign_id ?? null })),
+          };
+        }
         return { results: [] };
       },
       async first() {
+        if (sql.includes("SELECT * FROM projects WHERE id = ?")) {
+          const p = state.projects.find((x) => x.id === binds[0]);
+          return p ? { ...p } : null;
+        }
         if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE status='queued'")) {
           return { n: state.projects.filter((p) => p.status === "queued").length };
         }
@@ -83,6 +107,9 @@ function makeEnv(state) {
         return null;
       },
       async run() {
+        // Comme Neon pour un UPDATE sans RETURNING : meta.changes vaut 0 ; seules les lignes
+        // RETURNING (results) permettent de savoir si la réservation a réussi.
+        const results = [];
         if (sql.includes("UPDATE projects SET status='error'")) {
           const [msg, now, id] = binds;
           const p = state.projects.find((x) => x.id === id);
@@ -90,6 +117,51 @@ function makeEnv(state) {
             p.status = "error";
             p.stage = "Erreur";
             p.error = msg;
+            p.lease_until = null;
+            p.updated_at = now;
+          }
+        } else if (sql.includes("UPDATE projects SET status='claimed', stage=?") && sql.includes("AND status IN")) {
+          const [stage, now, id] = binds;
+          const p = state.projects.find((x) => x.id === id);
+          if (p && ["downloading", "transcribing", "analyzing", "rendering"].includes(p.status)) {
+            p.status = "claimed";
+            p.stage = stage;
+            p.error = null;
+            p.progress = 0;
+            p.lease_until = null;
+            p.updated_at = now;
+            results.push({ id });
+          }
+        } else if (sql.includes("UPDATE projects SET status=?, stage=?, error=?, progress=?, lease_until=?, updated_at=?")) {
+          const [status, stage, err, progress, lease, updatedAt, id, expectedStage] = binds;
+          const p = state.projects.find((x) => x.id === id);
+          if (p && p.status === "claimed" && p.stage === expectedStage) {
+            p.status = status;
+            p.stage = stage;
+            p.error = err;
+            p.progress = progress;
+            p.lease_until = lease;
+            p.updated_at = updatedAt;
+          }
+        } else if (sql.includes("UPDATE projects SET status='claimed', stage=?")) {
+          const [stage, now, id] = binds;
+          const p = state.projects.find((x) => x.id === id);
+          if (p) {
+            p.status = "claimed";
+            p.stage = stage;
+            p.error = null;
+            p.progress = 0;
+            p.lease_until = null;
+            p.updated_at = now;
+          }
+        } else if (sql.includes("UPDATE projects SET status='queued', progress=0, stage=?")) {
+          const [stage, now, id] = binds;
+          const p = state.projects.find((x) => x.id === id);
+          if (p && p.status === "claimed") {
+            p.status = "queued";
+            p.progress = 0;
+            p.stage = stage;
+            p.error = null;
             p.lease_until = null;
             p.updated_at = now;
           }
@@ -103,16 +175,20 @@ function makeEnv(state) {
             p.updated_at = now;
           }
         } else if (sql.includes("UPDATE campaigns SET status='error'")) {
-          const [msg, now, generationId] = binds;
-          const c = state.campaigns.find((x) => x.generation_id === generationId && x.status === "generating");
+          const [msg, now, key] = binds;
+          const c = sql.includes("WHERE id=?")
+            ? state.campaigns.find((x) => x.id === key)
+            : state.campaigns.find((x) => x.generation_id === key && x.status === "generating");
           if (c) {
             c.status = "error";
             c.error = msg;
             c.updated_at = now;
           }
         } else if (sql.includes("UPDATE campaigns SET status='generating'")) {
-          const [now, generationId] = binds;
-          const c = state.campaigns.find((x) => x.generation_id === generationId);
+          const [now, key] = binds;
+          const c = sql.includes("WHERE id=?")
+            ? state.campaigns.find((x) => x.id === key)
+            : state.campaigns.find((x) => x.generation_id === key);
           if (c) {
             c.status = "generating";
             c.error = null;
@@ -122,7 +198,7 @@ function makeEnv(state) {
           const [key, value] = binds;
           state.settings[key] = String(value);
         }
-        return { success: true };
+        return { success: true, meta: { changes: 0 }, results };
       },
     };
     return api;
@@ -154,7 +230,10 @@ const sandboxStubPlugin = {
           static async getOrCreate(params) {
             const st = globalThis.__sbStub;
             if (st?.fail) throw new Error("panne sandbox simulée");
-            if (st) st.created++;
+            if (st) {
+              st.created++;
+              st.createdNames.push(params?.name);
+            }
             return new Sandbox(params?.name);
           }
           static async get(params) {
@@ -170,7 +249,17 @@ const sandboxStubPlugin = {
           async extendTimeout() {}
           async stop() {
             const st = globalThis.__sbStub;
-            if (st) st.stopped++;
+            if (st) {
+              st.stopped++;
+              st.stoppedNames.push(this.name);
+            }
+          }
+          async delete() {
+            const st = globalThis.__sbStub;
+            if (st) {
+              st.deleted++;
+              st.deletedNames.push(this.name);
+            }
           }
         }
       `,
@@ -406,6 +495,341 @@ try {
       { waitUntil() {} },
     );
     assert.equal(denied.status, 401);
+  });
+
+  await check("blocage anti-robot : relance auto sur sandbox fraîche et suppression de l'ancienne", async () => {
+    const state = makeState();
+    state.projects.push(project("p1", { status: "downloading", attempts: 1, source_type: "campaign", campaign_id: "c1" }));
+    state.campaigns.push({ id: "c1", generation_id: "p1", status: "generating", error: "ancienne erreur" });
+    state.settings.cloud_runner_last_seen = String(Date.now());
+    installStub(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/projects/p1/anti-bot", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+        body: JSON.stringify({ reason: "youtube-antibot" }),
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.accepted, true);
+    assert.equal(body.relaunch, 1);
+    assert.equal(body.maxRelaunches, 2);
+    assert.match(body.sandbox, /^clipio-render-f[a-z0-9]+$/);
+    assert.notEqual(body.sandbox, "clipio-render");
+    assert.equal(state.projects[0].status, "queued");
+    assert.match(state.projects[0].stage, /sandbox fraîche/);
+    assert.ok(Number(state.settings.sandbox_boot_until) > Date.now(), "délai de bootstrap enregistré pour le watchdog");
+    assert.equal(state.projects[0].attempts, 1, "la tentative de relance est comptée au prochain claim");
+    assert.equal(state.projects[0].error, null);
+    assert.equal(state.campaigns[0].status, "generating");
+    assert.equal(state.campaigns[0].error, null);
+    assert.equal(state.settings.sandbox_name, body.sandbox);
+    assert.equal(state.settings.cloud_runner_last_seen, "0");
+    assert.equal(state.created, 1);
+    assert.deepEqual(state.createdNames, [body.sandbox]);
+    assert.equal(state.commands.length, 1);
+    assert.equal(state.commands[0].name, body.sandbox);
+    assert.equal(state.commands[0].cmd.env.RUNNER_SANDBOX_NAME, body.sandbox);
+    assert.equal(state.deleted, 1);
+    assert.deepEqual(state.deletedNames, ["clipio-render"]);
+  });
+
+  await check("anti-robot : 2e relance acceptée puis 3e bloquée (plafond), aucune sandbox recréée", async () => {
+    const state = makeState();
+    state.projects.push(project("p2", { status: "downloading", attempts: 2 }));
+    state.settings.sandbox_name = "clipio-render-fold";
+    installStub(state);
+    const env = makeEnv(state);
+    const call = () =>
+      worker.fetch(
+        new Request("https://example.test/api/runner/projects/p2/anti-bot", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+          body: "{}",
+        }),
+        env,
+        { waitUntil() {} },
+      );
+    const second = await (await call()).json();
+    assert.equal(second.accepted, true);
+    assert.equal(second.relaunch, 2);
+    assert.equal(second.previousSandbox, "clipio-render-fold");
+    assert.notEqual(second.sandbox, "clipio-render-fold");
+    assert.deepEqual(state.deletedNames, ["clipio-render-fold"]);
+    const createdAfterSecond = state.created;
+    const deletedAfterSecond = state.deleted;
+    state.projects[0].status = "downloading";
+    state.projects[0].attempts = 3;
+    const third = await (await call()).json();
+    assert.equal(third.accepted, false);
+    assert.equal(third.reason, "exhausted");
+    assert.equal(state.created, createdAfterSecond);
+    assert.equal(state.deleted, deletedAfterSecond);
+    assert.equal(state.projects[0].status, "downloading");
+  });
+
+  await check("anti-robot : appel répété idempotent et projet déjà terminé ignoré", async () => {
+    const state = makeState();
+    state.projects.push(project("p1", { status: "queued", attempts: 1, stage: "Relance automatique sur une sandbox fraîche (anti-robot YouTube 1/2)" }));
+    state.settings.sandbox_name = "clipio-render-fnew";
+    installStub(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/projects/p1/anti-bot", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    const body = await res.json();
+    assert.equal(body.accepted, true);
+    assert.equal(body.alreadyQueued, true);
+    assert.equal(body.sandbox, "clipio-render-fnew");
+    assert.equal(state.created, 0);
+    assert.equal(state.deleted, 0);
+    state.projects.push(project("p3", { status: "done", attempts: 1 }));
+    const done = await worker.fetch(
+      new Request("https://example.test/api/runner/projects/p3/anti-bot", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    const doneBody = await done.json();
+    assert.equal(doneBody.accepted, false);
+    assert.equal(doneBody.reason, "not-active");
+    assert.equal(state.created, 0);
+  });
+
+  await check("sleep : un ancien nom de sandbox n'arrête pas la sandbox fraîche active", async () => {
+    const state = makeState();
+    state.settings.sandbox_name = "clipio-render-fnew";
+    state.settings.cloud_runner_last_seen = String(Date.now());
+    installStub(state);
+    const env = makeEnv(state);
+    const sleep = (body) =>
+      worker.fetch(
+        new Request("https://example.test/api/runner/sleep", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+          body: JSON.stringify(body),
+        }),
+        env,
+        { waitUntil() {} },
+      );
+    const old = await (await sleep({ name: "clipio-render" })).json();
+    assert.equal(old.stopped, false);
+    assert.equal(old.ignored, true);
+    assert.equal(state.stopped, 0);
+    assert.notEqual(state.settings.cloud_runner_last_seen, "0");
+    const current = await (await sleep({ name: "clipio-render-fnew" })).json();
+    assert.equal(current.stopped, true);
+    assert.deepEqual(state.stoppedNames, ["clipio-render-fnew"]);
+    assert.equal(state.settings.cloud_runner_last_seen, "0");
+  });
+
+  await check("anti-robot : échec de création de la sandbox fraîche → projet restauré tel quel", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.projects.push(
+      project("p1", {
+        status: "downloading",
+        stage: "Téléchargement de la vidéo",
+        error: "ancienne erreur",
+        progress: 42,
+        attempts: 1,
+        lease_until: now + 600000,
+        updated_at: now - 5000,
+      }),
+    );
+    state.fail = true;
+    installStub(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/projects/p1/anti-bot", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    const body = await res.json();
+    assert.equal(body.accepted, false);
+    assert.equal(body.reason, "sandbox-failed");
+    assert.match(body.error, /panne sandbox simulée/);
+    const p = state.projects[0];
+    assert.equal(p.status, "downloading");
+    assert.equal(p.stage, "Téléchargement de la vidéo");
+    assert.equal(p.error, "ancienne erreur");
+    assert.equal(p.progress, 42);
+    assert.equal(p.attempts, 1);
+    assert.equal(p.lease_until, now + 600000);
+    assert.equal(p.updated_at, now - 5000);
+    assert.equal(state.created, 0);
+    assert.equal(state.deleted, 0);
+    assert.equal(state.settings.sandbox_name, undefined);
+  });
+
+  await check("anti-robot : projet déjà en cours de relance (claimed) → idempotent sans nouvelle sandbox", async () => {
+    const state = makeState();
+    state.projects.push(
+      project("p1", {
+        status: "claimed",
+        stage: "Relance automatique sur une sandbox fraîche (anti-robot YouTube 1/2)",
+        attempts: 1,
+      }),
+    );
+    state.settings.sandbox_name = "clipio-render-fnew";
+    installStub(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/projects/p1/anti-bot", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    const body = await res.json();
+    assert.equal(body.accepted, true);
+    assert.equal(body.alreadyQueued, true);
+    assert.equal(body.sandbox, "clipio-render-fnew");
+    assert.equal(state.created, 0);
+    assert.equal(state.deleted, 0);
+  });
+
+  await check("watchdog : n'arrête ni ne relance une sandbox fraîche en cours de bootstrap", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.projects.push(project("p1", { status: "queued", updated_at: now - 120000 }));
+    state.settings.cloud_runner_last_seen = String(now);
+    state.settings.sandbox_boot_until = String(now + 600000);
+    state.settings.sandbox_name = "clipio-render-fnew";
+    installStub(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/watchdog", {
+        method: "POST",
+        headers: { authorization: "Bearer test-secret" },
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.match(body.detail, /sandbox fraîche en cours de démarrage/);
+    assert.equal(body.stopped, false);
+    assert.equal(body.dispatched, false);
+    assert.equal(state.stopped, 0);
+    assert.equal(state.created, 0);
+  });
+
+  await check("watchdog : stop et relance utilisent le nom de la sandbox active après rotation", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.projects.push(project("p1", { status: "downloading", lease_until: now - 1000, updated_at: now - 300000, attempts: 1 }));
+    state.settings.cloud_runner_last_seen = String(now);
+    state.settings.sandbox_name = "clipio-render-fnew";
+    installStub(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/watchdog", {
+        method: "POST",
+        headers: { authorization: "Bearer test-secret" },
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.stopped, true);
+    assert.equal(body.dispatched, true);
+    assert.deepEqual(state.stoppedNames, ["clipio-render-fnew"]);
+    assert.deepEqual(state.createdNames, ["clipio-render-fnew"]);
+  });
+
+  await check("fail : échec tardif d'une ancienne sandbox ou pendant la relance ignoré", async () => {
+    const state = makeState();
+    state.settings.sandbox_name = "clipio-render-fnew";
+    state.projects.push(project("p1", { status: "downloading", stage: "Téléchargement", error: null }));
+    state.projects.push(
+      project("p2", {
+        status: "claimed",
+        stage: "Relance automatique sur une sandbox fraîche (anti-robot YouTube 1/2)",
+        attempts: 1,
+      }),
+    );
+    installStub(state);
+    const env = makeEnv(state);
+    const fail = (id, body) =>
+      worker.fetch(
+        new Request(`https://example.test/api/runner/projects/${id}/fail`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+          body: JSON.stringify(body),
+        }),
+        env,
+        { waitUntil() {} },
+      );
+    const old = await (await fail("p1", { error: "échec tardif", sandbox: "clipio-render" })).json();
+    assert.equal(old.ignored, true);
+    assert.equal(old.reason, "old-sandbox");
+    assert.equal(state.projects[0].status, "downloading");
+    assert.equal(state.projects[0].error, null);
+    const relaunching = await (await fail("p2", { error: "échec tardif", sandbox: "clipio-render-fnew" })).json();
+    assert.equal(relaunching.ignored, true);
+    assert.equal(relaunching.reason, "relaunch-in-progress");
+    assert.equal(state.projects[1].status, "claimed");
+    const current = await (await fail("p1", { error: "échec réel", sandbox: "clipio-render-fnew" })).json();
+    assert.equal(current.ignored, undefined);
+    assert.equal(state.projects[0].status, "error");
+    assert.equal(state.projects[0].error, "échec réel");
+  });
+
+  await check("watchdog : bootstrap d'une sandbox fraîche en échec → projet en erreur, sandbox nettoyée", async () => {
+    const state = makeState();
+    const now = Date.now();
+    const stage = "Relance automatique sur une sandbox fraîche (anti-robot YouTube 1/2)";
+    state.projects.push(project("p1", { status: "queued", stage, updated_at: now - 120000, campaign_id: "c1", source_type: "campaign" }));
+    state.campaigns.push({ id: "c1", generation_id: "p1", status: "generating", error: null });
+    state.settings.sandbox_boot_until = String(now - 1000);
+    state.settings.sandbox_name = "clipio-render-fdead";
+    state.settings.cloud_runner_last_seen = "0";
+    installStub(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/watchdog", {
+        method: "POST",
+        headers: { authorization: "Bearer test-secret" },
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.failed, 1);
+    assert.match(body.detail, /sandbox fraîche non démarrée/);
+    assert.equal(state.projects[0].status, "error");
+    assert.equal(state.projects[0].stage, "Erreur");
+    assert.match(state.projects[0].error, /n'a pas pu démarrer/);
+    assert.equal(state.campaigns[0].status, "error");
+    assert.match(state.campaigns[0].error, /n'a pas pu démarrer/);
+    assert.deepEqual(state.deletedNames, ["clipio-render-fdead"]);
+    assert.equal(state.settings.sandbox_name, "clipio-render");
+    assert.equal(state.settings.sandbox_boot_until, "0");
+    assert.equal(state.settings.cloud_runner_last_seen, "0");
+    assert.equal(state.stopped, 0);
+    assert.equal(state.created, 0);
   });
 
   await check("route POST /api/runner/watchdog : 401 sans jeton, 200 avec RUNNER_SECRET", async () => {
