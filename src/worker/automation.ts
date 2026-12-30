@@ -128,7 +128,17 @@ export async function getAutomationState(env: Bindings): Promise<AutomationState
     hasActiveGeneration: activeCampaigns.has(String(r.id)),
     lastGeneratedAt: lastByCampaign.get(String(r.id)) ?? null,
   }));
-  const notifications = parseList<AutomationNotification>(settings.automation_notifications).slice(0, MAX_NOTIFICATIONS);
+  // Anciennes notifications : retire le champ email et la mention « par email » d'avant le retrait des mails.
+  const notifications = parseList<AutomationNotification & { email?: unknown }>(settings.automation_notifications)
+    .map((n) => {
+      const clean = { ...n };
+      delete clean.email;
+      if (clean.kind === "test" && typeof clean.body === "string") {
+        clean.body = clean.body.replace("ici, par email et sur Telegram", "ici et sur Telegram");
+      }
+      return clean;
+    })
+    .slice(0, MAX_NOTIFICATIONS);
   const rawLast = safeJsonParse<AutomationRunResult | null>(settings.automation_last_status, null);
   const lastRun = rawLast && typeof rawLast === "object" && Array.isArray(rawLast.launched) ? rawLast : null;
   return {

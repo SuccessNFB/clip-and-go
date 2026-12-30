@@ -8254,7 +8254,14 @@ async function getAutomationState(env) {
     hasActiveGeneration: activeCampaigns.has(String(r.id)),
     lastGeneratedAt: lastByCampaign.get(String(r.id)) ?? null
   }));
-  const notifications = parseList(settings.automation_notifications).slice(0, MAX_NOTIFICATIONS);
+  const notifications = parseList(settings.automation_notifications).map((n) => {
+    const clean2 = { ...n };
+    delete clean2.email;
+    if (clean2.kind === "test" && typeof clean2.body === "string") {
+      clean2.body = clean2.body.replace("ici, par email et sur Telegram", "ici et sur Telegram");
+    }
+    return clean2;
+  }).slice(0, MAX_NOTIFICATIONS);
   const rawLast = safeJsonParse(settings.automation_last_status, null);
   const lastRun = rawLast && typeof rawLast === "object" && Array.isArray(rawLast.launched) ? rawLast : null;
   return {

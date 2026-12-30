@@ -572,6 +572,29 @@ try {
     assert.equal(st.notifications.length, 1);
   });
 
+  await check("anciennes notifications : champ email et mention « par email » retirés à la lecture", async () => {
+    const state = useState(makeState());
+    const env = makeEnv(state);
+    state.settings.automation_notifications = JSON.stringify([
+      {
+        id: "ntf_old",
+        at: 1,
+        kind: "test",
+        title: "Message de test — CLIP & GO",
+        body: "L'agent automatique fonctionne : tu recevras un message ici, par email et sur Telegram (si le bot est configuré).",
+        email: { status: "sent", to: "ancien@exemple.test" },
+      },
+      { id: "ntf_err", at: 2, kind: "automation_error", title: "Erreur", body: "Quota atteint", email: { status: "sent" } },
+    ]);
+    const st = await A.getAutomationState(env);
+    assert.equal(st.notifications.length, 2);
+    assert.equal("email" in st.notifications[0], false);
+    assert.equal("email" in st.notifications[1], false);
+    assert.equal(st.notifications[1].body, "Quota atteint");
+    assert.equal(st.notifications[0].body, "L'agent automatique fonctionne : tu recevras un message ici et sur Telegram (si le bot est configuré).");
+    assert.equal(st.notifications[0].telegram, undefined, "aucun statut Telegram inventé");
+  });
+
   await check("chaînage après sleep : relance la sandbox si la file contient encore des campagnes (plafonné)", async () => {
     const state = useState(makeState());
     const env = makeEnv(state);
