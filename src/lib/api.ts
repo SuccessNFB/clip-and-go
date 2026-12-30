@@ -23,6 +23,7 @@ import type {
   ClipAssistResult,
   ClipEditInput,
   ClipWithProject,
+  DriveImportAllResult,
   DriveImportResult,
   DriveScan,
   Project,
@@ -228,6 +229,8 @@ export const api = {
       }),
     importDrive: (id: string, body: { url: string; fileId: string; startChunk?: number }) =>
       request<DriveImportResult>(`/api/campaigns/${encodeURIComponent(id)}/drive/import`, { method: "POST", json: body }),
+    importAllDrive: (id: string, body: { url: string; fresh?: boolean }) =>
+      request<DriveImportAllResult>(`/api/campaigns/${encodeURIComponent(id)}/drive/import-all`, { method: "POST", json: body }),
   },
 };
 

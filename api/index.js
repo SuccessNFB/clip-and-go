@@ -6903,7 +6903,7 @@ function mapFile(r) {
     path: String(r.path),
     kind,
     size: Number(r.size ?? 0),
-    storage: r.storage === "kv" ? "kv" : "repo",
+    storage: r.storage === "kv" ? "kv" : r.storage === "drive" ? "drive" : "repo",
     chunkCount: Number(r.chunk_count ?? 0),
     status: r.status === "ready" ? "ready" : "uploading",
     createdAt: Number(r.created_at ?? 0),
@@ -7634,6 +7634,11 @@ function registerCampaignRoutes(app2, deps) {
     const env = c.env;
     const file = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, id).first();
     if (!file || file.status !== "ready") return error("Fichier introuvable.", 404);
+    if (file.storage === "drive") {
+      const driveId = String(file.path || "").replace(/^drive:/, "");
+      if (!driveId) return error("R\xE9f\xE9rence Drive invalide.", 500);
+      return c.redirect(`https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`, 302);
+    }
     const chunks = Math.max(1, Number(file.chunk_count ?? 0));
     const name = String(file.name);
     const size = Math.max(0, Number(file.size ?? 0));
@@ -7718,6 +7723,93 @@ function registerCampaignRoutes(app2, deps) {
     } catch (e) {
       return error(e.message || "Dossier Drive illisible.", 400);
     }
+  });
+  app2.post("/api/campaigns/:id/drive/import-all", async (c) => {
+    const id = c.req.param("id");
+    const env = c.env;
+    const body = await c.req.json().catch(() => ({}));
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    const brief0 = safeJsonParse(row.brief, null);
+    if (!brief0) return error("Brief de campagne illisible.", 500);
+    const url = str(body.url).trim() || str(brief0.driveUrl).trim();
+    if (!url) return error("Lien du dossier Drive manquant.", 400);
+    let scan;
+    try {
+      scan = await scanDriveFolderCached(env, url, { fresh: body.fresh === true });
+    } catch (e) {
+      return error(e.message || "Dossier Drive illisible.", 400);
+    }
+    const brief = { ...brief0 };
+    const driveFiles = { ...brief.driveFiles || {} };
+    const mediaRoles = sanitizeMediaRoles(void 0, brief.mediaRoles);
+    const existing = await env.DB.prepare("SELECT id, folder, name FROM campaign_files WHERE campaign_id = ?").bind(id).all();
+    const owners = /* @__PURE__ */ new Map();
+    for (const r of existing.results || []) {
+      owners.set(`${String(r.folder)}/${String(r.name)}`, driveFiles[String(r.name)] || "");
+    }
+    const usedIds = new Set(Object.values(driveFiles));
+    let music = brief.music || "";
+    let logo = brief.logo || "";
+    let musics = Array.isArray(brief.musics) ? [...brief.musics] : music ? [music] : [];
+    const now = nowMs();
+    const stmts = [];
+    let linked = 0;
+    let videos = 0;
+    let skipped = 0;
+    for (const entry of scan.entries) {
+      if (!entry.importable || !entry.folder || usedIds.has(entry.id)) {
+        skipped++;
+        continue;
+      }
+      const folder = entry.folder;
+      let name = entry.exportName;
+      let owner = owners.get(`${folder}/${name}`);
+      let bump = 2;
+      while (owner !== void 0 && owner !== entry.id) {
+        name = suffixedFileName(entry.exportName, bump++);
+        owner = owners.get(`${folder}/${name}`);
+      }
+      const cfId = newId("cf");
+      const kind = kindFromExt(extOf2(name));
+      const size = entry.size != null && Number(entry.size) > 0 ? Number(entry.size) : 0;
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO campaign_files (id, campaign_id, folder, name, path, kind, size, storage, chunk_count, uploaded_chunks, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'drive', 0, '[]', 'ready', ?, ?)`
+        ).bind(cfId, id, folder, name, `drive:${entry.id}`, kind, size, now, now)
+      );
+      owners.set(`${folder}/${name}`, entry.id);
+      usedIds.add(entry.id);
+      driveFiles[name] = entry.id;
+      if (folder === "raw" && DRIVE_ROLES.includes(entry.role)) {
+        mediaRoles[name] = entry.role;
+      }
+      if (entry.role === "logo" && !logo) logo = name;
+      if (entry.role === "music") {
+        if (!music) music = name;
+        if (!musics.includes(name)) musics.push(name);
+      }
+      linked++;
+      if (entry.kind === "video" && folder === "raw") videos++;
+      if (stmts.length >= 100) await env.DB.batch(stmts.splice(0));
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+    if (linked > 0) {
+      const finalBrief = {
+        ...brief,
+        driveUrl: scan.url,
+        driveFolderId: scan.folderId,
+        driveFiles,
+        mediaRoles,
+        logo,
+        music,
+        musics: musics.slice(0, 12),
+        updatedAt: new Date(now).toISOString()
+      };
+      await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(finalBrief), now, id).run();
+    }
+    return json({ ok: true, linked, skipped, total: scan.entries.length, videos });
   });
   app2.post("/api/campaigns/:id/drive/import", async (c) => {
     const id = c.req.param("id");
@@ -8036,23 +8128,64 @@ function registerCampaignRoutes(app2, deps) {
   app2.get("/api/runner/campaigns/:campaignId/files", async (c) => {
     const campaignId = c.req.param("campaignId");
     const { results } = await c.env.DB.prepare(
-      "SELECT id, folder, name, kind, storage, chunk_count FROM campaign_files WHERE campaign_id = ? AND status = 'ready' ORDER BY folder, name"
+      "SELECT id, folder, name, kind, storage, size, chunk_count FROM campaign_files WHERE campaign_id = ? AND status = 'ready' ORDER BY folder, name"
     ).bind(campaignId).all();
+    const cs = chunkBytes(c.env);
     return json({
-      files: (results || []).map((r) => ({
-        id: String(r.id),
-        folder: String(r.folder),
-        name: String(r.name),
-        kind: String(r.kind),
-        storage: r.storage === "kv" ? "kv" : "repo",
-        chunkCount: Number(r.chunk_count ?? 0)
-      }))
+      files: (results || []).map((r) => {
+        const storage = r.storage === "kv" ? "kv" : r.storage === "drive" ? "drive" : "repo";
+        const chunkCount = storage === "drive" ? Math.max(1, Math.min(MAX_CHUNKS2, Math.ceil(Math.max(0, Number(r.size ?? 0)) / cs))) : Number(r.chunk_count ?? 0);
+        return {
+          id: String(r.id),
+          folder: String(r.folder),
+          name: String(r.name),
+          kind: String(r.kind),
+          storage,
+          size: Math.max(0, Number(r.size ?? 0)),
+          chunkCount
+        };
+      })
     });
   });
   app2.get("/api/runner/campaigns/:campaignId/files/:fileId/chunk", async (c) => {
     const campaignId = c.req.param("campaignId");
     const fileId = c.req.param("fileId");
     const index = int(c.req.query("index"), 0, 0, MAX_CHUNKS2);
+    const file = await c.env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, campaignId).first();
+    if (!file) return error("Morceau de fichier introuvable.", 404);
+    if (file.storage === "drive") {
+      const driveId = String(file.path || "").replace(/^drive:/, "");
+      if (!driveId) return error("R\xE9f\xE9rence Drive invalide.", 500);
+      const size = Math.max(0, Number(file.size ?? 0));
+      const cs = chunkBytes(c.env);
+      const start = index * cs;
+      const end = size > 0 ? Math.min(size - 1, start + cs - 1) : void 0;
+      if (size > 0 && start >= size) return error("Morceau de fichier introuvable.", 404);
+      let res;
+      try {
+        res = await openDriveDownload(
+          { id: driveId, mime: "", name: String(file.name) },
+          end != null ? { range: { start, end }, timeoutMs: 9e4 } : { timeoutMs: 9e4 }
+        );
+      } catch (e) {
+        return error(e.message || "T\xE9l\xE9chargement Drive impossible.", 502);
+      }
+      if (!res.ok && res.status !== 206) return error(`Drive a refus\xE9 le fichier (${res.status}).`, 502);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      let out;
+      if (res.status === 206) {
+        out = buf;
+      } else if (end != null && buf.byteLength > end) {
+        out = buf.subarray(start, end + 1);
+      } else {
+        out = start === 0 ? buf : new Uint8Array(0);
+      }
+      if (!out.byteLength) return error("Morceau Drive vide.", 502);
+      return new Response(out, {
+        status: 200,
+        headers: { "content-type": "application/octet-stream", "content-length": String(out.byteLength) }
+      });
+    }
     const data = await c.env.UPLOADS.get(`cup/${campaignId}/${fileId}/${index}`, "arrayBuffer");
     if (!data) return error("Morceau de fichier introuvable.", 404);
     return new Response(data, {

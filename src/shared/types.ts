@@ -348,6 +348,18 @@ export interface DriveSummary {
 }
 
 /** Réponse de POST /api/campaigns/:id/drive/import (un fichier, repris morceau par morceau si besoin). */
+export interface DriveImportAllResult {
+  ok: boolean;
+  /** Fichiers Drive reliés à la campagne (sans copie : lus à la demande pendant le rendu). */
+  linked: number;
+  /** Fichiers déjà présents dans la campagne ou non importables. */
+  skipped: number;
+  /** Nombre de fichiers analysés dans le dossier Drive. */
+  total: number;
+  /** Vidéos reliées. */
+  videos: number;
+}
+
 export interface DriveImportResult {
   done: boolean;
   file?: CampaignFile;
@@ -500,7 +512,7 @@ export interface CampaignFile {
   path: string;
   kind: CampaignFileKind;
   size: number;
-  storage: "repo" | "kv";
+  storage: "repo" | "kv" | "drive";
   chunkCount: number;
   status: "uploading" | "ready";
   createdAt: number;

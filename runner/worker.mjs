@@ -753,7 +753,39 @@ async function processJob(project) {
 // campagne, servis par l'API du Worker depuis le stockage privé (D1 + KV).
 // ---------------------------------------------------------------------------
 
-async function materializeCampaignFiles(campaign, campDir, { skipVideo = false, skipNames = null, onlyNames = null } = {}) {
+/** Télécharge un fichier de campagne morceau par morceau (stockage privé ou Drive relié). */
+async function fetchCampaignChunks(campaignId, f, dest, { quiet = false } = {}) {
+  const chunks = Number(f.chunkCount || 0);
+  if (!chunks) return false;
+  await mkdir(path.dirname(dest), { recursive: true });
+  await writeFile(dest, new Uint8Array(0));
+  for (let i = 0; i < chunks; i++) {
+    let ok = false;
+    for (let attempt = 0; attempt < 4 && !ok; attempt++) {
+      let res = null;
+      try {
+        res = await fetch(`${APP_URL}/api/runner/campaigns/${campaignId}/files/${encodeURIComponent(f.id)}/chunk?index=${i}`, {
+          headers: { authorization: `Bearer ${RUNNER_SECRET}` },
+        });
+      } catch {
+        res = null;
+      }
+      if (res && res.ok) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (!buf.length) throw new Error("Morceau vide");
+        await appendFile(dest, buf);
+        ok = true;
+      } else {
+        await sleep(1500 * (attempt + 1));
+      }
+    }
+    if (!ok) throw new Error(`Morceau ${i + 1}/${chunks} du fichier raw/${f.name} introuvable`);
+  }
+  if (!quiet) log(`raw/${f.name} récupéré (${chunks} morceau(x))`);
+  return true;
+}
+
+async function materializeCampaignFiles(campaign, campDir, { skipVideo = false, skipNames = null, onlyNames = null, remoteVideos = null, eagerNames = null } = {}) {
   const list = await api(`/api/runner/campaigns/${campaign.id}/files`, { allowFail: true });
   const files = Array.isArray(list?.files) ? list.files : [];
   const rawDir = path.join(campDir, "raw");
@@ -771,25 +803,15 @@ async function materializeCampaignFiles(campaign, campDir, { skipVideo = false, 
     const chunks = Number(f.chunkCount || 0);
     if (!chunks) continue;
     const dest = path.join(rawDir, f.name);
-    await writeFile(dest, new Uint8Array(0));
-    for (let i = 0; i < chunks; i++) {
-      let ok = false;
-      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-        const res = await fetch(`${APP_URL}/api/runner/campaigns/${campaign.id}/files/${encodeURIComponent(f.id)}/chunk?index=${i}`, {
-          headers: { authorization: `Bearer ${RUNNER_SECRET}` },
-        });
-        if (res.ok) {
-          const buf = Buffer.from(await res.arrayBuffer());
-          if (!buf.length) throw new Error("Morceau vide");
-          await appendFile(dest, buf);
-          ok = true;
-        } else {
-          await sleep(1500);
-        }
-      }
-      if (!ok) throw new Error(`Morceau ${i + 1}/${chunks} du fichier raw/${f.name} introuvable`);
+    // Tous les fichiers du Drive sont reliés à la campagne : les vidéos sont téléchargées une
+    // par une juste avant leur traitement (pas de copie de dizaines de Go au démarrage) ;
+    // musiques, logo et autres assets sont prêts tout de suite.
+    const eager = f.kind !== "video" || Boolean(eagerNames && eagerNames.has(f.name));
+    if (!eager && remoteVideos) {
+      remoteVideos.push({ id: f.id, name: f.name, size: Number(f.size || 0), chunkCount: chunks });
+      continue;
     }
-    log(`raw/${f.name} récupéré (${chunks} morceau(x))`);
+    await fetchCampaignChunks(campaign.id, { id: f.id, name: f.name, chunkCount: chunks }, dest);
   }
   return files;
 }
@@ -903,7 +925,19 @@ async function processCampaignJob(project) {
     if (skipClipped && Array.isArray(cpRes?.campaignClipped)) {
       for (const n of cpRes.campaignClipped) if (typeof n === "string" && n) doneSet.add(n);
     }
-    await materializeCampaignFiles(campaign, campDir, { skipVideo: Boolean(linkedUrl), skipNames: linkedUrl ? null : doneSet });
+    const eagerNames = new Set();
+    for (const n of campaignMusicNames(brief)) eagerNames.add(n);
+    if (brief.logo) eagerNames.add(brief.logo);
+    if (brief.mediaRoles && typeof brief.mediaRoles === "object") {
+      for (const [n, r] of Object.entries(brief.mediaRoles)) if (r === "music" || r === "logo") eagerNames.add(n);
+    }
+    const remoteVideos = [];
+    await materializeCampaignFiles(campaign, campDir, {
+      skipVideo: Boolean(linkedUrl),
+      skipNames: linkedUrl ? null : doneSet,
+      remoteVideos,
+      eagerNames,
+    });
     let rawVideos;
     if (linkedUrl) {
       await progress(id, "downloading", 6, "Téléchargement de la vidéo depuis le lien", 1800);
@@ -915,6 +949,12 @@ async function processCampaignJob(project) {
       log(`lien ${linkedUrl} → ${rawVideos[0].name} (${(linkStat.size / 1048576).toFixed(1)} Mo)`);
     } else {
       rawVideos = await listRawVideos(campDir);
+      const onDisk = new Set(rawVideos.map((r) => r.name));
+      for (const rv of remoteVideos) {
+        if (onDisk.has(rv.name)) continue;
+        rawVideos.push({ name: rv.name, path: null, size: Number(rv.size || 0), remote: rv });
+      }
+      rawVideos.sort((a, b) => a.name.localeCompare(b.name, "fr"));
     }
     if (!rawVideos.length) {
       throw new UserError(
@@ -1010,6 +1050,22 @@ async function processCampaignJob(project) {
       if (doneSet.has(raw.name)) {
         log(`raw/${raw.name} : déjà traité (reprise) — ignoré`);
         continue;
+      }
+      if (raw.remote) {
+        // Vidéo du Drive (ou de la campagne) téléchargée seulement maintenant, juste avant usage.
+        const dest = path.join(campDir, "raw", raw.name);
+        if (likelyMain(raw.name)) {
+          await progress(
+            id,
+            "downloading",
+            Math.max(4, Math.round(Number(project.progress || 0))),
+            `Téléchargement de raw/${raw.name}`,
+            1800,
+          ).catch(() => {});
+        }
+        await fetchCampaignChunks(campaign.id, raw.remote, dest);
+        raw.path = dest;
+        raw.remote = null;
       }
       let meta;
       try {

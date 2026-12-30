@@ -350,7 +350,7 @@ await check("scan : dossiers de ressources visités en dernier (vidéos principa
   assert.ok(limited.warnings.some((w) => /premiers fichiers/i.test(w)));
 });
 
-await check("import Drive : plafonds par rôle (4 vidéos, 2 CTA, 12 B-rolls, 3 briefs, 1 logo, 5 musiques), légers d'abord, doublons écartés", () => {
+await check("import Drive : TOUS les fichiers importables reliés (aucun plafond, copies et références compris)", () => {
   const mk = (id, role, size, kind = "video", folder = "raw") => ({
     id,
     name: `${id}.${kind === "video" ? "mp4" : kind === "image" ? "jpg" : kind === "audio" ? "mp3" : "txt"}`,
@@ -400,26 +400,11 @@ await check("import Drive : plafonds par rôle (4 vidéos, 2 CTA, 12 B-rolls, 3 
   ];
   const bigDrive = { url: LINK, folderId: ROOT_ID, name: "Grand", scannedAt: 0, entries, counts: {}, warnings: [] };
   const sel = driveImport.selectDriveImportEntries(bigDrive);
-  const ids = sel.entries.map((e) => e.id).sort();
-  // auto : a2(8), a3(9), a4(9,5), a5(10) — a1(30) écarté.
-  // B-roll : les 12 tailles uniques les plus légères (b13 = 14 Mo écarté), la copie b2copy ignorée.
-  // CTA : c1, c2 — c3 écarté. Musique : f3(1,2), f1(1,5), f2(3), f4(4), f5(5) — f6 écarté.
-  assert.deepEqual(
-    ids,
-    [
-      "a2", "a3", "a4", "a5",
-      "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12",
-      "c1", "c2",
-      "d1", "d2", "d3",
-      "e1",
-      "f1", "f2", "f3", "f4", "f5",
-    ].sort(),
-  );
-  assert.equal(sel.entries.length, 4 + 12 + 2 + 3 + 1 + 5);
-  assert.ok(!ids.includes("b2copy"), "doublon identique (même taille) non importé");
-  assert.ok(!ids.includes("b1copy") && !ids.includes("f1copy"), "copies de même nom non importées");
-  assert.ok(!ids.includes("a4copy"), "copie de talk non importée");
-  assert.ok(ids.includes("a3") && ids.includes("a4"), "deux talks distincts de même taille restent candidats");
+  assert.equal(sel.entries.length, entries.length, "tous les fichiers importables, sans plafond ni doublon écarté");
+  assert.deepEqual(sel.entries.map((e) => e.id), entries.map((e) => e.id));
+  assert.equal(sel.warnings.length, 0);
+  assert.ok(sel.entries.some((e) => e.id === "a1") && sel.entries.some((e) => e.id === "c3") && sel.entries.some((e) => e.id === "f6"));
+  assert.ok(sel.entries.some((e) => e.id === "a4copy") && sel.entries.some((e) => e.id === "b2copy"), "copies conservées");
   // Un talk et un autre du même nom dans un autre dossier mais de taille différente restent distincts.
   const sameName = {
     ...scan,
@@ -430,17 +415,11 @@ await check("import Drive : plafonds par rôle (4 vidéos, 2 CTA, 12 B-rolls, 3 
     ],
   };
   assert.equal(driveImport.selectDriveImportEntries(sameName).entries.filter((e) => e.role === "auto").length, 2);
-  assert.equal(sel.warnings.length, 1);
-  assert.match(sel.warnings[0], /4 vidéos à clipper sur 5/);
-  assert.match(sel.warnings[0], /12 B-roll sur 13/);
-  assert.match(sel.warnings[0], /2 CTA sur 3/);
-  assert.match(sel.warnings[0], /3 briefs sur 4/);
-  assert.match(sel.warnings[0], /5 musiques sur 6/);
-  // Petit dossier : tout est importé, aucun avertissement (les photos de référence restent exclues).
+  // Petit dossier : tout est importé, aucun avertissement.
   const small = driveImport.selectDriveImportEntries(scan);
-  assert.equal(small.entries.length, 9, "les deux interviews de même nom mais de tailles différentes restent importées");
+  const importable = scan.entries.filter((e) => e.importable && e.folder);
+  assert.equal(small.entries.length, importable.length, "tous les fichiers importables du dossier");
   assert.equal(small.warnings.length, 0);
-  assert.ok(small.entries.every((e) => e.role !== "ref"));
   // Pluriel des musiques.
   const manyMusic = {
     ...scan,
@@ -456,7 +435,8 @@ await check("import Drive : plafonds par rôle (4 vidéos, 2 CTA, 12 B-rolls, 3 
     ],
   };
   const manySel = driveImport.selectDriveImportEntries(manyMusic);
-  assert.match(manySel.warnings.join(" "), /5 musiques sur 6/);
+  assert.equal(manySel.entries.filter((e) => e.role === "music").length, 6, "les 6 musiques sont reliées");
+  assert.equal(manySel.warnings.length, 0);
 });
 
 await check("résumé pour le cerveau : échantillon par rôle (CTA, B-roll et briefs visibles avec beaucoup de vidéos)", () => {

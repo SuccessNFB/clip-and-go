@@ -423,8 +423,13 @@ export default function SessionPage() {
   const selectedClip = useMemo(() => clips.find((c) => c.id === selectedId) || clips[0] || null, [clips, selectedId]);
 
   // Temps estimé : ~3 min par talk de campagne, sinon selon la durée de la source.
+  // Talks principaux (hors B-rolls, CTA, musiques) : base du temps estimé.
   const rawVideos =
-    campaign?.files?.filter((f) => f.folder === "raw" && f.kind === "video" && f.status === "ready").length || 0;
+    campaign?.files?.filter((f) => {
+      if (f.folder !== "raw" || f.kind !== "video" || f.status !== "ready") return false;
+      const role = campaign.campaign.brief.mediaRoles?.[f.name];
+      return !role || role === "auto";
+    }).length || 0;
   const eta = useMemo(
     () =>
       estimateDuration({
