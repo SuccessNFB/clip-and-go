@@ -7,7 +7,15 @@ export interface EtaEstimate {
   remainingSec: number | null;
 }
 
-/** ~3 min par talk (transcription Whisper, analyse et rendu des clips) ; à défaut ~1,5 × la durée source. */
+/** Durée moyenne estimée par talk de campagne (transcription, analyse, rendu des clips). */
+const TALK_ESTIMATE_SEC = 180;
+/** Plancher pour une source unique (montage et publication compris). */
+const MIN_SOURCE_ESTIMATE_SEC = 180;
+/** Une source unique prend environ 1,5 × sa durée. */
+const SOURCE_FACTOR = 1.5;
+/** Estimation par défaut tant qu'aucune information n'est connue (projet lien avant transcription). */
+const DEFAULT_ESTIMATE_SEC = 300;
+
 export function estimateDuration(input: {
   status: string;
   progress: number;
@@ -17,7 +25,12 @@ export function estimateDuration(input: {
   if (input.status === "done" || input.status === "error") return null;
   const talks = Math.max(0, Math.round(Number(input.rawVideos) || 0));
   const sourceSec = Math.max(0, Number(input.durationSec) || 0);
-  const totalSec = talks > 0 ? talks * 180 : sourceSec > 0 ? Math.max(180, Math.round(sourceSec * 1.5)) : 300;
+  const totalSec =
+    talks > 0
+      ? talks * TALK_ESTIMATE_SEC
+      : sourceSec > 0
+        ? Math.max(MIN_SOURCE_ESTIMATE_SEC, Math.round(sourceSec * SOURCE_FACTOR))
+        : DEFAULT_ESTIMATE_SEC;
   if (input.status === "queued" || !["claimed", "downloading", "transcribing", "analyzing", "rendering"].includes(input.status)) {
     return { totalSec, remainingSec: null };
   }

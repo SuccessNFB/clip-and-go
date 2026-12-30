@@ -51,7 +51,7 @@ import { withNeon } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
 import { proxiedMediaUrl, registerMediaRoutes } from "./media";
 import { capitalizeCopy } from "../lib/copyText";
-import { activeSandboxName, queuedProjectInfo, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
+import { activeSandboxName, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
 import { ACTIVE_STATUSES, MAX_ACTIVE_PROJECTS } from "./constants";
 import {
   chainAfterSleep,
@@ -70,7 +70,7 @@ import {
   getProjectCheckpoint,
   sanitizeCheckpoint,
 } from "./checkpoint";
-import { MAX_AUTO_ATTEMPTS, maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
+import { MAX_AUTO_ATTEMPTS, maybeWatchdog, queuedProjectInfo, requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
 import {
   checkPassword,

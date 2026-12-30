@@ -6140,37 +6140,6 @@ async function triggerRunner(env, opts = {}) {
     return { ok: false, mode: "cloud", detail: `Sandbox Vercel : ${e.message || "erreur inconnue"}` };
   }
 }
-async function queuedProjectInfo(env, now = Date.now()) {
-  const settings = await getSettings(env);
-  if (engineState(settings, now).runnerOnline) {
-    return {
-      reason: "busy",
-      message: "Le moteur de rendu termine un autre projet. Celui-ci d\xE9marre d\xE8s qu'une place se lib\xE8re."
-    };
-  }
-  const wd = safeJsonParse(settings.watchdog_last_status, null);
-  const detail = str(wd?.detail).trim();
-  if (/usage limit exceeded|status code 402|quota/i.test(detail)) {
-    const reset = detail.match(/reset on (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/i);
-    const retryAt = reset ? Date.parse(reset[1]) : NaN;
-    return {
-      reason: "quota",
-      message: "Le moteur de rendu Vercel a atteint le quota mensuel de la sandbox (plan Hobby). Le projet reste en file : il red\xE9marrera automatiquement quand le quota sera r\xE9initialis\xE9.",
-      retryAt: Number.isFinite(retryAt) ? retryAt : null
-    };
-  }
-  if (detail && /^Sandbox Vercel\b/i.test(detail)) {
-    return {
-      reason: "engine",
-      message: "Le moteur de rendu n'a pas pu d\xE9marrer. Le projet reste en file et sera relanc\xE9 automatiquement.",
-      detail: detail.slice(0, 300)
-    };
-  }
-  return {
-    reason: "starting",
-    message: "Le moteur de rendu se pr\xE9pare : ce projet d\xE9marre dans quelques instants."
-  };
-}
 async function stopSandbox(env, name) {
   try {
     const target = name || activeSandboxName(env, await getSettings(env));
@@ -8813,6 +8782,37 @@ async function maybeWatchdog(env, minIntervalMs = WATCHDOG_THROTTLE_MS) {
     console.error("maybeWatchdog", e);
     return null;
   }
+}
+async function queuedProjectInfo(env, now = Date.now()) {
+  const settings = await getSettings(env);
+  if (engineState(settings, now).runnerOnline) {
+    return {
+      reason: "busy",
+      message: "Le moteur de rendu termine un autre projet. Celui-ci d\xE9marre d\xE8s qu'une place se lib\xE8re."
+    };
+  }
+  const wd = safeJsonParse(settings.watchdog_last_status, null);
+  const detail = str(wd?.detail).trim();
+  if (/usage limit exceeded|status code 402|quota/i.test(detail)) {
+    const reset = detail.match(/reset on (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/i);
+    const retryAt = reset ? Date.parse(reset[1]) : NaN;
+    return {
+      reason: "quota",
+      message: "Le moteur de rendu Vercel a atteint le quota mensuel de la sandbox (plan Hobby). Le projet reste en file : il red\xE9marrera automatiquement quand le quota sera r\xE9initialis\xE9.",
+      retryAt: Number.isFinite(retryAt) ? retryAt : null
+    };
+  }
+  if (detail && /^Sandbox Vercel\b/i.test(detail)) {
+    return {
+      reason: "engine",
+      message: "Le moteur de rendu n'a pas pu d\xE9marrer. Le projet reste en file et sera relanc\xE9 automatiquement.",
+      detail: detail.slice(0, 300)
+    };
+  }
+  return {
+    reason: "starting",
+    message: "Le moteur de rendu se pr\xE9pare : ce projet d\xE9marre dans quelques instants."
+  };
 }
 
 // src/worker/auth.ts

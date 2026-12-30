@@ -601,7 +601,8 @@ export default function SessionPage() {
     );
   }
 
-  const statusWord = done ? "Terminée" : project.status === "error" ? "Erreur" : "En cours";
+  const queued = project.status === "queued";
+  const statusWord = done ? "Terminée" : project.status === "error" ? "Erreur" : queued ? "En file d'attente" : "En cours";
   const thresholdStage = /^Aucun clip au-dessus/i.test(project.stage || "") ? project.stage : "";
 
   return (
@@ -617,13 +618,15 @@ export default function SessionPage() {
               ? "Clipio a terminé le montage. Visionne, Copie, change de style ou refais le copy."
               : project.status === "error"
                 ? "Le rendu s'est arrêté. Clipio peut le relancer."
-                : "Clipio lit le brief, regarde les vidéos et fabrique tes clips en 4K."}
+                : queued
+                  ? "Le projet attend le moteur de rendu : la session démarre dès qu'il est disponible."
+                  : "Clipio lit le brief, regarde les vidéos et fabrique tes clips en 4K."}
           </p>
         </div>
         <div className="sess-head-side">
           <div className="sess-pill-row">
-            <span className={`sess-pill ${done ? "ok" : project.status === "error" ? "err" : "live"}`}>
-              {busy && <Loader2 size={13} className="spin" />} {statusWord}
+            <span className={`sess-pill ${done ? "ok" : project.status === "error" ? "err" : queued ? "" : "live"}`}>
+              {busy && !queued && <Loader2 size={13} className="spin" />} {statusWord}
             </span>
             <span className="sess-pill">{styleName}</span>
             <span className="sess-pill">{platformLabel}</span>
@@ -642,14 +645,24 @@ export default function SessionPage() {
             size="compact"
             side="bottom"
             align="end"
-            mood={done ? "done" : project.status === "error" ? "thinking" : "working"}
-            title={done ? "Ta session est prête 🎉" : project.status === "error" ? "Oups, le rendu s'est arrêté" : "Je travaille sur ta session"}
+            mood={done ? "done" : project.status === "error" ? "thinking" : queued ? "idle" : "working"}
+            title={
+              done
+                ? "Ta session est prête 🎉"
+                : project.status === "error"
+                  ? "Oups, le rendu s'est arrêté"
+                  : queued
+                    ? "Ta session est en file d'attente"
+                    : "Je travaille sur ta session"
+            }
             description={
               done
                 ? "Tu peux changer de style autant de fois que tu veux (Clipio relance un montage 4K) ou refaire le copy des clips."
                 : project.status === "error"
                   ? "Relance le rendu : je reprends là où on s'était arrêté."
-                  : "Je transcris, je repère les meilleurs moments puis je monte les clips en 4K."
+                  : queued
+                    ? "Dès que le moteur de rendu est disponible, je lance la transcription et le montage des clips en 4K."
+                    : "Je transcris, je repère les meilleurs moments puis je monte les clips en 4K."
             }
             tips={
               done
@@ -972,10 +985,7 @@ export default function SessionPage() {
                 {project.queue?.retryAt ? (
                   <p className="sess-queue-eta">
                     Réinitialisation prévue le <b>{formatRetryDate(project.queue.retryAt)}</b> (heure de Paris).
-                    {eta ? ` Le rendu prendra ensuite environ ${formatEta(eta.totalSec)}.` : ""}
                   </p>
-                ) : eta ? (
-                  <p className="sess-queue-eta">Durée estimée du rendu une fois lancé : ~{formatEta(eta.totalSec)}.</p>
                 ) : null}
                 {project.queue?.detail ? <small className="sess-queue-detail">{project.queue.detail}</small> : null}
               </div>

@@ -280,6 +280,17 @@ await build({
   plugins: [sandboxStubPlugin],
 });
 const worker = (await import(pathToFileURL(outfile).href)).default;
+const outWd = path.join(dir, "watchdog-only.mjs");
+await build({
+  entryPoints: [path.resolve("src/worker/watchdog.ts")],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  outfile: outWd,
+  logLevel: "error",
+  plugins: [sandboxStubPlugin],
+});
+const { queuedProjectInfo } = await import(pathToFileURL(outWd).href);
 
 async function runScheduled(env) {
   const pending = [];
@@ -844,6 +855,42 @@ try {
     assert.equal(ok.status, 200, ok.text);
     assert.equal(ok.json.dispatched, true);
     assert.equal(state.created, 1);
+  });
+
+  await check("file d'attente expliquée : quota Vercel (date de reset), panne moteur, moteur occupé, démarrage", async () => {
+    const now = Date.now();
+    let state = makeState();
+    let env = makeEnv(state);
+    // Quota Hobby : date de réinitialisation extraite du détail watchdog.
+    state.settings.watchdog_last_status = JSON.stringify({
+      detail:
+        "Sandbox Vercel : Status code 402 is not ok: Hobby plan usage limit exceeded. Limit will be reset on 2027-01-01T00:00:00.000Z. Please upgrade to a Pro plan to continue using Vercel Sandbox.",
+    });
+    let info = await queuedProjectInfo(env, now);
+    assert.equal(info.reason, "quota");
+    assert.equal(info.retryAt, Date.parse("2027-01-01T00:00:00.000Z"));
+    assert.equal(info.detail, undefined);
+    // Quota sans date : pas de date inventée.
+    state.settings.watchdog_last_status = JSON.stringify({ detail: "Sandbox Vercel : quota atteint" });
+    info = await queuedProjectInfo(env, now);
+    assert.equal(info.reason, "quota");
+    assert.equal(info.retryAt, null);
+    // Panne du moteur hors quota : détail technique court conservé.
+    state.settings.watchdog_last_status = JSON.stringify({ detail: "Sandbox Vercel : panne sandbox simulée" });
+    info = await queuedProjectInfo(env, now);
+    assert.equal(info.reason, "engine");
+    assert.match(info.detail, /panne sandbox simulée/);
+    // Runner en ligne : un autre projet tourne, celui-ci passe juste après.
+    state = makeState();
+    state.settings.cloud_runner_last_seen = String(now);
+    env = makeEnv(state);
+    info = await queuedProjectInfo(env, now);
+    assert.equal(info.reason, "busy");
+    // Rien de connu : le moteur se prépare.
+    state = makeState();
+    env = makeEnv(state);
+    info = await queuedProjectInfo(env, now);
+    assert.equal(info.reason, "starting");
   });
 
   await check("cron /api/cron/watchdog : protégé par CRON_SECRET quand il est configuré", async () => {
