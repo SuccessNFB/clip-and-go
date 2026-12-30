@@ -806,7 +806,9 @@ async function materializeCampaignFiles(campaign, campDir, { skipVideo = false, 
     // Tous les fichiers du Drive sont reliés à la campagne : les vidéos sont téléchargées une
     // par une juste avant leur traitement (pas de copie de dizaines de Go au démarrage) ;
     // musiques, logo et autres assets sont prêts tout de suite.
-    const eager = f.kind !== "video" || Boolean(eagerNames && eagerNames.has(f.name));
+    const eager = eagerNames
+      ? eagerNames.has(f.name) || f.kind === "image"
+      : f.kind !== "video";
     if (!eager && remoteVideos) {
       remoteVideos.push({ id: f.id, name: f.name, size: Number(f.size || 0), chunkCount: chunks });
       continue;
@@ -928,9 +930,6 @@ async function processCampaignJob(project) {
     const eagerNames = new Set();
     for (const n of campaignMusicNames(brief)) eagerNames.add(n);
     if (brief.logo) eagerNames.add(brief.logo);
-    if (brief.mediaRoles && typeof brief.mediaRoles === "object") {
-      for (const [n, r] of Object.entries(brief.mediaRoles)) if (r === "music" || r === "logo") eagerNames.add(n);
-    }
     const remoteVideos = [];
     await materializeCampaignFiles(campaign, campDir, {
       skipVideo: Boolean(linkedUrl),
