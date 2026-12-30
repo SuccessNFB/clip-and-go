@@ -252,6 +252,7 @@ function normalizeFrSpacing(text) {
   );
   s = s.replace(new RegExp("(\\p{L}) -(?=\\p{L})", "gu"), "$1-");
   s = s.replace(new RegExp("(\\p{L})- (\\p{L})", "gu"), "$1-$2");
+  s = s.replace(/(^|\s)'est\b/gi, "$1c'est");
   s = s.replace(/\s+([,.!?;:])/g, "$1");
   s = s.replace(/([.!?…])\s*([.!?…]+)/g, "$1");
   s = s.replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
@@ -669,10 +670,13 @@ function classifyOpening(raw) {
   if (!toks.length) return "fragment";
   const firstRaw = bare(toks[0]);
   if (!firstRaw) return "fragment";
-  const bareToks = toks.slice(0, 3).map((t) => bare(t));
+  const bareToks = toks.slice(0, 4).map((t) => bare(t));
   for (const phrase of WEAK_STARTS) {
-    if (phrase.length > bareToks.length) continue;
-    if (phrase.every((p, k) => bareToks[k] === p)) return "weak";
+    if (phrase.length >= toks.length) continue;
+    if (phrase.every((p, k) => bareToks[k] === p)) {
+      if (FRAGMENT_HEADS.has(headOf(toks[phrase.length]))) return "fragment";
+      return "weak";
+    }
   }
   const head = headOf(toks[0]);
   const rest = restOf(toks[0]);
@@ -717,7 +721,9 @@ function stripLeadingWeak(text) {
 }
 function formatSentence(raw) {
   let s = normalizeFrSpacing(raw);
-  s = stripLeadingWeak(s);
+  const stripped = stripLeadingWeak(s);
+  const firstTok = stripped.split(/\s+/)[0] || "";
+  if (stripped && !FRAGMENT_HEADS.has(headOf(firstTok))) s = stripped;
   s = s.replace(/^[\s"'«»“”\-–—•,;:]+/, "").trim();
   if (!s) return "";
   s = s.charAt(0).toUpperCase() + s.slice(1);

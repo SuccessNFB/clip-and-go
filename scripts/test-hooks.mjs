@@ -47,6 +47,30 @@ const TALK_A = [
   [27.40, 33.10, "Chaque matin tu choisis si tu avances ou si tu recules, et personne ne le fera pour toi."],
   [33.10, 39.80, "Alors fais le premier pas aujourd'hui, même petit, parce que c'est ce pas qui change tout."],
 ];
+// Talk A bis : transcription réelle du talk « 10 pas et 10 millions t'attendent » (projet prod).
+const TALK_A_REAL = [
+  [0.00, 1.84, "la permettait d 'avoir l 'action."],
+  [2.22, 6.16, "Si tu n 'y crois pas à la base, si tu penses que le feu va"],
+  [6.16, 8.42, "te brûler et te tuer et que tu es dans le feu, tu vas faire quoi"],
+  [8.42, 8.50, "?"],
+  [8.50, 10.66, "Tu vas rester dedans ou tu vas te barrer?"],
+  [10.66, 12.55, "Si tu restes dans le feu, c 'est que tu penses que le feu ne va"],
+  [12.54, 13.22, "pas te tuer."],
+  [13.38, 16.78, "Mais tu agis que si tu as la conviction que ce que tu vas faire va"],
+  [16.78, 19.34, "te permettre d 'atteindre un certain résultat, persuadé que tu fais semblant."],
+  [19.76, 22.86, "Tu dis oui, j 'ai confiance, mais en fait, tu pas confiance, tu passes pas à"],
+  [22.86, 23.08, "l 'action."],
+  [23.66, 27.88, "Si je ne sais pas, tu marches, là, tu fais 10 pas et il a 10"],
+  [27.88, 28.88, "millions qui t 'attendent."],
+  [28.98, 31.08, "Et que tu restes sur place, 'est qu 'en fait, tu ne crois pas."],
+  [31.22, 33.72, "Si tu sais que les 10 millions sont là, tu vas les prendre, tu fais dis"],
+  [33.72, 34.42, "pas et tu vas les chercher."],
+  [34.70, 36.72, "Si tu ne le fais pas, c quelque part, tu n 'y crois pas."],
+  [36.88, 38.90, "Tiens, il y 10 millions là -derrière et tu attendes."],
+  [39.10, 39.56, "Vas -y, lève -toi."],
+  [39.72, 41.26, "Si tu ne le fais pas, c 'est que tu te dis en train de se"],
+  [41.26, 42.84, "foutre de ma gueule et il n pas vraiment 10 millions."],
+];
 // Talk B : « ceux qui te critiquent » (transcription réelle du projet).
 const TALK_B = [
   [0.00, 3.14, "c pas le milliardaire qui va venir te dire que tu réussiras à jamais ta Les"],
@@ -133,6 +157,12 @@ try {
   await check("classement : « T'as pas le choix » est une phrase complète", () => {
     assert.equal(S.classifyOpening("T'as pas le choix"), "clean");
     assert.equal(S.classifyOpening("T'es pas obligé de suivre les autres."), "clean");
+    // « Et que… » / « Mais qu'… » : suite de phrase, jamais un début de clip.
+    assert.equal(S.classifyOpening("Et que tu restes sur place, 'est qu'en fait, tu ne crois pas."), "fragment");
+    assert.equal(S.classifyOpening("Mais qu'il parte maintenant."), "fragment");
+    // On ne retire pas « Et » si cela exposait « Que… ».
+    assert.equal(S.formatSentence("Et que tu restes sur place, 'est qu 'en fait, tu ne crois pas."), "Et que tu restes sur place, c'est qu'en fait, tu ne crois pas.");
+    assert.equal(S.normalizeFrSpacing("tu m 'as dit ça, 'est faux"), "tu m'as dit ça, c'est faux");
   });
 
   await check("découpage : « ce qu'il faut » n'est jamais coupé en deux phrases", () => {
@@ -159,6 +189,19 @@ try {
     assert.equal(c.hook, "Tu vas rester dedans ou tu vas te barrer?");
     assertCleanLabels(c);
     assertStartsOnSentence(c, sentences);
+  });
+
+  await check("talk A réel (prod) : fragment « la permettait… » écarté, accroche « Tu vas rester dedans… »", async () => {
+    const { res, sentences } = await analyzeTalk(TALK_A_REAL);
+    assert.equal(res.clips.length, 1, `un clip attendu, reçu ${res.clips.length}`);
+    const c = res.clips[0];
+    assert.ok(Math.abs(c.startSec - 2.22) < 0.05, `début à 2.22 (reçu ${c.startSec})`);
+    assert.equal(c.hook, "Tu vas rester dedans ou tu vas te barrer?");
+    assertCleanLabels(c);
+    assertStartsOnSentence(c, sentences);
+    // La phrase « Et que tu restes… » est bien un fragment (pas un début de clip).
+    const etQue = sentences.find((x) => /Et que tu restes/.test(x.text));
+    assert.ok(etQue && etQue.kind === "fragment", "« Et que tu restes… » classé fragment");
   });
 
   await check("talk B : accroche complète et lisible (pas de coupe « … » dans l'accroche)", async () => {

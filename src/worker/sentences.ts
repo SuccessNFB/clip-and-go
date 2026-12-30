@@ -46,6 +46,8 @@ export function normalizeFrSpacing(text: string): string {
   // « vas -y », « là -derrière », « dis -moi »…
   s = s.replace(/(\p{L}) -(?=\p{L})/gu, "$1-");
   s = s.replace(/(\p{L})- (\p{L})/gu, "$1-$2");
+  // Apostrophe orpheline de Whisper (« 'est qu'en fait » → « c'est qu'en fait »).
+  s = s.replace(/(^|\s)'est\b/gi, "$1c'est");
   // Espaces avant la ponctuation.
   s = s.replace(/\s+([,.!?;:])/g, "$1");
   s = s.replace(/([.!?…])\s*([.!?…]+)/g, "$1");
@@ -172,10 +174,14 @@ export function classifyOpening(raw: string): OpeningKind {
   if (!firstRaw) return "fragment";
 
   // Marqueurs faibles (« Et… », « Mais… », « Donc… », « Du coup… »).
-  const bareToks = toks.slice(0, 3).map((t) => bare(t));
+  const bareToks = toks.slice(0, 4).map((t) => bare(t));
   for (const phrase of WEAK_STARTS) {
-    if (phrase.length > bareToks.length) continue;
-    if (phrase.every((p, k) => bareToks[k] === p)) return "weak";
+    if (phrase.length >= toks.length) continue;
+    if (phrase.every((p, k) => bareToks[k] === p)) {
+      // « Et que tu restes… », « Mais qu'il… » : la suite d'une phrase, pas un début de phrase.
+      if (FRAGMENT_HEADS.has(headOf(toks[phrase.length]))) return "fragment";
+      return "weak";
+    }
   }
 
   const head = headOf(toks[0]);
@@ -233,7 +239,11 @@ export function stripLeadingWeak(text: string): string {
 /** Formate une phrase pour l'affichage (titre, accroche, citation) : phrase entière, capitalisée, ponctuée. */
 export function formatSentence(raw: string): string {
   let s = normalizeFrSpacing(raw);
-  s = stripLeadingWeak(s);
+  const stripped = stripLeadingWeak(s);
+  // On ne retire « Et » / « Mais » que si la suite reste une phrase complète
+  // (« Et que tu restes… » → on garde « Et que… », sinon on exposerait un fragment).
+  const firstTok = stripped.split(/\s+/)[0] || "";
+  if (stripped && !FRAGMENT_HEADS.has(headOf(firstTok))) s = stripped;
   s = s.replace(/^[\s"'«»“”\-–—•,;:]+/, "").trim();
   if (!s) return "";
   s = s.charAt(0).toUpperCase() + s.slice(1);
