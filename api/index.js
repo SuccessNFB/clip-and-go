@@ -5778,12 +5778,13 @@ function registerCampaignRoutes(app2, deps) {
       let skip = 0;
       let timedOut = false;
       let ended = false;
+      let streamError = "";
       let reader = null;
       let prefetchedOffset = rangeStart;
       if (!prefetched) {
         let res;
         try {
-          res = await openDriveDownload(entry, { range: { start: rangeStart, end: rangeEnd } });
+          res = await openDriveDownload(entry, { range: { start: rangeStart, end: rangeEnd }, timeoutMs: timeBudgetMs + 3e4 });
         } catch (e) {
           return error(e.message || "T\xE9l\xE9chargement Drive impossible.", 502);
         }
@@ -5810,7 +5811,13 @@ function registerCampaignRoutes(app2, deps) {
           value = prefetched.subarray(prefetchedOffset, Math.min(prefetched.length, prefetchedOffset + 256 * 1024));
           prefetchedOffset += value.length;
         } else {
-          const r = await reader.read();
+          let r;
+          try {
+            r = await reader.read();
+          } catch (e) {
+            streamError = e?.message || "flux interrompu";
+            break;
+          }
           if (r.done) {
             ended = true;
             break;
@@ -5836,6 +5843,7 @@ function registerCampaignRoutes(app2, deps) {
           await putChunk(index, pending.subarray(0, chunkSize));
           pending = pending.subarray(chunkSize);
           index++;
+          if (index % 2 === 0) await persistProgress();
         }
         if (collected >= expected) {
           ended = true;
@@ -5848,9 +5856,15 @@ function registerCampaignRoutes(app2, deps) {
         } catch {
         }
       }
-      if (timedOut) {
+      if (timedOut || streamError) {
         await persistProgress();
-        return json({ done: false, nextChunk: index, chunks, uploaded: index });
+        if (index > startChunk) {
+          return json({ done: false, nextChunk: index, chunks, uploaded: index });
+        }
+        return error(
+          streamError ? `T\xE9l\xE9chargement Drive interrompu : ${streamError.slice(0, 160)}. R\xE9essayez.` : "Import Drive interrompu, r\xE9essayez.",
+          502
+        );
       }
       if (collected < expected) {
         await persistProgress();

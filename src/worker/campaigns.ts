@@ -1218,13 +1218,16 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       let skip = 0;
       let timedOut = false;
       let ended = false;
+      let streamError = "";
       let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       let prefetchedOffset = rangeStart;
 
       if (!prefetched) {
         let res: Response;
         try {
-          res = await openDriveDownload(entry, { range: { start: rangeStart, end: rangeEnd } });
+          // Le délai réseau couvre le flux entier : on le cale au-dessus du budget serveur, sinon un
+          // gros fichier (CTA de 150 Mo+) est coupé en plein téléchargement au bout de 60 s.
+          res = await openDriveDownload(entry, { range: { start: rangeStart, end: rangeEnd }, timeoutMs: timeBudgetMs + 30000 });
         } catch (e) {
           return error((e as Error).message || "Téléchargement Drive impossible.", 502);
         }
@@ -1252,7 +1255,15 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
           value = prefetched.subarray(prefetchedOffset, Math.min(prefetched.length, prefetchedOffset + 256 * 1024));
           prefetchedOffset += value.length;
         } else {
-          const r = await reader!.read();
+          let r: ReadableStreamReadResult<Uint8Array>;
+          try {
+            r = await reader!.read();
+          } catch (e) {
+            // Coupure réseau ou délai du flux : les morceaux déjà reçus sont conservés et
+            // le client reprend au morceau suivant (done:false + nextChunk).
+            streamError = (e as Error)?.message || "flux interrompu";
+            break;
+          }
           if (r.done) {
             ended = true;
             break;
@@ -1278,6 +1289,8 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
           await putChunk(index, pending.subarray(0, chunkSize));
           pending = pending.subarray(chunkSize);
           index++;
+          // Progression enregistrée régulièrement : une coupure ne fait pas perdre l'import.
+          if (index % 2 === 0) await persistProgress();
         }
         if (collected >= expected) {
           ended = true;
@@ -1291,9 +1304,15 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
           // Flux déjà terminé.
         }
       }
-      if (timedOut) {
+      if (timedOut || streamError) {
         await persistProgress();
-        return json({ done: false, nextChunk: index, chunks, uploaded: index } satisfies DriveImportResult);
+        if (index > startChunk) {
+          return json({ done: false, nextChunk: index, chunks, uploaded: index } satisfies DriveImportResult);
+        }
+        return error(
+          streamError ? `Téléchargement Drive interrompu : ${streamError.slice(0, 160)}. Réessayez.` : "Import Drive interrompu, réessayez.",
+          502,
+        );
       }
       if (collected < expected) {
         await persistProgress();
