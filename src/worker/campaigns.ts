@@ -691,7 +691,8 @@ export async function createCampaignGeneration(
   if (overrides.auto) options.auto = true;
   // Par défaut, une nouvelle génération ne refait pas les talks déjà clippés (talks suivants
   // ajoutés depuis le Drive, reprise après erreur…). « Changer de style » refait tout.
-  if (!overrides.regenerateAll) options.skipClipped = true;
+  // « Changer de style » (regenerateAll) refait explicitement tous les talks, même déjà traités.
+  options.skipClipped = !overrides.regenerateAll;
   await env.DB.prepare(
     `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
       clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)

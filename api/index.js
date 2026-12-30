@@ -7314,7 +7314,7 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   };
   if (qualityMin > 0) options.qualityMin = qualityMin;
   if (overrides.auto) options.auto = true;
-  if (!overrides.regenerateAll) options.skipClipped = true;
+  options.skipClipped = !overrides.regenerateAll;
   await env.DB.prepare(
     `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
       clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)
