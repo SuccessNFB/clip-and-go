@@ -38,7 +38,14 @@ import { withNeon } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
 import { proxiedMediaUrl, registerMediaRoutes } from "./media";
 import { activeSandboxName, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
-import { ACTIVE_STATUSES } from "./constants";
+import { ACTIVE_STATUSES, MAX_ACTIVE_PROJECTS } from "./constants";
+import {
+  chainAfterSleep,
+  flushDigestIfIdle,
+  notifyAutomationFailure,
+  recordCampaignCompletion,
+  registerAutomationRoutes,
+} from "./automation";
 import { engineState } from "./engine";
 import { getSettings, setSetting } from "./settings";
 import { MAX_AUTO_ATTEMPTS, maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
@@ -248,14 +255,17 @@ app.post("/api/projects", async (c) => {
   const id = newId("prj");
   const now = nowMs();
 
-  // Limite de projets actifs pour ne pas saturer le moteur.
+  // Limite de projets actifs pour ne pas saturer le moteur (plusieurs campagnes en parallèle).
   const active = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM projects WHERE status IN (${ACTIVE_STATUSES.map(() => "?").join(",")})`,
   )
     .bind(...ACTIVE_STATUSES)
     .first<{ n: number }>();
-  if (Number(active?.n ?? 0) >= 3) {
-    return error("3 projets sont déjà en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.", 429);
+  if (Number(active?.n ?? 0) >= MAX_ACTIVE_PROJECTS) {
+    return error(
+      `${MAX_ACTIVE_PROJECTS} projets sont déjà en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.`,
+      429,
+    );
   }
 
   const platform = (PLATFORMS.includes(body.platform as PlatformId) ? body.platform : "tiktok") as PlatformId;
@@ -558,8 +568,11 @@ app.post("/api/projects/:id/restyle", async (c) => {
   )
     .bind(...ACTIVE_STATUSES)
     .first<{ n: number }>();
-  if (Number(active?.n ?? 0) >= 3) {
-    return error("3 projets sont déjà en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.", 429);
+  if (Number(active?.n ?? 0) >= MAX_ACTIVE_PROJECTS) {
+    return error(
+      `${MAX_ACTIVE_PROJECTS} projets sont déjà en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.`,
+      429,
+    );
   }
   const pid = newId("prj");
   const now = nowMs();
@@ -749,6 +762,7 @@ app.use("/api/runner/*", async (c, next) => {
 // Médias des clips (relais vidéo/images avec bon type MIME et Range) + campagnes (studio + routes runner).
 registerMediaRoutes(app);
 registerCampaignRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
+registerAutomationRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
 
 async function runnerProject(env: Bindings, id: string): Promise<Row | null> {
   return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
@@ -796,7 +810,16 @@ app.post("/api/runner/sleep", async (c) => {
     new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 90000)),
   ]);
   if (!stopped) console.warn("sleep : sandbox non arrêtée dans le délai");
-  return json({ ok: true, stopped });
+  // File encore garnie (plusieurs campagnes) et agent automatique ON : nouvelle session chaînée.
+  let chain: { chained: boolean; queued: number; detail?: string } | null = null;
+  if (stopped) {
+    try {
+      chain = await chainAfterSleep(c.env, { triggerRunner: (e) => triggerRunner(e, { force: true }) });
+    } catch (e) {
+      console.error("chaînage sandbox", e);
+    }
+  }
+  return json({ ok: true, stopped, chain });
 });
 
 app.post("/api/runner/claim", async (c) => {
@@ -1026,8 +1049,10 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   )
     .bind(duration || null, JSON.stringify(clean.slice(0, 1500)), now + 15 * 60 * 1000, now, id)
     .run();
+  // Seuil qualité du projet (campagnes : 90 par défaut) : seuls les clips au-dessus sont retenus.
+  const qualityMin = int(project.options?.qualityMin, 0, 0, 100);
   try {
-    const { clips, source, strict: strictApplied } = await analyzeClips(env, {
+    const { clips, source, strict: strictApplied, minScore } = await analyzeClips(env, {
       utterances: clean,
       words: words.length ? words : undefined,
       duration: duration || clean[clean.length - 1].e,
@@ -1038,6 +1063,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       videoTitle: project.title,
       campaign,
       strict,
+      minScore: qualityMin > 0 ? qualityMin : undefined,
     });
     const created = nowMs();
     const stmts: D1Prepared[] = append ? [] : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
@@ -1058,7 +1084,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       outClips.push(clipRowToClip(clipId, id, idx, cl, created + idx));
     });
     await env.DB.batch(stmts);
-    return json({ clips: outClips, source, strict: strictApplied, count: outClips.length });
+    return json({ clips: outClips, source, strict: strictApplied, count: outClips.length, minScore });
   } catch (e) {
     return error((e as Error).message || "Analyse impossible", 502);
   }
@@ -1119,6 +1145,9 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     }[];
     durationSec?: number;
     meta?: Record<string, unknown>;
+    /** Projet terminé sans clip car aucun n'atteint le seuil qualité (seuil 90…). */
+    emptyOk?: boolean;
+    minScore?: number;
   };
   const rendered = Array.isArray(body.clips) ? body.clips : [];
   const now = nowMs();
@@ -1174,11 +1203,18 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     }
     count++;
   }
-  if (!count) return error("Aucun clip valide à enregistrer.", 400);
+  const allowEmpty = body.emptyOk === true;
+  if (!count && !allowEmpty) return error("Aucun clip valide à enregistrer.", 400);
+  const rowOptions = safeJsonParse<Record<string, unknown>>(row.options, {});
+  const qualityThreshold =
+    body.minScore != null && Number.isFinite(Number(body.minScore))
+      ? Math.round(Number(body.minScore))
+      : int(rowOptions.qualityMin, 90, 0, 100);
+  const doneStage = !count && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold}/100`.slice(0, 120) : "Clips prêts";
   stmts.push(
     env.DB.prepare(
-      "UPDATE projects SET status='done', progress=100, stage='Clips prêts', error=NULL, lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?",
-    ).bind(body.durationSec != null ? Number(body.durationSec) : null, now, id),
+      "UPDATE projects SET status='done', progress=100, stage=?, error=NULL, lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?",
+    ).bind(doneStage, body.durationSec != null ? Number(body.durationSec) : null, now, id),
   );
   await env.DB.batch(stmts);
 
@@ -1229,6 +1265,23 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
         // Les clips sont publiés et la campagne reste « prête » : on journalise seulement l'échec du manifeste.
         console.error(`manifeste privé manifest/${id} non écrit : ${(e as Error)?.message || e}`);
       }
+      // Message « X clips prêts pour Y campagnes » : mémorisé puis envoyé dès que la file est vide.
+      try {
+        await recordCampaignCompletion(env, {
+          projectId: id,
+          campaignId: String(camp.id),
+          campaignName: String(camp.name ?? "Campagne"),
+          at: now,
+          clips: (clipRows || []).map((cl) => ({
+            title: String(cl.title ?? ""),
+            hook: String(cl.hook ?? ""),
+            score: Number(cl.score ?? 0),
+          })),
+          minScore: qualityThreshold,
+        });
+      } catch (e) {
+        console.error("notification clips prêts", e);
+      }
     }
   }
   return json({ ok: true, clips: count });
@@ -1264,6 +1317,24 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
     );
   }
   await env.DB.batch(failStmts);
+  // Digest en attente (autres campagnes) + alerte si un projet de l'agent automatique échoue.
+  try {
+    if (row.source_type === "campaign" && row.campaign_id) {
+      const opts = safeJsonParse<Record<string, unknown>>(row.options, {});
+      if (opts.auto === true) {
+        const campRow = await env.DB.prepare("SELECT name FROM campaigns WHERE id = ?")
+          .bind(String(row.campaign_id))
+          .first<Row>();
+        await notifyAutomationFailure(env, {
+          campaignName: String(campRow?.name ?? "Campagne"),
+          error: message,
+        });
+      }
+    }
+    await flushDigestIfIdle(env);
+  } catch (e) {
+    console.error("notification échec", e);
+  }
   // Le projet reste relançable via POST /api/projects/:id/retry.
   return json({ ok: true });
 });

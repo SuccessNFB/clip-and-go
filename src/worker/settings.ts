@@ -1,6 +1,7 @@
 // Accès à la table D1 `settings` (clé/valeur) : préférences du studio et état du moteur.
 
 import type { Bindings } from "./env";
+import { DEFAULT_QUALITY_MIN } from "./constants";
 import { nowMs } from "./util";
 
 export async function getSettings(env: Bindings): Promise<Record<string, string>> {
@@ -20,4 +21,11 @@ export async function setSetting(env: Bindings, key: string, value: string): Pro
 
 export async function deleteSetting(env: Bindings, key: string): Promise<void> {
   await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
+}
+
+/** Seuil qualité des campagnes (0–100) : réglage de l'agent automatique, 90 par défaut. */
+export function automationQualityMin(settings: Record<string, string>): number {
+  const n = Math.round(Number(settings.automation_quality_min));
+  if (!Number.isFinite(n)) return DEFAULT_QUALITY_MIN;
+  return Math.max(0, Math.min(100, n));
 }

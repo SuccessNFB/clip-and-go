@@ -823,6 +823,7 @@ async function processCampaignJob(project) {
     let totalClips = 0;
     let anyCut = false;
     let lastError = null;
+    let qualityEmpty = null;
     let firstDuration = 0;
     const transcriptSources = [];
     // Rushes ignorés (sans audio, illisibles, trop longs…) : tracés dans le manifeste privé.
@@ -997,7 +998,14 @@ async function processCampaignJob(project) {
       });
       const clips = analysis.clips || [];
       if (!clips.length) {
-        log(`aucun clip retenu pour raw/${raw.name}`);
+        if (analysis.minScore) {
+          const min = Number(analysis.minScore) || 90;
+          qualityEmpty = qualityEmpty || { minScore: min, raws: 0 };
+          qualityEmpty.raws += 1;
+          log(`aucun clip au-dessus de ${min}/100 pour raw/${raw.name} — rien retenu`);
+        } else {
+          log(`aucun clip retenu pour raw/${raw.name}`);
+        }
         if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
         continue;
       }
@@ -1068,6 +1076,23 @@ async function processCampaignJob(project) {
         }
       }
       if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
+    }
+
+    if (!rendered.length && totalClips === 0 && qualityEmpty) {
+      // Seuil qualité (90 par défaut) : aucun clip ne passe → projet terminé proprement, rien n'est publié.
+      const threshold = qualityEmpty.minScore;
+      log(`aucun clip au-dessus de ${threshold}/100 sur ${qualityEmpty.raws} vidéo(s) — rien publié`);
+      await api(`/api/runner/projects/${id}/complete`, {
+        method: "POST",
+        body: {
+          durationSec: firstDuration || null,
+          clips: [],
+          emptyOk: true,
+          minScore: threshold,
+          meta: { quality: { minScore: threshold, retained: 0, filteredRaws: qualityEmpty.raws } },
+        },
+      });
+      return;
     }
 
     if (!rendered.length) {

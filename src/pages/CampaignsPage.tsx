@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Icon, PlatformTag, formatDuration, timeAgo, useToast } from "../lib/ui";
+import AutomationPanel from "../components/AutomationPanel";
 import {
   PLATFORMS,
   STYLES,
   engineShort,
+  type AutomationState,
   type Campaign,
   type CampaignGeneration,
   type ClipWithProject,
@@ -37,22 +39,25 @@ export default function CampaignsPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [status, setStatus] = useState<StatusInfo | null>(null);
   const [generations, setGenerations] = useState<Record<string, CampaignGeneration | null>>({});
+  const [autoState, setAutoState] = useState<AutomationState | null>(null);
   const [error, setError] = useState("");
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const load = useCallback(async (silent = false) => {
     try {
-      const [cRes, clRes, pRes, st] = await Promise.all([
+      const [cRes, clRes, pRes, st, auto] = await Promise.all([
         api.campaigns.list(),
         api.clips.list(),
         api.projects.list(),
         api.status().catch(() => null),
+        api.automation.get().catch(() => null),
       ]);
       setCampaigns(cRes.campaigns);
       setClips(clRes.clips);
       setProjects(pRes.projects);
       setStatus(st);
+      if (auto) setAutoState(auto);
       setError("");
 
       const active = cRes.campaigns.filter((c) => c.status === "generating" && c.generationId);
@@ -179,6 +184,19 @@ export default function CampaignsPage() {
     ];
   }, [campaigns, clips, projects.length]);
 
+  async function toggleAuto(id: string, active: boolean) {
+    setBusyId(`auto:${id}`);
+    try {
+      const res = await api.automation.setCampaign(id, active);
+      setAutoState(res.state);
+      toast(active ? "Campagne ajoutée à l'agent automatique." : "Campagne retirée de l'agent automatique.", "success");
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : "Modification impossible.", "error");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function removeCampaign(id: string) {
     setBusyId(id);
     try {
@@ -223,6 +241,8 @@ export default function CampaignsPage() {
           <Icon name="alert" size={16} /> {error}
         </div>
       )}
+
+      <AutomationPanel state={autoState} onState={setAutoState} />
 
       <div className="dashx-kpis">
         {kpis.map((k) => (
@@ -353,6 +373,20 @@ export default function CampaignsPage() {
                 </div>
 
                 <div className="dashx-actions">
+                  {(() => {
+                    const active = Boolean(autoState?.campaigns.find((x) => x.id === c.id)?.active);
+                    return (
+                      <button
+                        type="button"
+                        className={`btn btn-xs ${active ? "btn-primary" : "btn-soft"}`}
+                        disabled={busyId === `auto:${c.id}`}
+                        title="Inclure cette campagne dans l'agent automatique quotidien"
+                        onClick={() => toggleAuto(c.id, !active)}
+                      >
+                        <Icon name="clock" size={14} /> {active ? "Auto activé" : "Auto quotidien"}
+                      </button>
+                    );
+                  })()}
                   <Link to={`/studio/campaigns/${c.id}`} className="btn btn-soft btn-xs">
                     <Icon name="edit" size={14} /> Ouvrir
                   </Link>

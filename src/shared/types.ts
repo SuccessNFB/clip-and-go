@@ -63,6 +63,10 @@ export interface ProjectOptions {
   progress: boolean;
   watermark: boolean;
   emoji?: boolean;
+  /** Seuil qualité (0–100) : seuls les clips avec un score ≥ seuil sont retenus. */
+  qualityMin?: number;
+  /** Projet lancé par l'agent automatique quotidien. */
+  auto?: boolean;
 }
 
 /** Statuts d'un projet encore en cours de traitement (file, upload, rendu…). */
@@ -467,6 +471,83 @@ export interface CampaignDetail {
   generation: CampaignGeneration | null;
 }
 
+export interface AutomationNotificationClip {
+  title: string;
+  hook: string;
+  score: number;
+}
+
+export interface AutomationNotificationCampaign {
+  id: string;
+  name: string;
+  clips: AutomationNotificationClip[];
+  minScore?: number | null;
+}
+
+export interface AutomationNotification {
+  id: string;
+  at: number;
+  kind: "clips_ready" | "quality_empty" | "automation_error" | "test";
+  title: string;
+  body: string;
+  campaigns?: AutomationNotificationCampaign[];
+  email?: { status: "sent" | "skipped" | "failed"; to?: string; error?: string };
+}
+
+export interface AutomationRunLaunch {
+  id: string;
+  name: string;
+  projectId: string;
+}
+
+export interface AutomationRunSkip {
+  id: string;
+  name: string;
+  reason: string;
+}
+
+export interface AutomationRunResult {
+  ok: boolean;
+  at: number;
+  reason: "cron" | "manual";
+  /** Renseigné si le run n'a rien lancé (off, déjà passé aujourd'hui, aucune campagne). */
+  skipped?: "disabled" | "already-ran" | "no-campaigns";
+  launched: AutomationRunLaunch[];
+  skippedCampaigns: AutomationRunSkip[];
+  dispatch?: { ok: boolean; detail?: string } | null;
+  detail?: string;
+}
+
+export interface AutomationCampaignState {
+  id: string;
+  name: string;
+  active: boolean;
+  rawVideos: number;
+  status: CampaignStatus;
+  hasActiveGeneration: boolean;
+  lastGeneratedAt: number | null;
+}
+
+export interface AutomationState {
+  enabled: boolean;
+  qualityMin: number;
+  notifyEmail: string;
+  emailConfigured: boolean;
+  emailFrom: string;
+  scheduleHourUtc: number;
+  campaigns: AutomationCampaignState[];
+  activeCampaigns: number;
+  lastRun: AutomationRunResult | null;
+  notifications: AutomationNotification[];
+  serverNow: number;
+}
+
+export interface AutomationConfigInput {
+  enabled?: boolean;
+  qualityMin?: number;
+  notifyEmail?: string;
+}
+
 export interface StatusInfo {
   appName: string;
   appUrl: string;
@@ -666,6 +747,10 @@ export interface CampaignGenerateOptions {
   maxDur?: number;
   /** Lien YouTube, TikTok, Instagram (ou .mp4) : téléchargé par le moteur pour créer un montage depuis ce lien. */
   sourceUrl?: string;
+  /** Seuil qualité (0–100). Par défaut : réglage de l'agent automatique (90). */
+  qualityMin?: number;
+  /** Réservé à l'agent automatique quotidien. */
+  auto?: boolean;
 }
 
 /** État conservé entre les tours de la conversation avec Clipio. */

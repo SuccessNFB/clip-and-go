@@ -1,0 +1,267 @@
+/* Agent automatique quotidien : panneau de contrôle (thème crème / terre cuite). */
+
+.auto-panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 18px 20px;
+  margin-bottom: 22px;
+  box-shadow: 0 8px 24px rgba(42, 26, 18, 0.04);
+}
+
+.auto-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.auto-title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.auto-ico {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 13px;
+  background: rgba(216, 103, 58, 0.12);
+  color: var(--lime);
+  display: grid;
+  place-items: center;
+}
+
+.auto-title {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.2;
+}
+
+.auto-sub {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+
+.auto-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.auto-switch-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  min-width: 34px;
+  text-align: right;
+}
+
+.auto-switch-label.on {
+  color: #2f7d4f;
+}
+
+.auto-switch {
+  position: relative;
+  width: 64px;
+  height: 34px;
+  flex: none;
+  border-radius: 999px;
+  border: 1px solid var(--line2);
+  background: var(--surface3);
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.auto-switch i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 6px rgba(42, 26, 18, 0.2);
+  transition: left 0.18s ease;
+}
+
+.auto-switch.on {
+  background: var(--lime);
+  border-color: var(--lime);
+}
+
+.auto-switch.on i {
+  left: 33px;
+}
+
+.auto-switch:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.auto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.auto-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.auto-field input {
+  height: 38px;
+  border-radius: 11px;
+  border: 1px solid var(--line2);
+  background: #fbf7f1;
+  color: var(--text);
+  padding: 0 11px;
+  font-size: 13.5px;
+  font-weight: 500;
+  outline: none;
+}
+
+.auto-field input:focus {
+  border-color: rgba(216, 103, 58, 0.6);
+  box-shadow: 0 0 0 3px rgba(216, 103, 58, 0.14);
+}
+
+.auto-field small {
+  font-weight: 500;
+  color: var(--dim);
+  line-height: 1.4;
+}
+
+.auto-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.auto-status {
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+
+.auto-status b {
+  color: var(--text);
+}
+
+.auto-status .auto-err {
+  color: #b23b2a;
+}
+
+.auto-status .auto-ok {
+  color: #2f7d4f;
+}
+
+.auto-notes {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.auto-notes-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--dim);
+}
+
+.auto-note {
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 11px 13px;
+  background: #fbf7f1;
+}
+
+.auto-note-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.auto-note-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.auto-note-time {
+  font-size: 12px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.auto-note-body {
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: pre-line;
+  margin-top: 4px;
+  line-height: 1.5;
+}
+
+.auto-note-mail {
+  font-size: 11.5px;
+  margin-top: 6px;
+  color: var(--muted);
+}
+
+.auto-note-mail.ok {
+  color: #2f7d4f;
+}
+
+.auto-note-mail.err {
+  color: #b23b2a;
+}
+
+/* Bouton compact « agent auto » dans une fiche campagne. */
+.auto-mini {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line2);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.auto-mini.on {
+  background: rgba(216, 103, 58, 0.12);
+  border-color: rgba(216, 103, 58, 0.45);
+  color: var(--lime);
+}
+
+.auto-mini:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

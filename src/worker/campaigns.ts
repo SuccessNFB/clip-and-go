@@ -24,6 +24,8 @@ import type {
 import { briefTextBlock, isStrictBrief, removeBriefTextBlock } from "../shared/types";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 import { ghHeaders, githubRepo } from "./github";
+import { MAX_ACTIVE_PROJECTS } from "./constants";
+import { automationQualityMin, getSettings } from "./settings";
 import { parseByteRange } from "./range";
 import {
   GDOC_MIME,
@@ -79,6 +81,7 @@ type Deps = {
   triggerRunner: (env: Bindings) => Promise<{ ok: boolean; detail?: string }>;
   activeStatuses: string[];
 };
+export type CampaignDeps = Deps;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -608,9 +611,17 @@ export async function createCampaignGeneration(
   )
     .bind(...deps.activeStatuses)
     .first<{ n: number }>();
-  if (Number(active?.n ?? 0) >= 3) {
-    return { ok: false, status: 429, error: "3 projets sont déjà en file. Attendez qu'ils se terminent avant de lancer une génération." };
+  if (Number(active?.n ?? 0) >= MAX_ACTIVE_PROJECTS) {
+    return {
+      ok: false,
+      status: 429,
+      error: `${MAX_ACTIVE_PROJECTS} projets sont déjà en file. Attendez qu'ils se terminent avant de lancer une génération.`,
+    };
   }
+
+  // Seuil qualité : réglage de l'agent automatique (90 par défaut), surchargeable au lancement.
+  const settings = await getSettings(env);
+  const qualityMin = int(overrides.qualityMin, automationQualityMin(settings), 0, 100);
 
   const style = overrides.style && STYLES.includes(overrides.style) ? overrides.style : brief.style;
   const platform = overrides.platform && PLATFORMS.includes(overrides.platform) ? overrides.platform : brief.platform;
@@ -625,7 +636,7 @@ export async function createCampaignGeneration(
   const title = `${String(row.name).slice(0, 90)} — clips${sourceUrl ? " (lien)" : ""}`;
   const strictBrief = isStrictBrief(brief);
   const briefOpts = brief.options;
-  const options = {
+  const options: Record<string, unknown> = {
     captions: briefOpts?.captions !== false,
     hook: briefOpts?.hook !== false,
     // Clip propre : filigrane et barre de progression retirés du rendu.
@@ -635,6 +646,9 @@ export async function createCampaignGeneration(
     // Voix-off IA retirée : l'audio reste celui du rush.
     voiceover: false,
   };
+  // Seuil qualité : seuls les clips au-dessus sont retenus (0 = seuil historique).
+  if (qualityMin > 0) options.qualityMin = qualityMin;
+  if (overrides.auto) options.auto = true;
   await env.DB.prepare(
     `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
       clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)

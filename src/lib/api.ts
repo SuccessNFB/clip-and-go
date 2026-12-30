@@ -9,6 +9,10 @@ import type {
   AgentPlan,
   AgentPlanInput,
   AgentStreamEvent,
+  AutomationConfigInput,
+  AutomationNotification,
+  AutomationRunResult,
+  AutomationState,
   Campaign,
   CampaignBriefInput,
   CampaignDetail,
@@ -165,6 +169,27 @@ export const api = {
     remove: (id: string) => request<{ ok: boolean }>(`/api/clips/${encodeURIComponent(id)}`, { method: "DELETE" }),
     assist: (id: string, message: string) =>
       request<ClipAssistResult>(`/api/clips/${encodeURIComponent(id)}/assist`, { method: "POST", json: { message } }),
+  },
+
+  automation: {
+    get: () => request<AutomationState>("/api/automation"),
+    update: (input: AutomationConfigInput) =>
+      request<{ ok: boolean; state: AutomationState }>("/api/automation", { method: "PATCH", json: input }),
+    setCampaign: (id: string, active: boolean) =>
+      request<{ ok: boolean; state: AutomationState }>(`/api/automation/campaigns/${encodeURIComponent(id)}`, {
+        method: "POST",
+        json: { active },
+      }),
+    run: () =>
+      request<{ ok: boolean; result: AutomationRunResult; state: AutomationState }>("/api/automation/run", {
+        method: "POST",
+        json: {},
+      }),
+    testEmail: () =>
+      request<{ ok: boolean; notification: AutomationNotification; state: AutomationState }>("/api/automation/test-email", {
+        method: "POST",
+        json: {},
+      }),
   },
 
   campaigns: {

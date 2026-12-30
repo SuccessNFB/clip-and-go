@@ -4,6 +4,7 @@ import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, LOGO_EXT_RE, prepareLogoFile, removeBriefTextBlock, sanitizeFileName } from "../lib/files";
 import BriefFields, { LANGUAGES, briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
+import "../components/automation.css";
 import {
   ACTIVE_CLIP_STATUSES,
   DURATIONS,
@@ -87,8 +88,38 @@ export default function CampaignPage() {
   const [busy, setBusy] = useState("");
   const [uploads, setUploads] = useState<UploadRow[]>([]);
   const [dragOver, setDragOver] = useState(false);
+  const [autoActive, setAutoActive] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
 
   const rawInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    api.automation
+      .get()
+      .then((s) => {
+        if (alive) setAutoActive(s.campaigns.some((x) => x.id === id && x.active));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
+  async function toggleAuto() {
+    if (autoBusy) return;
+    setAutoBusy(true);
+    try {
+      const next = !autoActive;
+      const res = await api.automation.setCampaign(id, next);
+      setAutoActive(res.state.campaigns.some((x) => x.id === id && x.active));
+      toast(next ? "Campagne activée pour l'agent automatique quotidien." : "Campagne retirée de l'agent automatique.", "success");
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : "Modification impossible.", "error");
+    } finally {
+      setAutoBusy(false);
+    }
+  }
 
   const load = useCallback(async () => {
     try {
@@ -484,6 +515,15 @@ export default function CampaignPage() {
               {hasMusic ? `musique du projet (${form.music.trim()})` : "sans musique, pour ajouter le son tendance dans TikTok"}.
             </p>
           </div>
+          <button
+            type="button"
+            className={`auto-mini ${autoActive ? "on" : ""}`}
+            onClick={toggleAuto}
+            disabled={autoBusy}
+            title="L'agent automatique lance cette campagne chaque jour et prévient dès que les clips ≥ 90 sont prêts"
+          >
+            <Icon name="clock" size={14} /> {autoActive ? "Agent auto activé" : "Activer l'agent auto"}
+          </button>
         </div>
 
         <div className="cf-gen-settings">

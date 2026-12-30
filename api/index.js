@@ -1225,6 +1225,44 @@ function hookAdjustment(opening) {
   else if (weak) delta -= 2;
   return clamp(delta, -6, 6);
 }
+var VIRAL_WORDS_RE = /\b(?:argent|money|millions?|milliard|billion|r[eé]ussir|r[eé]ussite|focus|confiance|peur|[eé]chec|erreur|mistake|secret|m[eé]thode|habitude|discipline|libert[eé]|business|clients?|vente|vendre|mental|mindset|objectif|r[eê]ve|travail|changer|attention|libert[eé] financi[eè]re|gagner|perdre|r[eé]sultat|destin|potentiel|temps|vie)\b/gi;
+var PATTERN_HOOK_RE = /\b(?:si tu|si vous|quand tu|quand vous|il faut|tu dois|vous devez|arr[eê]te|arrete|supprime|[eé]vite|evite|la v[eé]rit[eé]|la verite|le secret|personne ne|tout le monde|voici pourquoi|la plus grande erreur|le probl[eè]me c'est|la raison pour laquelle)\b/i;
+var FILLER_RE = /\b(?:euh+|hum+|hmm+|bah|ben|genre|en fait|tu vois|voil[aà])\b/gi;
+var CALLOUT_RE = /\b(?:c(?:'|’)?est pas|ce n(?:'|’)?est pas|c pas|c n(?:'|’)?est pas|les gens qui|personne ne|la v[eé]rit[eé]|le secret|la plus grande erreur)\b/i;
+function scoreExtractive(text, opening, labels, durSec) {
+  let score = 56;
+  const firstWin = opening || labels.hook;
+  const hay = `${firstWin} ${labels.hook} ${labels.title}`;
+  const strong = STRONG_HOOK_RE.test(firstWin) || STRONG_HOOK_RE.test(labels.hook);
+  if (strong) score += 9;
+  if (/[?？]/.test(labels.hook) || /[?？]/.test(opening)) score += 6;
+  if (NUMERIC_RE.test(text) || NUMERIC_RE.test(firstWin)) score += 6;
+  if (/\b(?:tu|vous|toi|ton|ta|tes|votre|vos)\b/i.test(firstWin)) score += 5;
+  if (PATTERN_HOOK_RE.test(hay)) score += 6;
+  if (CALLOUT_RE.test(firstWin) || CALLOUT_RE.test(labels.hook)) score += 4;
+  if (/\b(?:pas|jamais|rien|personne|aucun)\b/i.test(firstWin)) score += 3;
+  const cleanHook = /^[A-ZÀ-Ý]/.test(labels.hook) && /[.!?]$/.test(labels.hook) && !labels.hook.includes("\u2026");
+  if (cleanHook) score += 5;
+  if (labels.hook.length >= 20 && labels.hook.length <= 62) score += 3;
+  if (durSec >= 18 && durSec <= 48) score += 3;
+  else if (durSec < 12 || durSec > 58) score -= 5;
+  const sentences = text.split(/[.!?…]+/).filter((x) => x.trim().split(/\s+/).length >= 3).length;
+  if (sentences >= 3) score += 2;
+  else if (sentences <= 1) score -= 3;
+  const viral = new Set((text.match(VIRAL_WORDS_RE) || []).map((w) => w.toLowerCase()));
+  if (viral.size >= 3) score += 6;
+  else if (viral.size === 2) score += 4;
+  else if (viral.size === 1) score += 2;
+  if (WEAK_START_RE.test(opening)) score -= 6;
+  const fillers = (text.match(FILLER_RE) || []).length;
+  if (fillers >= 3) score -= 4;
+  else if (fillers >= 1) score -= 1;
+  const sc = clamp(Math.round(score), 0, 99);
+  const hook = clamp(Math.round(sc / 10), 1, 10);
+  const clarity = clamp(Math.round(6 + (cleanHook ? 2 : 0) + (sentences >= 2 ? 1 : 0) - (fillers >= 3 ? 2 : 0)), 1, 10);
+  const emotion = clamp(hook - 1, 1, 10);
+  return { score: sc, scores: { hook, clarity, emotion, share: hook, overall: sc } };
+}
 function snapStart(t, utts) {
   let best = utts[0]?.s ?? 0;
   let bestD = Infinity;
@@ -1367,10 +1405,9 @@ function shortClause(sentence, max) {
   }
   return clipSentence(sentence, max);
 }
-function makeWorkingClip(labels, s, e, text, opening, ctx, baseScore) {
+function makeWorkingClip(labels, s, e, text, opening, ctx) {
   const hashtags = hashFromText(`${labels.title} ${text}`, ctx.platform);
-  const sc = clamp(Math.round(baseScore), 40, 90);
-  const hook = clamp(Math.round(sc / 10), 3, 9);
+  const { score: sc, scores } = scoreExtractive(text, opening, labels, e - s);
   return {
     idx: 0,
     title: labels.title,
@@ -1388,7 +1425,7 @@ ${hashtags.join(" ")}`,
     endSec: round(e, 2),
     durationSec: round(e - s, 2),
     score: sc,
-    scores: { hook, clarity: 7, emotion: clamp(hook - 1, 3, 9), share: hook, overall: sc },
+    scores,
     _rawScore: sc
   };
 }
@@ -1413,7 +1450,7 @@ function fallbackClip(ctx, sentences, total) {
     quote: clipSentence(formatted, 180)
   };
   const opening = openingText(ctx.utterances, s);
-  return makeWorkingClip(labels, s, e, text, opening, ctx, 60 + hookAdjustment(opening) * 2);
+  return makeWorkingClip(labels, s, e, text, opening, ctx);
 }
 function heuristicCandidates(ctx, sentences) {
   const utts = ctx.utterances;
@@ -1453,12 +1490,9 @@ function heuristicCandidates(ctx, sentences) {
     const text = slice.map((x) => x.text).join(" ").trim();
     if (text.split(/\s+/).length < 12) continue;
     const opening = openingText(utts, s);
-    let score = 62 + hookAdjustment(opening) * 2;
-    if (/[!?…]/.test(opening)) score += 2;
-    if (/\b(tip|astuce|method|méthode|secret|erreur|mistake|argent|money|client|view|vue)\b/i.test(text)) score += 4;
     const labels = extractLabels(slice, s);
     if (!labels) continue;
-    out.push(makeWorkingClip(labels, s, e, text, opening, ctx, score));
+    out.push(makeWorkingClip(labels, s, e, text, opening, ctx));
     while (i + 1 < starts.length && starts[i + 1].s < s + target * 0.6) i++;
   }
   return out;
@@ -1541,15 +1575,23 @@ function toAnalyzedClips(selected) {
     scores: c.scores
   }));
 }
+function qualityThreshold(ctx) {
+  const qMin = clamp(Math.round(Number(ctx.minScore || 0)), 0, 100);
+  return qMin > 0 ? qMin : 0;
+}
 function extractStrictClips(utts, ctx, total, sentences) {
   const forbidden = forbiddenTerms(ctx);
   const heur = heuristicCandidates(ctx, sentences);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  const selected = pickDistinct(heur, ctx, forbidden, [], 0.02);
-  if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.02, 35);
-  if (selected.length === 0) {
-    const fb = fallbackClip(ctx, sentences, total);
-    if (fb) selected.push(fb);
+  const qMin = qualityThreshold(ctx);
+  const threshold = qMin > 0 ? qMin : VIRAL_MIN_SCORE;
+  const selected = pickDistinct(heur, ctx, forbidden, [], 0.02, threshold);
+  if (qMin <= 0) {
+    if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.02, 35);
+    if (selected.length === 0) {
+      const fb = fallbackClip(ctx, sentences, total);
+      if (fb) selected.push(fb);
+    }
   }
   attachBriefTags(selected, ctx);
   return toAnalyzedClips(selected);
@@ -1558,13 +1600,15 @@ async function analyzeClips(env, ctx) {
   const utts = ctx.utterances.filter((u) => u.e > u.s).sort((a, b) => a.s - b.s);
   if (!utts.length) throw new Error("Transcription vide : aucun texte exploitable.");
   const total = ctx.duration || utts[utts.length - 1].e;
+  const qMin = qualityThreshold(ctx);
+  const minScore = qMin > 0 ? qMin : null;
   const sentences = ctx.words?.length ? buildSentencesFromWords(ctx.words) : buildSentencesFromUtterances(utts);
   const strict = ctx.strict === true || ctx.campaign?.strict === true;
   if (strict) {
-    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true };
+    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true, minScore };
   }
   if (!env.AI) {
-    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true };
+    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true, minScore };
   }
   const windows = windowUtterances(utts, 5);
   let llmUsed = 0;
@@ -1608,20 +1652,23 @@ async function analyzeClips(env, ctx) {
   const forbidden = forbiddenTerms(ctx);
   const allowedPool = pool.filter((c) => !violatesForbidden(c, forbidden));
   allowedPool.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  const selected = pickDistinct(allowedPool, ctx, forbidden);
+  const threshold = qMin > 0 ? qMin : VIRAL_MIN_SCORE;
+  const selected = pickDistinct(allowedPool, ctx, forbidden, [], 0.25, threshold);
   const heur = heuristicCandidates(ctx, sentences);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  pickDistinct(heur, ctx, forbidden, selected);
-  if (!selected.length && allowedPool.length) selected.push(allowedPool[0]);
-  if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.25, 35);
-  if (!selected.length) {
-    const fb = fallbackClip(ctx, sentences, total);
-    if (fb) selected.push(fb);
+  pickDistinct(heur, ctx, forbidden, selected, 0.25, threshold);
+  if (qMin <= 0) {
+    if (!selected.length && allowedPool.length) selected.push(allowedPool[0]);
+    if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.25, 35);
+    if (!selected.length) {
+      const fb = fallbackClip(ctx, sentences, total);
+      if (fb) selected.push(fb);
+    }
   }
   attachBriefTags(selected, ctx);
   const clips = toAnalyzedClips(selected);
   const source = llmUsed === 0 ? "heuristique" : llmFailed > 0 || pool.length < clips.length ? "mix" : "llm";
-  return { clips, source, strict };
+  return { clips, source, strict, minScore };
 }
 
 // src/worker/drive.ts
@@ -5831,6 +5878,32 @@ function ghHeaders(env, extra = {}) {
   };
 }
 
+// src/worker/constants.ts
+var RUNNER_STATUSES = ["claimed", "downloading", "transcribing", "analyzing", "rendering"];
+var ACTIVE_STATUSES = ["queued", ...RUNNER_STATUSES];
+var RUNNER_OFFLINE_MS = 3 * 60 * 1e3;
+var MAX_ACTIVE_PROJECTS = 6;
+var DEFAULT_QUALITY_MIN = 90;
+var AUTOMATION_CRON_HOUR_UTC = 6;
+
+// src/worker/settings.ts
+async function getSettings(env) {
+  const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
+  const out = {};
+  for (const row of results || []) out[String(row.key)] = String(row.value);
+  return out;
+}
+async function setSetting(env, key, value) {
+  await env.DB.prepare(
+    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+  ).bind(key, value, nowMs()).run();
+}
+function automationQualityMin(settings) {
+  const n = Math.round(Number(settings.automation_quality_min));
+  if (!Number.isFinite(n)) return DEFAULT_QUALITY_MIN;
+  return Math.max(0, Math.min(100, n));
+}
+
 // src/worker/range.ts
 function isSingleByteRange(header) {
   if (!header) return false;
@@ -6286,9 +6359,15 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   const active = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM projects WHERE status IN (${deps.activeStatuses.map(() => "?").join(",")})`
   ).bind(...deps.activeStatuses).first();
-  if (Number(active?.n ?? 0) >= 3) {
-    return { ok: false, status: 429, error: "3 projets sont d\xE9j\xE0 en file. Attendez qu'ils se terminent avant de lancer une g\xE9n\xE9ration." };
+  if (Number(active?.n ?? 0) >= MAX_ACTIVE_PROJECTS) {
+    return {
+      ok: false,
+      status: 429,
+      error: `${MAX_ACTIVE_PROJECTS} projets sont d\xE9j\xE0 en file. Attendez qu'ils se terminent avant de lancer une g\xE9n\xE9ration.`
+    };
   }
+  const settings = await getSettings(env);
+  const qualityMin = int(overrides.qualityMin, automationQualityMin(settings), 0, 100);
   const style = overrides.style && STYLES2.includes(overrides.style) ? overrides.style : brief.style;
   const platform = overrides.platform && PLATFORMS2.includes(overrides.platform) ? overrides.platform : brief.platform;
   const engine = overrides.engine && ENGINES.includes(overrides.engine) ? overrides.engine : brief.engine;
@@ -6311,6 +6390,8 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
     // Voix-off IA retirée : l'audio reste celui du rush.
     voiceover: false
   };
+  if (qualityMin > 0) options.qualityMin = qualityMin;
+  if (overrides.auto) options.auto = true;
   await env.DB.prepare(
     `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
       clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)
@@ -7145,11 +7226,6 @@ function registerMediaRoutes(app2) {
 // src/worker/sandboxRunner.ts
 import { Sandbox } from "@vercel/sandbox";
 
-// src/worker/constants.ts
-var RUNNER_STATUSES = ["claimed", "downloading", "transcribing", "analyzing", "rendering"];
-var ACTIVE_STATUSES = ["queued", ...RUNNER_STATUSES];
-var RUNNER_OFFLINE_MS = 3 * 60 * 1e3;
-
 // src/worker/engine.ts
 function engineState(settings, now = Date.now()) {
   const raw = settings.cloud_runner_last_seen;
@@ -7162,19 +7238,6 @@ function engineState(settings, now = Date.now()) {
     cloudOnline,
     lastSeen
   };
-}
-
-// src/worker/settings.ts
-async function getSettings(env) {
-  const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
-  const out = {};
-  for (const row of results || []) out[String(row.key)] = String(row.value);
-  return out;
-}
-async function setSetting(env, key, value) {
-  await env.DB.prepare(
-    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
-  ).bind(key, value, nowMs()).run();
 }
 
 // src/worker/sandboxRunner.ts
@@ -7362,6 +7425,439 @@ async function restartInFreshSandbox(env) {
       previousName
     };
   }
+}
+
+// src/worker/automation.ts
+var DEFAULT_NOTIFY_FROM = "CLIP & GO <notifications@icekey.shop>";
+var MAX_NOTIFICATIONS = 30;
+var MAX_CHAIN_PER_DAY = 12;
+var PENDING_MAX_AGE_MS = 6 * 60 * 60 * 1e3;
+var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function dayKey(ms) {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+function parseList(raw) {
+  const parsed = safeJsonParse(raw, []);
+  return Array.isArray(parsed) ? parsed : [];
+}
+function activeCampaignIds(settings) {
+  const parsed = safeJsonParse(settings.automation_campaigns, []);
+  if (!Array.isArray(parsed)) return [];
+  return Array.from(new Set(parsed.map((x) => String(x)).filter(Boolean)));
+}
+async function countRawVideos(env, campaignId) {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready'"
+  ).bind(campaignId).first();
+  return Number(row?.n ?? 0);
+}
+async function campaignHasActiveProject(env, campaignId, activeStatuses) {
+  const row = await env.DB.prepare(
+    `SELECT id FROM projects WHERE campaign_id = ? AND status IN (${activeStatuses.map(() => "?").join(",")}) LIMIT 1`
+  ).bind(campaignId, ...activeStatuses).first();
+  return Boolean(row);
+}
+async function countActiveProjects(env, activeStatuses) {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM projects WHERE status IN (${activeStatuses.map(() => "?").join(",")})`
+  ).bind(...activeStatuses).first();
+  return Number(row?.n ?? 0);
+}
+function mapStatus(raw) {
+  return ["draft", "generating", "done", "error"].includes(String(raw)) ? String(raw) : "draft";
+}
+async function getAutomationState(env) {
+  const settings = await getSettings(env);
+  const activeIds = new Set(activeCampaignIds(settings));
+  const { results: campRows } = await env.DB.prepare(
+    "SELECT id, name, status, created_at FROM campaigns ORDER BY created_at DESC LIMIT 100"
+  ).all();
+  const { results: fileRows } = await env.DB.prepare(
+    "SELECT campaign_id, COUNT(*) AS n FROM campaign_files WHERE folder = 'raw' AND kind = 'video' AND status = 'ready' GROUP BY campaign_id"
+  ).all();
+  const rawByCampaign = /* @__PURE__ */ new Map();
+  for (const r of fileRows || []) rawByCampaign.set(String(r.campaign_id), Number(r.n ?? 0));
+  const { results: projRows } = await env.DB.prepare(
+    "SELECT id, campaign_id, status, created_at FROM projects WHERE campaign_id IS NOT NULL"
+  ).all();
+  const activeCampaigns = /* @__PURE__ */ new Set();
+  const lastByCampaign = /* @__PURE__ */ new Map();
+  for (const p of projRows || []) {
+    const cid = String(p.campaign_id);
+    if (ACTIVE_STATUSES.includes(String(p.status))) activeCampaigns.add(cid);
+    const created = Number(p.created_at ?? 0);
+    if (created > (lastByCampaign.get(cid) ?? 0)) lastByCampaign.set(cid, created);
+  }
+  const campaigns = (campRows || []).map((r) => ({
+    id: String(r.id),
+    name: String(r.name ?? ""),
+    active: activeIds.has(String(r.id)),
+    rawVideos: rawByCampaign.get(String(r.id)) ?? 0,
+    status: mapStatus(r.status),
+    hasActiveGeneration: activeCampaigns.has(String(r.id)),
+    lastGeneratedAt: lastByCampaign.get(String(r.id)) ?? null
+  }));
+  const notifications = parseList(settings.automation_notifications).slice(0, MAX_NOTIFICATIONS);
+  const rawLast = safeJsonParse(settings.automation_last_status, null);
+  const lastRun = rawLast && typeof rawLast === "object" && Array.isArray(rawLast.launched) ? rawLast : null;
+  return {
+    enabled: settings.automation_enabled === "1",
+    qualityMin: automationQualityMin(settings),
+    notifyEmail: str(settings.automation_notify_email).trim() || str(env.NOTIFICATION_EMAIL).trim(),
+    emailConfigured: Boolean(str(env.RESEND_API_KEY).trim()),
+    emailFrom: str(env.NOTIFICATION_FROM, DEFAULT_NOTIFY_FROM),
+    scheduleHourUtc: AUTOMATION_CRON_HOUR_UTC,
+    campaigns,
+    activeCampaigns: campaigns.filter((c) => c.active).length,
+    lastRun,
+    notifications,
+    serverNow: nowMs()
+  };
+}
+async function updateAutomationConfig(env, input) {
+  if (typeof input.enabled === "boolean") {
+    await setSetting(env, "automation_enabled", input.enabled ? "1" : "0");
+  }
+  if (input.qualityMin !== void 0) {
+    await setSetting(env, "automation_quality_min", String(int(input.qualityMin, DEFAULT_QUALITY_MIN, 0, 100)));
+  }
+  if (input.notifyEmail !== void 0) {
+    await setSetting(env, "automation_notify_email", str(input.notifyEmail).trim().slice(0, 140));
+  }
+  return getAutomationState(env);
+}
+async function setCampaignAutomation(env, campaignId, active) {
+  const settings = await getSettings(env);
+  const ids = activeCampaignIds(settings);
+  const next = active ? Array.from(/* @__PURE__ */ new Set([...ids, campaignId])) : ids.filter((x) => x !== campaignId);
+  await setSetting(env, "automation_campaigns", JSON.stringify(next));
+  return getAutomationState(env);
+}
+function esc(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function emailLayout(title, intro, blocks) {
+  const sections = blocks.map(
+    (b) => `<div style="margin:18px 0 0;padding:14px 16px;background:#fffcf7;border:1px solid rgba(42,26,18,.12);border-radius:14px"><div style="font-size:15px;font-weight:700;color:#2a1a12;margin-bottom:6px">${esc(b.heading)}</div>` + b.lines.map((l) => `<div style="font-size:14px;line-height:1.55;color:#4a372c">${esc(l)}</div>`).join("") + `</div>`
+  ).join("");
+  return `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f0e7;font-family:Inter,-apple-system,Segoe UI,sans-serif"><div style="max-width:600px;margin:0 auto"><div style="font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#d8673a;font-weight:700">CLIP &amp; GO</div><h1 style="font-size:22px;line-height:1.25;color:#2a1a12;margin:8px 0 6px">${esc(title)}</h1><p style="font-size:14px;line-height:1.55;color:#6a594d;margin:0">${esc(intro)}</p>` + sections + `<p style="font-size:12px;color:#8a7869;margin:18px 0 0">Message automatique de ton studio CLIP &amp; GO.</p></div></body></html>`;
+}
+async function sendNotificationEmail(env, settings, subject, text, html) {
+  const apiKey = str(env.RESEND_API_KEY).trim();
+  const to = str(settings.automation_notify_email).trim() || str(env.NOTIFICATION_EMAIL).trim();
+  if (!apiKey) return { status: "skipped", error: "RESEND_API_KEY manquant" };
+  if (!to || !EMAIL_RE.test(to)) return { status: "skipped", error: "aucune adresse email configur\xE9e" };
+  const from = str(env.NOTIFICATION_FROM, DEFAULT_NOTIFY_FROM);
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+      body: JSON.stringify({ from, to: [to], subject, text, html })
+    });
+    if (!res.ok) {
+      const detail = (await res.text().catch(() => "")).slice(0, 300);
+      return { status: "failed", to, error: `Resend ${res.status}${detail ? ` : ${detail}` : ""}` };
+    }
+    return { status: "sent", to };
+  } catch (e) {
+    return { status: "failed", to, error: e?.message || "envoi impossible" };
+  }
+}
+async function deliverNotification(env, settings, note, email) {
+  let final = note;
+  if (email) {
+    const sent = await sendNotificationEmail(env, settings, email.subject, email.text, email.html);
+    final = { ...note, email: sent };
+  }
+  const log = parseList(settings.automation_notifications);
+  log.unshift(final);
+  await setSetting(env, "automation_notifications", JSON.stringify(log.slice(0, MAX_NOTIFICATIONS)));
+  return final;
+}
+async function pushNotification(env, input) {
+  const settings = await getSettings(env);
+  const note = { id: newId("ntf"), at: nowMs(), ...input };
+  const lines = input.body.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const html = emailLayout(input.title, "Message de ton agent automatique CLIP & GO.", [
+    { heading: "D\xE9tail", lines }
+  ]);
+  const text = `${input.title}
+
+${input.body}
+
+\u2014 CLIP & GO`;
+  return deliverNotification(env, settings, note, { subject: `${input.title} \u2014 CLIP & GO`, text, html });
+}
+async function sendTestNotification(env) {
+  const settings = await getSettings(env);
+  const min = automationQualityMin(settings);
+  return pushNotification(env, {
+    kind: "test",
+    title: "Message de test \u2014 CLIP & GO",
+    body: `L'agent automatique fonctionne : tu recevras un message ici et par email d\xE8s que les clips d'une campagne sont pr\xEAts.
+Seuil qualit\xE9 : seuls les clips \xE0 ${min}/100 minimum sont gard\xE9s.`
+  });
+}
+function buildDigest(pending, fallbackMin) {
+  const byCampaign = /* @__PURE__ */ new Map();
+  for (const entry of pending) {
+    const existing = byCampaign.get(entry.campaignId);
+    const clips = Array.isArray(entry.clips) ? entry.clips : [];
+    if (existing) {
+      existing.clips.push(...clips);
+      if (entry.minScore != null) existing.minScore = entry.minScore;
+    } else {
+      byCampaign.set(entry.campaignId, {
+        id: entry.campaignId,
+        name: entry.campaignName || "Campagne",
+        clips: [...clips],
+        minScore: entry.minScore != null ? entry.minScore : fallbackMin
+      });
+    }
+  }
+  const campaigns = Array.from(byCampaign.values());
+  const totalClips = campaigns.reduce((sum, c) => sum + c.clips.length, 0);
+  const withClips = campaigns.filter((c) => c.clips.length > 0);
+  const threshold = fallbackMin || DEFAULT_QUALITY_MIN;
+  const title = totalClips > 0 ? `${totalClips} clip${totalClips > 1 ? "s" : ""} pr\xEAt${totalClips > 1 ? "s" : ""} pour ${withClips.length} campagne${withClips.length > 1 ? "s" : ""}` : `Aucun clip au-dessus de ${threshold}/100`;
+  const bodyLines = [];
+  const blocks = [];
+  for (const c of campaigns) {
+    const min = c.minScore ?? threshold;
+    const lines = [];
+    if (c.clips.length) {
+      lines.push(`${c.clips.length} clip${c.clips.length > 1 ? "s" : ""} pr\xEAt${c.clips.length > 1 ? "s" : ""} (seuil ${min}/100)`);
+      for (const cl of c.clips) lines.push(`\u2013 ${cl.title || cl.hook || "Clip"} (score ${cl.score}/100)`);
+    } else {
+      lines.push(`Aucun clip au-dessus de ${min}/100 \u2014 rien publi\xE9`);
+    }
+    bodyLines.push(`\u2022 ${c.name} : ${lines[0]}`);
+    for (const l of lines.slice(1)) bodyLines.push(`   ${l}`);
+    blocks.push({ heading: c.name, lines });
+  }
+  const body = bodyLines.join("\n");
+  const intro = totalClips > 0 ? `Ton agent automatique a termin\xE9 : ${totalClips} clip${totalClips > 1 ? "s" : ""} retenu${totalClips > 1 ? "s" : ""} (score \u2265 ${threshold}/100) pour ${withClips.length} campagne${withClips.length > 1 ? "s" : ""}.` : `Ton agent automatique a termin\xE9, mais aucun clip n'atteint le seuil de ${threshold}/100 : rien n'a \xE9t\xE9 publi\xE9.`;
+  const text = `${title}
+
+${intro}
+
+${body}
+
+\u2014 CLIP & GO`;
+  const html = emailLayout(title, intro, blocks);
+  return { kind: totalClips > 0 ? "clips_ready" : "quality_empty", title, body, campaigns, text, html };
+}
+async function flushDigest(env, settings, pending) {
+  const digest = buildDigest(pending, automationQualityMin(settings));
+  const note = {
+    id: newId("ntf"),
+    at: nowMs(),
+    kind: digest.kind,
+    title: digest.title,
+    body: digest.body,
+    campaigns: digest.campaigns
+  };
+  const final = await deliverNotification(env, settings, note, {
+    subject: `${digest.title} \u2014 CLIP & GO`,
+    text: digest.text,
+    html: digest.html
+  });
+  await setSetting(env, "automation_pending", "[]");
+  return final;
+}
+async function recordCampaignCompletion(env, entry) {
+  const settings = await getSettings(env);
+  const pending = parseList(settings.automation_pending);
+  pending.push(entry);
+  await setSetting(env, "automation_pending", JSON.stringify(pending));
+  return flushDigestIfIdle(env);
+}
+async function flushDigestIfIdle(env) {
+  const settings = await getSettings(env);
+  const pending = parseList(settings.automation_pending);
+  if (!pending.length) return null;
+  const activeRow = await env.DB.prepare(
+    `SELECT COUNT(*) AS n FROM projects WHERE campaign_id IS NOT NULL AND status IN (${ACTIVE_STATUSES.map(() => "?").join(",")})`
+  ).bind(...ACTIVE_STATUSES).first();
+  const active = Number(activeRow?.n ?? 0);
+  const oldest = Math.min(...pending.map((p) => Number(p.at || 0)));
+  const stale = Date.now() - oldest > PENDING_MAX_AGE_MS;
+  if (active > 0 && !stale) return null;
+  return flushDigest(env, settings, pending);
+}
+async function notifyAutomationFailure(env, input) {
+  const settings = await getSettings(env);
+  if (settings.automation_enabled !== "1") return;
+  await pushNotification(env, {
+    kind: "automation_error",
+    title: "Production automatique : un rendu a \xE9chou\xE9",
+    body: `Campagne \xAB ${input.campaignName || "Campagne"} \xBB : ${str(input.error, "erreur inconnue").slice(0, 400)}`
+  });
+}
+async function saveRunStatus(env, result, day) {
+  await setSetting(env, "automation_last_run", String(result.at));
+  await setSetting(env, "automation_last_status", JSON.stringify(result));
+  await setSetting(env, "automation_day", day);
+}
+async function runAutomation(env, deps, opts) {
+  const now = nowMs();
+  const settings = await getSettings(env);
+  const base = {
+    ok: true,
+    at: now,
+    reason: opts.reason,
+    launched: [],
+    skippedCampaigns: [],
+    dispatch: null
+  };
+  if (settings.automation_enabled !== "1") {
+    return { ...base, ok: false, skipped: "disabled", detail: "L'agent automatique est sur OFF." };
+  }
+  const day = dayKey(now);
+  if (opts.reason === "cron" && settings.automation_day === day && !opts.force) {
+    return { ...base, skipped: "already-ran", detail: "L'agent automatique est d\xE9j\xE0 pass\xE9 aujourd'hui." };
+  }
+  const ids = activeCampaignIds(settings);
+  if (!ids.length) {
+    const out = {
+      ...base,
+      skipped: "no-campaigns",
+      detail: "Aucune campagne active pour l'agent automatique."
+    };
+    await saveRunStatus(env, out, day);
+    return out;
+  }
+  const qualityMin = automationQualityMin(settings);
+  const placeholders = ids.map(() => "?").join(",");
+  const { results: campRows } = await env.DB.prepare(`SELECT * FROM campaigns WHERE id IN (${placeholders})`).bind(...ids).all();
+  const byId = new Map((campRows || []).map((r) => [String(r.id), r]));
+  let activeCount = await countActiveProjects(env, deps.activeStatuses);
+  const startOfDay = Date.parse(`${day}T00:00:00.000Z`);
+  const launched = [];
+  const skippedCampaigns = [];
+  let dispatch = null;
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (!row) {
+      skippedCampaigns.push({ id, name: id, reason: "campagne introuvable" });
+      continue;
+    }
+    const name = String(row.name ?? "Campagne");
+    const rawVideos = await countRawVideos(env, id);
+    if (!rawVideos) {
+      skippedCampaigns.push({ id, name, reason: "aucune vid\xE9o" });
+      continue;
+    }
+    if (await campaignHasActiveProject(env, id, deps.activeStatuses)) {
+      skippedCampaigns.push({ id, name, reason: "g\xE9n\xE9ration d\xE9j\xE0 en cours" });
+      continue;
+    }
+    if (opts.reason === "cron" && !opts.force) {
+      const todayRow = await env.DB.prepare("SELECT id FROM projects WHERE campaign_id = ? AND created_at >= ? LIMIT 1").bind(id, startOfDay).first();
+      if (todayRow) {
+        skippedCampaigns.push({ id, name, reason: "d\xE9j\xE0 lanc\xE9e aujourd'hui" });
+        continue;
+      }
+    }
+    if (activeCount >= MAX_ACTIVE_PROJECTS) {
+      skippedCampaigns.push({ id, name, reason: "file de rendu pleine" });
+      continue;
+    }
+    const brief = safeJsonParse(row.brief, null);
+    if (!brief) {
+      skippedCampaigns.push({ id, name, reason: "brief illisible" });
+      continue;
+    }
+    const res = await createCampaignGeneration(env, deps, row, brief, { qualityMin, auto: true });
+    if (!res.ok) {
+      skippedCampaigns.push({ id, name, reason: res.error });
+      continue;
+    }
+    activeCount += 1;
+    launched.push({ id, name, projectId: res.pid });
+    if (res.dispatch) dispatch = res.dispatch;
+  }
+  const failed = launched.length > 0 && Boolean(dispatch && !dispatch.ok);
+  const result = {
+    ...base,
+    ok: !failed,
+    launched,
+    skippedCampaigns,
+    dispatch
+  };
+  if (failed) {
+    result.detail = `Moteur de rendu indisponible : ${dispatch?.detail || "raison inconnue"}`;
+    try {
+      await pushNotification(env, {
+        kind: "automation_error",
+        title: "Production automatique : lancement impossible",
+        body: `${launched.length} campagne${launched.length > 1 ? "s" : ""} en attente (${launched.map((l) => l.name).join(", ")}), mais le moteur de rendu n'a pas pu d\xE9marrer.
+${str(dispatch?.detail, "Raison inconnue").slice(0, 400)}`
+      });
+    } catch (e) {
+      console.error("notification automatisation", e);
+    }
+  } else if (!launched.length) {
+    result.detail = skippedCampaigns.length ? `Aucune campagne lanc\xE9e : ${skippedCampaigns.map((s) => `${s.name} (${s.reason})`).join(" ; ")}`.slice(0, 400) : "Aucune campagne \xE0 lancer.";
+  }
+  await saveRunStatus(env, result, day);
+  return result;
+}
+async function chainAfterSleep(env, deps) {
+  const settings = await getSettings(env);
+  if (settings.automation_enabled !== "1") return { chained: false, queued: 0 };
+  const queuedRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first();
+  const queued = Number(queuedRow?.n ?? 0);
+  if (queued <= 0) return { chained: false, queued };
+  const day = dayKey(nowMs());
+  const chain = safeJsonParse(settings.automation_chain, {});
+  const count = chain.day === day ? Number(chain.count || 0) : 0;
+  if (count >= MAX_CHAIN_PER_DAY) {
+    return { chained: false, queued, detail: "Limite de relances quotidiennes atteinte." };
+  }
+  await setSetting(env, "automation_chain", JSON.stringify({ day, count: count + 1 }));
+  const res = await deps.triggerRunner(env);
+  return { chained: res.ok, queued, detail: res.detail };
+}
+function registerAutomationRoutes(app2, deps) {
+  app2.get("/api/cron/auto", async (c) => {
+    const secret = c.env.CRON_SECRET;
+    const auth = c.req.header("authorization") || "";
+    const vercelCron = Boolean(c.req.header("x-vercel-cron"));
+    if (secret && auth !== `Bearer ${secret}` && !vercelCron) return error("Non autoris\xE9.", 401);
+    return json(await runAutomation(c.env, deps, { reason: "cron" }));
+  });
+  app2.get("/api/automation", async (c) => json(await getAutomationState(c.env)));
+  app2.patch("/api/automation", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body !== "object") return error("Requ\xEAte invalide.");
+    if (body.notifyEmail !== void 0) {
+      const email = str(body.notifyEmail).trim();
+      if (email && !EMAIL_RE.test(email)) return error("Adresse email invalide.");
+    }
+    const state = await updateAutomationConfig(c.env, body);
+    return json({ ok: true, state });
+  });
+  app2.post("/api/automation/run", async (c) => {
+    const result = await runAutomation(c.env, deps, { reason: "manual", force: true });
+    return json({ ok: result.ok, result, state: await getAutomationState(c.env) });
+  });
+  app2.post("/api/automation/campaigns/:id", async (c) => {
+    const id = c.req.param("id");
+    const body = await c.req.json().catch(() => ({}));
+    const exists = await c.env.DB.prepare("SELECT id FROM campaigns WHERE id = ?").bind(id).first();
+    if (!exists) return error("Campagne introuvable.", 404);
+    const state = await setCampaignAutomation(c.env, id, body.active === true);
+    return json({ ok: true, state });
+  });
+  app2.post("/api/automation/test-email", async (c) => {
+    const notification = await sendTestNotification(c.env);
+    return json({
+      ok: notification.email?.status !== "failed",
+      notification,
+      state: await getAutomationState(c.env)
+    });
+  });
 }
 
 // src/worker/watchdog.ts
@@ -7741,8 +8237,11 @@ app.post("/api/projects", async (c) => {
   const active = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM projects WHERE status IN (${ACTIVE_STATUSES.map(() => "?").join(",")})`
   ).bind(...ACTIVE_STATUSES).first();
-  if (Number(active?.n ?? 0) >= 3) {
-    return error("3 projets sont d\xE9j\xE0 en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.", 429);
+  if (Number(active?.n ?? 0) >= MAX_ACTIVE_PROJECTS) {
+    return error(
+      `${MAX_ACTIVE_PROJECTS} projets sont d\xE9j\xE0 en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.`,
+      429
+    );
   }
   const platform = PLATFORMS3.includes(body.platform) ? body.platform : "tiktok";
   const style = STYLES3.includes(body.style) ? body.style : "neon";
@@ -8021,8 +8520,11 @@ app.post("/api/projects/:id/restyle", async (c) => {
   const active = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM projects WHERE status IN (${ACTIVE_STATUSES.map(() => "?").join(",")})`
   ).bind(...ACTIVE_STATUSES).first();
-  if (Number(active?.n ?? 0) >= 3) {
-    return error("3 projets sont d\xE9j\xE0 en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.", 429);
+  if (Number(active?.n ?? 0) >= MAX_ACTIVE_PROJECTS) {
+    return error(
+      `${MAX_ACTIVE_PROJECTS} projets sont d\xE9j\xE0 en file. Attendez qu'ils se terminent avant d'en lancer un nouveau.`,
+      429
+    );
   }
   const pid = newId("prj");
   const now = nowMs();
@@ -8181,6 +8683,7 @@ app.use("/api/runner/*", async (c, next) => {
 });
 registerMediaRoutes(app);
 registerCampaignRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
+registerAutomationRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
 async function runnerProject(env, id) {
   return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
 }
@@ -8214,7 +8717,15 @@ app.post("/api/runner/sleep", async (c) => {
     new Promise((resolve) => setTimeout(() => resolve(false), 9e4))
   ]);
   if (!stopped) console.warn("sleep : sandbox non arr\xEAt\xE9e dans le d\xE9lai");
-  return json({ ok: true, stopped });
+  let chain = null;
+  if (stopped) {
+    try {
+      chain = await chainAfterSleep(c.env, { triggerRunner: (e) => triggerRunner(e, { force: true }) });
+    } catch (e) {
+      console.error("cha\xEEnage sandbox", e);
+    }
+  }
+  return json({ ok: true, stopped, chain });
 });
 app.post("/api/runner/claim", async (c) => {
   const env = c.env;
@@ -8393,8 +8904,9 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   await env.DB.prepare(
     "UPDATE projects SET status='analyzing', duration_sec=?, transcript=?, lease_until=?, updated_at=? WHERE id=?"
   ).bind(duration || null, JSON.stringify(clean2.slice(0, 1500)), now + 15 * 60 * 1e3, now, id).run();
+  const qualityMin = int(project.options?.qualityMin, 0, 0, 100);
   try {
-    const { clips, source, strict: strictApplied } = await analyzeClips(env, {
+    const { clips, source, strict: strictApplied, minScore } = await analyzeClips(env, {
       utterances: clean2,
       words: words.length ? words : void 0,
       duration: duration || clean2[clean2.length - 1].e,
@@ -8404,7 +8916,8 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       language: project.language,
       videoTitle: project.title,
       campaign,
-      strict
+      strict,
+      minScore: qualityMin > 0 ? qualityMin : void 0
     });
     const created = nowMs();
     const stmts = append ? [] : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
@@ -8438,7 +8951,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       outClips.push(clipRowToClip(clipId, id, idx, cl, created + idx));
     });
     await env.DB.batch(stmts);
-    return json({ clips: outClips, source, strict: strictApplied, count: outClips.length });
+    return json({ clips: outClips, source, strict: strictApplied, count: outClips.length, minScore });
   } catch (e) {
     return error(e.message || "Analyse impossible", 502);
   }
@@ -8535,11 +9048,15 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     }
     count++;
   }
-  if (!count) return error("Aucun clip valide \xE0 enregistrer.", 400);
+  const allowEmpty = body.emptyOk === true;
+  if (!count && !allowEmpty) return error("Aucun clip valide \xE0 enregistrer.", 400);
+  const rowOptions = safeJsonParse(row.options, {});
+  const qualityThreshold2 = body.minScore != null && Number.isFinite(Number(body.minScore)) ? Math.round(Number(body.minScore)) : int(rowOptions.qualityMin, 90, 0, 100);
+  const doneStage = !count && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold2}/100`.slice(0, 120) : "Clips pr\xEAts";
   stmts.push(
     env.DB.prepare(
-      "UPDATE projects SET status='done', progress=100, stage='Clips pr\xEAts', error=NULL, lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?"
-    ).bind(body.durationSec != null ? Number(body.durationSec) : null, now, id)
+      "UPDATE projects SET status='done', progress=100, stage=?, error=NULL, lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?"
+    ).bind(doneStage, body.durationSec != null ? Number(body.durationSec) : null, now, id)
   );
   await env.DB.batch(stmts);
   if (row.source_type === "campaign" && row.campaign_id) {
@@ -8586,6 +9103,22 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
       } catch (e) {
         console.error(`manifeste priv\xE9 manifest/${id} non \xE9crit : ${e?.message || e}`);
       }
+      try {
+        await recordCampaignCompletion(env, {
+          projectId: id,
+          campaignId: String(camp.id),
+          campaignName: String(camp.name ?? "Campagne"),
+          at: now,
+          clips: (clipRows || []).map((cl) => ({
+            title: String(cl.title ?? ""),
+            hook: String(cl.hook ?? ""),
+            score: Number(cl.score ?? 0)
+          })),
+          minScore: qualityThreshold2
+        });
+      } catch (e) {
+        console.error("notification clips pr\xEAts", e);
+      }
     }
   }
   return json({ ok: true, clips: count });
@@ -8617,6 +9150,21 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
     );
   }
   await env.DB.batch(failStmts);
+  try {
+    if (row.source_type === "campaign" && row.campaign_id) {
+      const opts = safeJsonParse(row.options, {});
+      if (opts.auto === true) {
+        const campRow = await env.DB.prepare("SELECT name FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first();
+        await notifyAutomationFailure(env, {
+          campaignName: String(campRow?.name ?? "Campagne"),
+          error: message
+        });
+      }
+    }
+    await flushDigestIfIdle(env);
+  } catch (e) {
+    console.error("notification \xE9chec", e);
+  }
   return json({ ok: true });
 });
 app.notFound(async (c) => {

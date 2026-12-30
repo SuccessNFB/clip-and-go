@@ -63,6 +63,10 @@ export interface Bindings {
   SERPER_API_KEY?: string;
   /** "1" = désactive les requêtes web externes (tests hors ligne). */
   CLIPIO_RESEARCH_OFFLINE?: string;
+  /** Notifications de l'agent automatique : clé Resend, destinataire et expéditeur. */
+  RESEND_API_KEY?: string;
+  NOTIFICATION_EMAIL?: string;
+  NOTIFICATION_FROM?: string;
 }
 
 export type Row = Record<string, unknown>;

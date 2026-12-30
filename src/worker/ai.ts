@@ -127,6 +127,8 @@ export interface AnalyzeContext {
   campaign?: CampaignContext | null;
   /** Force le mode strict (aucun appel LLM) même sans campagne. */
   strict?: boolean;
+  /** Seuil qualité (0–100) : seuls les clips au-dessus sont retenus, sans filet de secours. */
+  minScore?: number;
 }
 
 export interface AnalyzedClip {
@@ -447,6 +449,66 @@ function hookAdjustment(opening: string): number {
   return clamp(delta, -6, 6);
 }
 
+/** Mots porteurs (argent, mindset, erreurs…) : richesse sémantique d'un passage. */
+const VIRAL_WORDS_RE =
+  /\b(?:argent|money|millions?|milliard|billion|r[eé]ussir|r[eé]ussite|focus|confiance|peur|[eé]chec|erreur|mistake|secret|m[eé]thode|habitude|discipline|libert[eé]|business|clients?|vente|vendre|mental|mindset|objectif|r[eê]ve|travail|changer|attention|libert[eé] financi[eè]re|gagner|perdre|r[eé]sultat|destin|potentiel|temps|vie)\b/gi;
+const PATTERN_HOOK_RE =
+  /\b(?:si tu|si vous|quand tu|quand vous|il faut|tu dois|vous devez|arr[eê]te|arrete|supprime|[eé]vite|evite|la v[eé]rit[eé]|la verite|le secret|personne ne|tout le monde|voici pourquoi|la plus grande erreur|le probl[eè]me c'est|la raison pour laquelle)\b/i;
+const FILLER_RE = /\b(?:euh+|hum+|hmm+|bah|ben|genre|en fait|tu vois|voil[aà])\b/gi;
+/** Contre-pied / interpellation : « C pas le milliardaire qui… », « les gens qui te critiquent… ». */
+const CALLOUT_RE =
+  /\b(?:c(?:'|’)?est pas|ce n(?:'|’)?est pas|c pas|c n(?:'|’)?est pas|les gens qui|personne ne|la v[eé]rit[eé]|le secret|la plus grande erreur)\b/i;
+
+/**
+ * Score 0–100 d'un clip extractif : accroche forte (question, interpellation directe, chiffre,
+ * promesse), phrase complète propre, durée idéale et mots porteurs. Les hésitations et les
+ * ouvertures faibles font baisser la note : sous 90, le clip n'est pas retenu en campagne.
+ */
+function scoreExtractive(
+  text: string,
+  opening: string,
+  labels: { title: string; hook: string },
+  durSec: number,
+): { score: number; scores: Required<ClipScores> } {
+  let score = 56;
+  const firstWin = opening || labels.hook;
+  const hay = `${firstWin} ${labels.hook} ${labels.title}`;
+  // Accroche forte (règles AutoClip + motifs français).
+  const strong = STRONG_HOOK_RE.test(firstWin) || STRONG_HOOK_RE.test(labels.hook);
+  if (strong) score += 9;
+  if (/[?？]/.test(labels.hook) || /[?？]/.test(opening)) score += 6;
+  if (NUMERIC_RE.test(text) || NUMERIC_RE.test(firstWin)) score += 6;
+  if (/\b(?:tu|vous|toi|ton|ta|tes|votre|vos)\b/i.test(firstWin)) score += 5;
+  if (PATTERN_HOOK_RE.test(hay)) score += 6;
+  if (CALLOUT_RE.test(firstWin) || CALLOUT_RE.test(labels.hook)) score += 4;
+  if (/\b(?:pas|jamais|rien|personne|aucun)\b/i.test(firstWin)) score += 3;
+  // Accroche complète, capitalisée et ponctuée (jamais un fragment ni une coupe « … »).
+  const cleanHook = /^[A-ZÀ-Ý]/.test(labels.hook) && /[.!?]$/.test(labels.hook) && !labels.hook.includes("…");
+  if (cleanHook) score += 5;
+  if (labels.hook.length >= 20 && labels.hook.length <= 62) score += 3;
+  // Durée : zone idéale 18–48 s.
+  if (durSec >= 18 && durSec <= 48) score += 3;
+  else if (durSec < 12 || durSec > 58) score -= 5;
+  // Richesse : plusieurs phrases complètes, mots porteurs distincts.
+  const sentences = text.split(/[.!?…]+/).filter((x) => x.trim().split(/\s+/).length >= 3).length;
+  if (sentences >= 3) score += 2;
+  else if (sentences <= 1) score -= 3;
+  const viral = new Set((text.match(VIRAL_WORDS_RE) || []).map((w) => w.toLowerCase()));
+  if (viral.size >= 3) score += 6;
+  else if (viral.size === 2) score += 4;
+  else if (viral.size === 1) score += 2;
+  // Ouverture faible (bon, ben, salut à tous…) et hésitations : pénalité.
+  if (WEAK_START_RE.test(opening)) score -= 6;
+  const fillers = (text.match(FILLER_RE) || []).length;
+  if (fillers >= 3) score -= 4;
+  else if (fillers >= 1) score -= 1;
+  const sc = clamp(Math.round(score), 0, 99);
+  const hook = clamp(Math.round(sc / 10), 1, 10);
+  const clarity = clamp(Math.round(6 + (cleanHook ? 2 : 0) + (sentences >= 2 ? 1 : 0) - (fillers >= 3 ? 2 : 0)), 1, 10);
+  const emotion = clamp(hook - 1, 1, 10);
+  return { score: sc, scores: { hook, clarity, emotion, share: hook, overall: sc } };
+}
+
 function snapStart(t: number, utts: Utterance[]): number {
   let best = utts[0]?.s ?? 0;
   let bestD = Infinity;
@@ -631,11 +693,9 @@ function makeWorkingClip(
   text: string,
   opening: string,
   ctx: AnalyzeContext,
-  baseScore: number,
 ): WorkingClip {
   const hashtags = hashFromText(`${labels.title} ${text}`, ctx.platform);
-  const sc = clamp(Math.round(baseScore), 40, 90);
-  const hook = clamp(Math.round(sc / 10), 3, 9);
+  const { score: sc, scores } = scoreExtractive(text, opening, labels, e - s);
   return {
     idx: 0,
     title: labels.title,
@@ -649,7 +709,7 @@ function makeWorkingClip(
     endSec: round(e, 2),
     durationSec: round(e - s, 2),
     score: sc,
-    scores: { hook, clarity: 7, emotion: clamp(hook - 1, 3, 9), share: hook, overall: sc },
+    scores,
     _rawScore: sc,
   };
 }
@@ -676,7 +736,7 @@ function fallbackClip(ctx: AnalyzeContext, sentences: Sentence[], total: number)
     quote: clipSentence(formatted, 180),
   };
   const opening = openingText(ctx.utterances, s);
-  return makeWorkingClip(labels, s, e, text, opening, ctx, 60 + hookAdjustment(opening) * 2);
+  return makeWorkingClip(labels, s, e, text, opening, ctx);
 }
 
 function heuristicCandidates(ctx: AnalyzeContext, sentences: Sentence[]): WorkingClip[] {
@@ -719,12 +779,9 @@ function heuristicCandidates(ctx: AnalyzeContext, sentences: Sentence[]): Workin
     const text = slice.map((x) => x.text).join(" ").trim();
     if (text.split(/\s+/).length < 12) continue;
     const opening = openingText(utts, s);
-    let score = 62 + hookAdjustment(opening) * 2;
-    if (/[!?…]/.test(opening)) score += 2;
-    if (/\b(tip|astuce|method|méthode|secret|erreur|mistake|argent|money|client|view|vue)\b/i.test(text)) score += 4;
     const labels = extractLabels(slice, s);
     if (!labels) continue;
-    out.push(makeWorkingClip(labels, s, e, text, opening, ctx, score));
+    out.push(makeWorkingClip(labels, s, e, text, opening, ctx));
     // Avance d'environ 60 % de la fenêtre pour proposer des moments variés.
     while (i + 1 < starts.length && starts[i + 1].s < s + target * 0.6) i++;
   }
@@ -836,40 +893,57 @@ function toAnalyzedClips(selected: WorkingClip[]): AnalyzedClip[] {
  * Titre, accroche, citation et texte de légende sont des phrases mot pour mot de la transcription ;
  * seuls les hashtags sont complétés (brief, mots du texte, plateforme).
  */
+function qualityThreshold(ctx: AnalyzeContext): number {
+  const qMin = clamp(Math.round(Number(ctx.minScore || 0)), 0, 100);
+  return qMin > 0 ? qMin : 0;
+}
+
 function extractStrictClips(utts: Utterance[], ctx: AnalyzeContext, total: number, sentences: Sentence[]): AnalyzedClip[] {
   const forbidden = forbiddenTerms(ctx);
   const heur = heuristicCandidates(ctx, sentences);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
+  // Seuil qualité explicite (campagnes) : seuls les clips au-dessus sont retenus, aucun filet sous le seuil.
+  const qMin = qualityThreshold(ctx);
+  const threshold = qMin > 0 ? qMin : VIRAL_MIN_SCORE;
   // Tous les passages viraux (score ≥ seuil), sans chevauchement : aucun nombre imposé.
-  const selected = pickDistinct(heur, ctx, forbidden, [], 0.02);
-  // Filet de sécurité : aucun passage au-dessus du seuil → on garde le meilleur moment.
-  if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.02, 35);
-  // Dernier filet : une fenêtre extractive sur phrase complète si aucun candidat n'est exploitable.
-  if (selected.length === 0) {
-    const fb = fallbackClip(ctx, sentences, total);
-    if (fb) selected.push(fb);
+  const selected = pickDistinct(heur, ctx, forbidden, [], 0.02, threshold);
+  if (qMin <= 0) {
+    // Filet de sécurité : aucun passage au-dessus du seuil → on garde le meilleur moment.
+    if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.02, 35);
+    // Dernier filet : une fenêtre extractive sur phrase complète si aucun candidat n'est exploitable.
+    if (selected.length === 0) {
+      const fb = fallbackClip(ctx, sentences, total);
+      if (fb) selected.push(fb);
+    }
   }
   attachBriefTags(selected, ctx);
   return toAnalyzedClips(selected);
 }
 
-export async function analyzeClips(
-  env: { AI?: AiBinding },
-  ctx: AnalyzeContext,
-): Promise<{ clips: AnalyzedClip[]; source: "llm" | "mix" | "heuristique"; strict: boolean }> {
+export type AnalyzeResult = {
+  clips: AnalyzedClip[];
+  source: "llm" | "mix" | "heuristique";
+  strict: boolean;
+  /** Seuil qualité appliqué (null si aucun). */
+  minScore: number | null;
+};
+
+export async function analyzeClips(env: { AI?: AiBinding }, ctx: AnalyzeContext): Promise<AnalyzeResult> {
   const utts = ctx.utterances.filter((u) => u.e > u.s).sort((a, b) => a.s - b.s);
   if (!utts.length) throw new Error("Transcription vide : aucun texte exploitable.");
   const total = ctx.duration || utts[utts.length - 1].e;
+  const qMin = qualityThreshold(ctx);
+  const minScore = qMin > 0 ? qMin : null;
   // Phrases complètes reconstruites à partir des mots horodatés Whisper (ou des utterances à défaut).
   const sentences = ctx.words?.length ? buildSentencesFromWords(ctx.words) : buildSentencesFromUtterances(utts);
   // Campagne stricte : chemin dédié 100 % extractif, sans aucun appel LLM.
   const strict = ctx.strict === true || ctx.campaign?.strict === true;
   if (strict) {
-    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true };
+    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true, minScore };
   }
   // Aucun modèle cloud configuré (production Vercel sans carte bancaire) : analyse 100 % extractive.
   if (!env.AI) {
-    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true };
+    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true, minScore };
   }
 
   const windows = windowUtterances(utts, 5);
@@ -923,20 +997,23 @@ export async function analyzeClips(
   allowedPool.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
 
   // Tous les passages viraux, complétés par l'heuristique si besoin (aucun nombre imposé).
-  const selected = pickDistinct(allowedPool, ctx, forbidden);
+  const threshold = qMin > 0 ? qMin : VIRAL_MIN_SCORE;
+  const selected = pickDistinct(allowedPool, ctx, forbidden, [], 0.25, threshold);
   const heur = heuristicCandidates(ctx, sentences);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
-  pickDistinct(heur, ctx, forbidden, selected);
-  if (!selected.length && allowedPool.length) selected.push(allowedPool[0]);
-  if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.25, 35);
-  if (!selected.length) {
-    const fb = fallbackClip(ctx, sentences, total);
-    if (fb) selected.push(fb);
+  pickDistinct(heur, ctx, forbidden, selected, 0.25, threshold);
+  if (qMin <= 0) {
+    if (!selected.length && allowedPool.length) selected.push(allowedPool[0]);
+    if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.25, 35);
+    if (!selected.length) {
+      const fb = fallbackClip(ctx, sentences, total);
+      if (fb) selected.push(fb);
+    }
   }
 
   attachBriefTags(selected, ctx);
   const clips = toAnalyzedClips(selected);
   const source: "llm" | "mix" | "heuristique" =
     llmUsed === 0 ? "heuristique" : llmFailed > 0 || pool.length < clips.length ? "mix" : "llm";
-  return { clips, source, strict };
+  return { clips, source, strict, minScore };
 }
