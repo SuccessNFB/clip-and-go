@@ -7569,7 +7569,8 @@ async function deliverNotification(env, settings, note, email) {
     const sent = await sendNotificationEmail(env, settings, email.subject, email.text, email.html);
     final = { ...note, email: sent };
   }
-  const log = parseList(settings.automation_notifications);
+  const fresh = await getSettings(env);
+  const log = parseList(fresh.automation_notifications);
   log.unshift(final);
   await setSetting(env, "automation_notifications", JSON.stringify(log.slice(0, MAX_NOTIFICATIONS)));
   return final;
@@ -7663,13 +7664,16 @@ async function flushDigest(env, settings, pending) {
     text: digest.text,
     html: digest.html
   });
-  await setSetting(env, "automation_pending", "[]");
+  const flushed = new Set(pending.map((p) => String(p.id || "")));
+  const fresh = await getSettings(env);
+  const remaining = parseList(fresh.automation_pending).filter((p) => !flushed.has(String(p.id || "")));
+  await setSetting(env, "automation_pending", JSON.stringify(remaining));
   return final;
 }
 async function recordCampaignCompletion(env, entry) {
   const settings = await getSettings(env);
   const pending = parseList(settings.automation_pending);
-  pending.push(entry);
+  pending.push({ ...entry, id: entry.id || newId("pnd") });
   await setSetting(env, "automation_pending", JSON.stringify(pending));
   return flushDigestIfIdle(env);
 }
@@ -7782,17 +7786,30 @@ async function runAutomation(env, deps, opts) {
   const result = {
     ...base,
     ok: !failed,
-    launched,
+    launched: failed ? [] : launched,
     skippedCampaigns,
     dispatch
   };
   if (failed) {
+    for (const l of launched) {
+      try {
+        await env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(l.projectId).run();
+        await env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(l.projectId).run();
+        await env.DB.prepare(
+          "UPDATE campaigns SET status='draft', generation_id=NULL, error=NULL, updated_at=? WHERE id=? AND generation_id=?"
+        ).bind(now, l.id, l.projectId).run();
+      } catch (e) {
+        console.error("annulation lancement auto", e);
+      }
+      skippedCampaigns.push({ id: l.id, name: l.name, reason: "moteur de rendu indisponible" });
+    }
     result.detail = `Moteur de rendu indisponible : ${dispatch?.detail || "raison inconnue"}`;
+    const retryText = launched.length > 1 ? "elles restent actives et seront retent\xE9es au prochain passage" : "elle reste active et sera retent\xE9e au prochain passage";
     try {
       await pushNotification(env, {
         kind: "automation_error",
         title: "Production automatique : lancement impossible",
-        body: `${launched.length} campagne${launched.length > 1 ? "s" : ""} en attente (${launched.map((l) => l.name).join(", ")}), mais le moteur de rendu n'a pas pu d\xE9marrer.
+        body: `${launched.length} campagne${launched.length > 1 ? "s" : ""} en attente (${launched.map((l) => l.name).join(", ")}), mais le moteur de rendu n'a pas pu d\xE9marrer : ${retryText}.
 ${str(dispatch?.detail, "Raison inconnue").slice(0, 400)}`
       });
     } catch (e) {
@@ -7820,13 +7837,22 @@ async function chainAfterSleep(env, deps) {
   const res = await deps.triggerRunner(env);
   return { chained: res.ok, queued, detail: res.detail };
 }
-function registerAutomationRoutes(app2, deps) {
+function registerAutomationRoutes(app2, deps, hooks = {}) {
   app2.get("/api/cron/auto", async (c) => {
     const secret = c.env.CRON_SECRET;
     const auth = c.req.header("authorization") || "";
-    const vercelCron = Boolean(c.req.header("x-vercel-cron"));
-    if (secret && auth !== `Bearer ${secret}` && !vercelCron) return error("Non autoris\xE9.", 401);
-    return json(await runAutomation(c.env, deps, { reason: "cron" }));
+    if (secret && auth !== `Bearer ${secret}`) return error("Non autoris\xE9.", 401);
+    const settings = await getSettings(c.env);
+    let watchdog = null;
+    if (settings.automation_enabled === "1" && hooks.runWatchdog) {
+      try {
+        watchdog = await hooks.runWatchdog(c.env);
+      } catch (e) {
+        console.error("watchdog auto", e);
+      }
+    }
+    const result = await runAutomation(c.env, deps, { reason: "cron" });
+    return json({ ...result, watchdog });
   });
   app2.get("/api/automation", async (c) => json(await getAutomationState(c.env)));
   app2.patch("/api/automation", async (c) => {
@@ -8195,8 +8221,7 @@ app.use("/api/*", async (c, next) => {
 app.get("/api/cron/watchdog", async (c) => {
   const secret = c.env.CRON_SECRET;
   const auth = c.req.header("authorization") || "";
-  const vercelCron = Boolean(c.req.header("x-vercel-cron"));
-  if (secret && auth !== `Bearer ${secret}` && !vercelCron) return error("Non autoris\xE9.", 401);
+  if (secret && auth !== `Bearer ${secret}`) return error("Non autoris\xE9.", 401);
   return json(await runWatchdog(c.env));
 });
 app.post("/api/auth/login", async (c) => {
@@ -8260,6 +8285,8 @@ app.post("/api/projects", async (c) => {
     progress: rawOptions.progress !== false,
     watermark: rawOptions.watermark !== false
   };
+  const projectQualityMin = int(rawOptions.qualityMin, automationQualityMin(await getSettings(env)), 0, 100);
+  if (projectQualityMin > 0) options.qualityMin = projectQualityMin;
   let title = str(body.title).trim().slice(0, 110);
   const sourceUrl = str(body.sourceUrl).trim();
   if (!/^https?:\/\/[^\s]+$/i.test(sourceUrl) || sourceUrl.length > 1200) {
@@ -8684,7 +8711,7 @@ app.use("/api/runner/*", async (c, next) => {
 });
 registerMediaRoutes(app);
 registerCampaignRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
-registerAutomationRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
+registerAutomationRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES }, { runWatchdog });
 async function runnerProject(env, id) {
   return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
 }

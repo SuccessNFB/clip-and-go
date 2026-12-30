@@ -633,7 +633,25 @@ async function processJob(project) {
       body: { duration: meta.duration, utterances, words: words.map((w) => ({ w: w.w, s: w.s, e: w.e })) },
     });
     const clips = analysis.clips || [];
-    if (!clips.length) throw new Error("L'analyse n'a produit aucun clip.");
+    if (!clips.length) {
+      // Seuil qualité (90 par défaut) : aucun clip ne passe → projet terminé proprement, rien n'est publié.
+      if (analysis.minScore) {
+        const threshold = Number(analysis.minScore) || 90;
+        log(`aucun clip au-dessus de ${threshold}/100 — rien publié`);
+        await api(`/api/runner/projects/${id}/complete`, {
+          method: "POST",
+          body: {
+            durationSec: meta.duration || null,
+            clips: [],
+            emptyOk: true,
+            minScore: threshold,
+            meta: { quality: { minScore: threshold, retained: 0 } },
+          },
+        });
+        return;
+      }
+      throw new Error("L'analyse n'a produit aucun clip.");
+    }
     log(`analyse : ${clips.length} clips (source=${analysis.source}) — ${clips.map((c) => `${c.score}`).join(", ")}`);
 
     const rendered = [];
@@ -1238,6 +1256,12 @@ export async function startWorker() {
   let lastJobAt = Date.now();
   try {
     while (true) {
+      // Session presque à son terme (sandbox 40 min) : sortie propre AVANT de prendre un nouveau projet
+      // → /sleep → le Worker enchaîne une nouvelle session si la file contient encore des campagnes.
+      if (MAX_RUN_SECONDS > 0 && Date.now() - startedAt > MAX_RUN_SECONDS * 1000) {
+        log(`session de ${MAX_RUN_SECONDS} s atteinte — fin de session`);
+        break;
+      }
       let claim = null;
       try {
         claim = await api("/api/runner/claim", { method: "POST", body: {} });

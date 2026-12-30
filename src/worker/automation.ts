@@ -30,6 +30,7 @@ const PENDING_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export interface PendingNotice {
+  id?: string;
   projectId: string;
   campaignId: string;
   campaignName: string;
@@ -239,7 +240,9 @@ async function deliverNotification(
     const sent = await sendNotificationEmail(env, settings, email.subject, email.text, email.html);
     final = { ...note, email: sent };
   }
-  const log = parseList<AutomationNotification>(settings.automation_notifications);
+  // Relecture juste avant écriture pour ne pas écraser une notification ajoutée en parallèle.
+  const fresh = await getSettings(env);
+  const log = parseList<AutomationNotification>(fresh.automation_notifications);
   log.unshift(final);
   await setSetting(env, "automation_notifications", JSON.stringify(log.slice(0, MAX_NOTIFICATIONS)));
   return final;
@@ -356,7 +359,11 @@ async function flushDigest(
     text: digest.text,
     html: digest.html,
   });
-  await setSetting(env, "automation_pending", "[]");
+  // Ne retire que les entrées envoyées (une complétion concurrente ajoutée entre-temps est conservée).
+  const flushed = new Set(pending.map((p) => String(p.id || "")));
+  const fresh = await getSettings(env);
+  const remaining = parseList<PendingNotice>(fresh.automation_pending).filter((p) => !flushed.has(String(p.id || "")));
+  await setSetting(env, "automation_pending", JSON.stringify(remaining));
   return final;
 }
 
@@ -367,7 +374,7 @@ async function flushDigest(
 export async function recordCampaignCompletion(env: Bindings, entry: PendingNotice): Promise<AutomationNotification | null> {
   const settings = await getSettings(env);
   const pending = parseList<PendingNotice>(settings.automation_pending);
-  pending.push(entry);
+  pending.push({ ...entry, id: entry.id || newId("pnd") });
   await setSetting(env, "automation_pending", JSON.stringify(pending));
   return flushDigestIfIdle(env);
 }
@@ -506,19 +513,39 @@ export async function runAutomation(
   const result: AutomationRunResult = {
     ...base,
     ok: !failed,
-    launched,
+    launched: failed ? [] : launched,
     skippedCampaigns,
     dispatch,
   };
   if (failed) {
+    // Le moteur n'a pas démarré : on annule les projets tout juste mis en file ; la campagne reste
+    // active et sera retentée au prochain passage (cron suivant ou « Lancer maintenant »).
+    for (const l of launched) {
+      try {
+        await env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(l.projectId).run();
+        await env.DB.prepare("DELETE FROM projects WHERE id = ?").bind(l.projectId).run();
+        await env.DB.prepare(
+          "UPDATE campaigns SET status='draft', generation_id=NULL, error=NULL, updated_at=? WHERE id=? AND generation_id=?",
+        )
+          .bind(now, l.id, l.projectId)
+          .run();
+      } catch (e) {
+        console.error("annulation lancement auto", e);
+      }
+      skippedCampaigns.push({ id: l.id, name: l.name, reason: "moteur de rendu indisponible" });
+    }
     result.detail = `Moteur de rendu indisponible : ${dispatch?.detail || "raison inconnue"}`;
+    const retryText =
+      launched.length > 1
+        ? "elles restent actives et seront retentées au prochain passage"
+        : "elle reste active et sera retentée au prochain passage";
     try {
       await pushNotification(env, {
         kind: "automation_error",
         title: "Production automatique : lancement impossible",
         body:
           `${launched.length} campagne${launched.length > 1 ? "s" : ""} en attente (${launched.map((l) => l.name).join(", ")}), ` +
-          `mais le moteur de rendu n'a pas pu démarrer.\n${str(dispatch?.detail, "Raison inconnue").slice(0, 400)}`,
+          `mais le moteur de rendu n'a pas pu démarrer : ${retryText}.\n${str(dispatch?.detail, "Raison inconnue").slice(0, 400)}`,
       });
     } catch (e) {
       console.error("notification automatisation", e);
@@ -561,14 +588,29 @@ export async function chainAfterSleep(
 // Routes HTTP (auth studio pour /api/automation*, cron Vercel pour /api/cron/auto)
 // ---------------------------------------------------------------------------
 
-export function registerAutomationRoutes(app: Hono<{ Bindings: Bindings }>, deps: CampaignDeps): void {
+export function registerAutomationRoutes(
+  app: Hono<{ Bindings: Bindings }>,
+  deps: CampaignDeps,
+  hooks: { runWatchdog?: (env: Bindings) => Promise<unknown> } = {},
+): void {
   // Cron Vercel quotidien (06:00 UTC) : même protection que /api/cron/watchdog.
   app.get("/api/cron/auto", async (c) => {
     const secret = c.env.CRON_SECRET;
     const auth = c.req.header("authorization") || "";
-    const vercelCron = Boolean(c.req.header("x-vercel-cron"));
-    if (secret && auth !== `Bearer ${secret}` && !vercelCron) return error("Non autorisé.", 401);
-    return json(await runAutomation(c.env, deps, { reason: "cron" }));
+    // Vercel ajoute automatiquement « Authorization: Bearer $CRON_SECRET » à ses crons.
+    if (secret && auth !== `Bearer ${secret}`) return error("Non autorisé.", 401);
+    // Filet de sécurité : réveille / remet en file un projet bloqué avant de lancer les campagnes du jour.
+    const settings = await getSettings(c.env);
+    let watchdog: unknown = null;
+    if (settings.automation_enabled === "1" && hooks.runWatchdog) {
+      try {
+        watchdog = await hooks.runWatchdog(c.env);
+      } catch (e) {
+        console.error("watchdog auto", e);
+      }
+    }
+    const result = await runAutomation(c.env, deps, { reason: "cron" });
+    return json({ ...result, watchdog });
   });
 
   app.get("/api/automation", async (c) => json(await getAutomationState(c.env)));

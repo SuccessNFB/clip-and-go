@@ -188,6 +188,14 @@ function makeEnv(state, over = {}) {
             c.status = "generating";
             c.generation_id = binds[0];
           }
+        } else if (sql.includes("DELETE FROM projects WHERE id = ?")) {
+          state.projects = state.projects.filter((p) => p.id !== binds[0]);
+        } else if (sql.includes("UPDATE campaigns SET status='draft'")) {
+          const c = state.campaigns.find((x) => x.id === binds[1]);
+          if (c && c.generation_id === binds[2]) {
+            c.status = "draft";
+            c.generation_id = null;
+          }
         }
         return { success: true };
       },
@@ -339,6 +347,12 @@ try {
     const res = await A.runAutomation(env, makeDeps(state), { reason: "manual", force: true });
     assert.equal(res.launched.length, 1);
     assert.equal(JSON.parse(state.projects[0].options).qualityMin, 95);
+    // Seuil 0 : le projet n'a pas de seuil imposé (comportement historique, filets de secours).
+    state.projects[0].status = "done";
+    await A.updateAutomationConfig(env, { qualityMin: 0 });
+    const res0 = await A.runAutomation(env, makeDeps(state), { reason: "manual", force: true });
+    assert.equal(res0.launched.length, 1);
+    assert.equal("qualityMin" in JSON.parse(state.projects[1].options), false);
   });
 
   await check("digest : un seul message « 3 clips prêts pour 2 campagnes » quand toutes les campagnes sont finies", async () => {
@@ -463,14 +477,26 @@ try {
     });
     assert.equal(res.ok, false);
     assert.match(res.detail, /quota Hobby atteint/);
-    assert.equal(res.launched.length, 1);
+    // Le projet en file est annulé : la campagne redevient un brouillon actif pour être retentée.
+    assert.equal(res.launched.length, 0);
+    assert.equal(res.skippedCampaigns.length, 1);
+    assert.match(res.skippedCampaigns[0].reason, /moteur de rendu indisponible/);
+    assert.equal(state.projects.length, 0, "aucun projet bloqué en file");
+    assert.equal(state.campaigns[0].status, "draft");
+    assert.equal(state.campaigns[0].generation_id, null);
     const st = await A.getAutomationState(env);
+    assert.equal(st.campaigns[0].active, true, "la campagne reste active pour le prochain passage");
     assert.equal(st.notifications.length, 1);
     assert.equal(st.notifications[0].kind, "automation_error");
     assert.match(st.notifications[0].title, /lancement impossible/);
+    assert.match(st.notifications[0].body, /retentée au prochain passage/);
     assert.equal(st.notifications[0].email.status, "sent");
     assert.equal(state.fetched.length, 1);
     assert.equal(st.lastRun.ok, false);
+    // Le passage manuel suivant peut relancer la campagne (rien n'est resté bloqué).
+    const retry = await A.runAutomation(env, makeDeps(state), { reason: "manual", force: true });
+    assert.equal(retry.ok, true);
+    assert.equal(retry.launched.length, 1);
   });
 
   await check("message de test : envoyé par email et journalisé", async () => {

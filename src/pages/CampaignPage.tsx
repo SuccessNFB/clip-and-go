@@ -664,12 +664,18 @@ export default function CampaignPage() {
                 <Icon name="alert" size={15} /> {generation.error || "La création a échoué."}
               </p>
             ) : generation.status === "done" ? (
-              <p className="proj-done">
-                <Icon name="check" size={15} /> Clips prêts ·{" "}
-                <Link to={`/studio/session/${generation.id}`} className="link-inline">
-                  ouvrir les clips
-                </Link>
-              </p>
+              /^Aucun clip au-dessus/i.test(generation.stage || "") ? (
+                <p className="proj-error">
+                  <Icon name="alert" size={15} /> {generation.stage} — aucun clip retenu, rien n'est publié.
+                </p>
+              ) : (
+                <p className="proj-done">
+                  <Icon name="check" size={15} /> Clips prêts ·{" "}
+                  <Link to={`/studio/session/${generation.id}`} className="link-inline">
+                    ouvrir les clips
+                  </Link>
+                </p>
+              )
             ) : (
               <>
                 <div className="pipeline-head">

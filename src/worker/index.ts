@@ -47,7 +47,7 @@ import {
   registerAutomationRoutes,
 } from "./automation";
 import { engineState } from "./engine";
-import { getSettings, setSetting } from "./settings";
+import { automationQualityMin, getSettings, setSetting } from "./settings";
 import { MAX_AUTO_ATTEMPTS, maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
 import {
@@ -204,8 +204,8 @@ app.use("/api/*", async (c, next) => {
 app.get("/api/cron/watchdog", async (c) => {
   const secret = c.env.CRON_SECRET;
   const auth = c.req.header("authorization") || "";
-  const vercelCron = Boolean(c.req.header("x-vercel-cron"));
-  if (secret && auth !== `Bearer ${secret}` && !vercelCron) return error("Non autorisé.", 401);
+  // Vercel ajoute automatiquement « Authorization: Bearer $CRON_SECRET » à ses crons.
+  if (secret && auth !== `Bearer ${secret}`) return error("Non autorisé.", 401);
   return json(await runWatchdog(c.env));
 });
 
@@ -284,6 +284,9 @@ app.post("/api/projects", async (c) => {
     progress: rawOptions.progress !== false,
     watermark: rawOptions.watermark !== false,
   };
+  // Seuil qualité global (réglage de l'agent automatique, 90 par défaut) : seuls les clips au-dessus sont gardés.
+  const projectQualityMin = int(rawOptions.qualityMin, automationQualityMin(await getSettings(env)), 0, 100);
+  if (projectQualityMin > 0) options.qualityMin = projectQualityMin;
 
   let title = str(body.title).trim().slice(0, 110);
   const sourceUrl = str(body.sourceUrl).trim();
@@ -762,7 +765,7 @@ app.use("/api/runner/*", async (c, next) => {
 // Médias des clips (relais vidéo/images avec bon type MIME et Range) + campagnes (studio + routes runner).
 registerMediaRoutes(app);
 registerCampaignRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
-registerAutomationRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
+registerAutomationRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES }, { runWatchdog });
 
 async function runnerProject(env: Bindings, id: string): Promise<Row | null> {
   return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
