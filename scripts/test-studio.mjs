@@ -1,4 +1,4 @@
-// Vérification des visuels SaaS : agent Clipio sur un clip (assist.ts) et bande de montage (assembly.ts).
+// Vérification des visuels SaaS : agent Clipio sur un clip (assist.ts), contrôles de montage partagés (montage.ts) et bande de montage (assembly.ts).
 // Lancement : npm run test:studio
 import { build } from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -27,8 +27,17 @@ await build({
   platform: "node",
   logLevel: "error",
 });
+await build({
+  entryPoints: [path.resolve("src/lib/montage.ts")],
+  outdir: dir,
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  logLevel: "error",
+});
 const { planClipAssist } = await import(pathToFileURL(path.join(dir, "assist.js")).href);
 const { brollWindowsFor, titleSecondsFor, buildProjectAssembly } = await import(pathToFileURL(path.join(dir, "assembly.js")).href);
+const { montageActions } = await import(pathToFileURL(path.join(dir, "montage.js")).href);
 
 const baseClip = {
   id: "clp_1",
@@ -127,6 +136,47 @@ try {
     assert.deepEqual(planClipAssist("coupe les silences", baseClip).action, { type: "edit", edits: { cutSilences: true } });
     assert.deepEqual(planClipAssist("ne coupe pas les silences", baseClip).action, { type: "edit", edits: { cutSilences: false } });
     assert.deepEqual(planClipAssist("remets le montage d'origine", baseClip).action, { type: "edit", edits: { reset: true } });
+  });
+
+  // --- Contrôles de montage partagés (fiche clip + panneau Clipio) ---
+  const montageDefault = [
+    { key: "music-toggle", label: "Enlever la musique", message: "Enlève la musique", edit: { music: "off" } },
+    { key: "music-next", label: "Changer la musique", message: "Change la musique", edit: { music: "next" } },
+    { key: "cta-toggle", label: "Retirer le CTA", message: "Retire le CTA", edit: { cta: "off" } },
+    { key: "broll-toggle", label: "Changer un B-roll", message: "Change le B-roll", edit: { broll: "next" } },
+    { key: "cut-toggle", label: "Couper les silences", message: "Coupe les silences", edit: { cutSilences: true } },
+  ];
+  const montageFlipped = [
+    { key: "music-toggle", label: "Remettre la musique", message: "Remets la musique", edit: { music: "original" } },
+    { key: "music-next", label: "Changer la musique", message: "Change la musique", edit: { music: "next" } },
+    { key: "cta-toggle", label: "Remettre le CTA", message: "Remets le CTA", edit: { cta: "original" } },
+    { key: "broll-toggle", label: "Remettre le B-roll", message: "Remets les B-rolls", edit: { broll: "original" } },
+    { key: "cut-toggle", label: "Ne plus couper les silences", message: "Ne coupe pas les silences", edit: { cutSilences: false } },
+  ];
+  const montageView = (edit) =>
+    montageActions(edit).map(({ key, label, message, edit: patch }) => ({ key, label, message, edit: patch }));
+
+  await check("montage : 5 actions par défaut (ordre, libellés, messages, réglages)", () => {
+    assert.deepEqual(montageView(), montageDefault);
+    assert.deepEqual(montageView(null), montageDefault);
+    assert.deepEqual(montageView({ music: "next", cutSilences: false }), montageDefault, "état neutre = mêmes actions");
+  });
+
+  await check("montage : actions inversées quand musique, CTA, B-roll et coupe sont déjà modifiés", () => {
+    assert.deepEqual(montageView({ music: "off", cta: "off", brollOff: true, cutSilences: true }), montageFlipped);
+  });
+
+  await check("montage : clés uniques et icône présente pour chaque action", () => {
+    const actions = montageActions();
+    assert.equal(new Set(actions.map((a) => a.key)).size, actions.length, "clés React uniques");
+    for (const a of actions) assert.ok(a.icon, `icône présente pour ${a.key}`);
+    assert.notEqual(actions[0].icon, montageActions({ music: "off" })[0].icon, "icône musique différente à l'état coupé");
+  });
+
+  await check("montage : chaque message Clipio déclenche le même réglage que la fiche clip", () => {
+    for (const a of [...montageDefault, ...montageFlipped]) {
+      assert.deepEqual(planClipAssist(a.message, baseClip).action, { type: "edit", edits: a.edit }, a.message);
+    }
   });
 
   // --- Demandes sans action ---
