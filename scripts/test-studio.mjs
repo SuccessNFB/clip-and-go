@@ -20,15 +20,11 @@ async function check(name, fn) {
 
 const dir = await mkdtemp(path.join(tmpdir(), "cg-studio-"));
 await build({
-  entryPoints: [path.resolve("src/worker/assist.ts"), path.resolve("src/worker/assembly.ts")],
-  outdir: dir,
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  logLevel: "error",
-});
-await build({
-  entryPoints: [path.resolve("src/lib/montage.ts")],
+  entryPoints: {
+    assist: path.resolve("src/worker/assist.ts"),
+    assembly: path.resolve("src/worker/assembly.ts"),
+    montage: path.resolve("src/lib/montage.ts"),
+  },
   outdir: dir,
   bundle: true,
   format: "esm",
@@ -160,10 +156,24 @@ try {
     assert.deepEqual(montageView(), montageDefault);
     assert.deepEqual(montageView(null), montageDefault);
     assert.deepEqual(montageView({ music: "next", cutSilences: false }), montageDefault, "état neutre = mêmes actions");
+    assert.deepEqual(montageView({ cutSilences: null }), montageDefault, "coupe non précisée = coupe activée");
   });
 
   await check("montage : actions inversées quand musique, CTA, B-roll et coupe sont déjà modifiés", () => {
     assert.deepEqual(montageView({ music: "off", cta: "off", brollOff: true, cutSilences: true }), montageFlipped);
+  });
+
+  await check("montage : un seul réglage modifié → seule son action bascule", () => {
+    const singles = [
+      { edit: { music: "off" }, index: 0 },
+      { edit: { cta: "off" }, index: 2 },
+      { edit: { brollOff: true }, index: 3 },
+      { edit: { cutSilences: true }, index: 4 },
+    ];
+    for (const { edit, index } of singles) {
+      const expected = montageDefault.map((a, i) => (i === index ? montageFlipped[index] : a));
+      assert.deepEqual(montageView(edit), expected, JSON.stringify(edit));
+    }
   });
 
   await check("montage : clés uniques et icône présente pour chaque action", () => {
