@@ -1,4 +1,4 @@
-// Session simple par cookie signé (HMAC-SHA256). Un seul code d'accès studio.
+// Session simple par cookie signé (HMAC-SHA256). Code d'accès studio principal + second code facultatif.
 
 import { safeEqual } from "./util";
 

@@ -206,7 +206,10 @@ app.post("/api/auth/login", async (c) => {
   if (!c.env.STUDIO_PASSWORD || !c.env.SESSION_SECRET) {
     return error("Le studio n'est pas encore configuré (mot de passe manquant).", 503);
   }
-  if (!password || !(await checkPassword(password, c.env.STUDIO_PASSWORD))) {
+  // Code principal ou second code (ami) : les deux ouvrent le même studio.
+  const codes = [c.env.STUDIO_PASSWORD, c.env.STUDIO_FRIEND_PASSWORD].filter((v): v is string => Boolean(v));
+  const matches = password ? await Promise.all(codes.map((expected) => checkPassword(password, expected))) : [];
+  if (!matches.some(Boolean)) {
     await new Promise((r) => setTimeout(r, 450));
     return error("Code d'accès incorrect.", 401);
   }

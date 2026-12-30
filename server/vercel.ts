@@ -27,6 +27,7 @@ function vercelEnv(): Bindings {
     CHUNK_MB: process.env.CHUNK_MB || "4",
     MAX_SOURCE_MIN: process.env.MAX_SOURCE_MIN || "45",
     STUDIO_PASSWORD: process.env.STUDIO_PASSWORD,
+    STUDIO_FRIEND_PASSWORD: process.env.STUDIO_FRIEND_PASSWORD,
     SESSION_SECRET: process.env.SESSION_SECRET,
     RUNNER_SECRET: process.env.RUNNER_SECRET,
     GITHUB_DISPATCH_TOKEN: process.env.GITHUB_DISPATCH_TOKEN || process.env.GITHUB_TOKEN,

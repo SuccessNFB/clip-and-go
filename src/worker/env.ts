@@ -40,6 +40,8 @@ export interface Bindings {
   CHUNK_MB: string;
   MAX_SOURCE_MIN: string;
   STUDIO_PASSWORD?: string;
+  /** Second code d'accès facultatif (ami, famille) : même studio, code séparé. */
+  STUDIO_FRIEND_PASSWORD?: string;
   SESSION_SECRET?: string;
   RUNNER_SECRET?: string;
   /** Jeton GitHub : suppression des releases de clips et publication des clips par la sandbox. */

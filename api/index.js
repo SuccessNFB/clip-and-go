@@ -5622,7 +5622,9 @@ app.post("/api/auth/login", async (c) => {
   if (!c.env.STUDIO_PASSWORD || !c.env.SESSION_SECRET) {
     return error("Le studio n'est pas encore configur\xE9 (mot de passe manquant).", 503);
   }
-  if (!password || !await checkPassword(password, c.env.STUDIO_PASSWORD)) {
+  const codes = [c.env.STUDIO_PASSWORD, c.env.STUDIO_FRIEND_PASSWORD].filter((v) => Boolean(v));
+  const matches = password ? await Promise.all(codes.map((expected) => checkPassword(password, expected))) : [];
+  if (!matches.some(Boolean)) {
     await new Promise((r) => setTimeout(r, 450));
     return error("Code d'acc\xE8s incorrect.", 401);
   }
@@ -6522,6 +6524,7 @@ function vercelEnv() {
     CHUNK_MB: process.env.CHUNK_MB || "4",
     MAX_SOURCE_MIN: process.env.MAX_SOURCE_MIN || "45",
     STUDIO_PASSWORD: process.env.STUDIO_PASSWORD,
+    STUDIO_FRIEND_PASSWORD: process.env.STUDIO_FRIEND_PASSWORD,
     SESSION_SECRET: process.env.SESSION_SECRET,
     RUNNER_SECRET: process.env.RUNNER_SECRET,
     GITHUB_DISPATCH_TOKEN: process.env.GITHUB_DISPATCH_TOKEN || process.env.GITHUB_TOKEN,
