@@ -197,8 +197,8 @@ export const api = {
         method: "POST",
         json: {},
       }),
-    testEmail: () =>
-      request<{ ok: boolean; notification: AutomationNotification; state: AutomationState }>("/api/automation/test-email", {
+    test: () =>
+      request<{ ok: boolean; notification: AutomationNotification; state: AutomationState }>("/api/automation/test", {
         method: "POST",
         json: {},
       }),

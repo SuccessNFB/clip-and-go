@@ -8187,11 +8187,9 @@ function capitalizeCopy(text) {
 }
 
 // src/worker/automation.ts
-var DEFAULT_NOTIFY_FROM = "CLIP & GO <notifications@icekey.shop>";
 var MAX_NOTIFICATIONS = 30;
 var MAX_CHAIN_PER_DAY = 12;
 var PENDING_MAX_AGE_MS = 6 * 60 * 60 * 1e3;
-var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function dayKey(ms) {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -8262,9 +8260,6 @@ async function getAutomationState(env) {
   return {
     enabled: settings.automation_enabled === "1",
     qualityMin: automationQualityMin(settings),
-    notifyEmail: str(settings.automation_notify_email).trim() || str(env.NOTIFICATION_EMAIL).trim(),
-    emailConfigured: Boolean(str(env.RESEND_API_KEY).trim()),
-    emailFrom: str(env.NOTIFICATION_FROM, DEFAULT_NOTIFY_FROM),
     notifyTelegramChatId: telegramChatId(env, settings),
     telegramConfigured: telegramBotConfigured(env) && Boolean(telegramChatId(env, settings)),
     telegramBotConfigured: telegramBotConfigured(env),
@@ -8283,9 +8278,6 @@ async function updateAutomationConfig(env, input) {
   if (input.qualityMin !== void 0) {
     await setSetting(env, "automation_quality_min", String(int(input.qualityMin, DEFAULT_QUALITY_MIN, 0, 100)));
   }
-  if (input.notifyEmail !== void 0) {
-    await setSetting(env, "automation_notify_email", str(input.notifyEmail).trim().slice(0, 140));
-  }
   if (input.notifyTelegramChatId !== void 0) {
     await setSetting(env, "automation_telegram_chat_id", str(input.notifyTelegramChatId).trim().slice(0, 80));
   }
@@ -8298,49 +8290,13 @@ async function setCampaignAutomation(env, campaignId, active) {
   await setSetting(env, "automation_campaigns", JSON.stringify(next));
   return getAutomationState(env);
 }
-function esc(s) {
-  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-function emailLayout(title, intro, blocks) {
-  const sections = blocks.map(
-    (b) => `<div style="margin:18px 0 0;padding:14px 16px;background:#fffcf7;border:1px solid rgba(42,26,18,.12);border-radius:14px"><div style="font-size:15px;font-weight:700;color:#2a1a12;margin-bottom:6px">${esc(b.heading)}</div>` + b.lines.map((l) => `<div style="font-size:14px;line-height:1.55;color:#4a372c">${esc(l)}</div>`).join("") + `</div>`
-  ).join("");
-  return `<!doctype html><html><body style="margin:0;padding:24px;background:#f6f0e7;font-family:Inter,-apple-system,Segoe UI,sans-serif"><div style="max-width:600px;margin:0 auto"><div style="font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#d8673a;font-weight:700">CLIP &amp; GO</div><h1 style="font-size:22px;line-height:1.25;color:#2a1a12;margin:8px 0 6px">${esc(title)}</h1><p style="font-size:14px;line-height:1.55;color:#6a594d;margin:0">${esc(intro)}</p>` + sections + `<p style="font-size:12px;color:#8a7869;margin:18px 0 0">Message automatique de ton studio CLIP &amp; GO.</p></div></body></html>`;
-}
-async function sendNotificationEmail(env, settings, subject, text, html) {
-  const apiKey = str(env.RESEND_API_KEY).trim();
-  const to = str(settings.automation_notify_email).trim() || str(env.NOTIFICATION_EMAIL).trim();
-  if (!apiKey) return { status: "skipped", error: "RESEND_API_KEY manquant" };
-  if (!to || !EMAIL_RE.test(to)) return { status: "skipped", error: "aucune adresse email configur\xE9e" };
-  const from = str(env.NOTIFICATION_FROM, DEFAULT_NOTIFY_FROM);
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-      body: JSON.stringify({ from, to: [to], subject, text, html })
-    });
-    if (!res.ok) {
-      const detail = (await res.text().catch(() => "")).slice(0, 300);
-      return { status: "failed", to, error: `Resend ${res.status}${detail ? ` : ${detail}` : ""}` };
-    }
-    return { status: "sent", to };
-  } catch (e) {
-    return { status: "failed", to, error: e?.message || "envoi impossible" };
-  }
-}
-async function deliverNotification(env, settings, note, email) {
-  let final = note;
-  if (email) {
-    const sent = await sendNotificationEmail(env, settings, email.subject, email.text, email.html);
-    final = { ...note, email: sent };
-  }
-  const tgText = email?.text || `${note.title}
+async function deliverNotification(env, settings, note, tgText) {
+  const tg = await sendTelegramMessage(env, settings, tgText || `${note.title}
 
 ${note.body}
 
-\u2014 CLIP & GO`;
-  const tg = await sendTelegramMessage(env, settings, tgText);
-  final = { ...final, telegram: tg };
+\u2014 CLIP & GO`);
+  const final = { ...note, telegram: tg };
   const fresh = await getSettings(env);
   const log = parseList(fresh.automation_notifications);
   log.unshift(final);
@@ -8350,17 +8306,7 @@ ${note.body}
 async function pushNotification(env, input) {
   const settings = await getSettings(env);
   const note = { id: newId("ntf"), at: nowMs(), ...input };
-  const lines = input.body.split(/\n+/).map((l) => l.trim()).filter(Boolean);
-  const html = emailLayout(input.title, "Message de ton agent automatique CLIP & GO.", [
-    { heading: "D\xE9tail", lines }
-  ]);
-  const text = `${input.title}
-
-${input.body}
-
-\u2014 CLIP & GO`;
-  const subject = /— CLIP & GO$/.test(input.title) ? input.title : `${input.title} \u2014 CLIP & GO`;
-  return deliverNotification(env, settings, note, { subject, text, html });
+  return deliverNotification(env, settings, note);
 }
 async function sendTestNotification(env) {
   const settings = await getSettings(env);
@@ -8368,7 +8314,7 @@ async function sendTestNotification(env) {
   return pushNotification(env, {
     kind: "test",
     title: "Message de test \u2014 CLIP & GO",
-    body: `L'agent automatique fonctionne : tu recevras un message ici, par email et sur Telegram (si le bot est configur\xE9) d\xE8s que les clips d'une campagne sont pr\xEAts.
+    body: `L'agent automatique fonctionne : tu recevras un message ici et sur Telegram (si le bot est configur\xE9) d\xE8s que les clips d'une campagne sont pr\xEAts.
 Seuil qualit\xE9 : seuls les clips \xE0 ${min}/100 minimum sont gard\xE9s.`
   });
 }
@@ -8395,7 +8341,6 @@ function buildDigest(pending, fallbackMin) {
   const threshold = fallbackMin || DEFAULT_QUALITY_MIN;
   const title = totalClips > 0 ? `${totalClips} clip${totalClips > 1 ? "s" : ""} pr\xEAt${totalClips > 1 ? "s" : ""} pour ${withClips.length} campagne${withClips.length > 1 ? "s" : ""}` : `Aucun clip au-dessus de ${threshold}/100`;
   const bodyLines = [];
-  const blocks = [];
   for (const c of campaigns) {
     const min = c.minScore ?? threshold;
     const lines = [];
@@ -8407,7 +8352,6 @@ function buildDigest(pending, fallbackMin) {
     }
     bodyLines.push(`\u2022 ${c.name} : ${lines[0]}`);
     for (const l of lines.slice(1)) bodyLines.push(`   ${l}`);
-    blocks.push({ heading: c.name, lines });
   }
   const body = bodyLines.join("\n");
   const intro = totalClips > 0 ? `Ton agent automatique a termin\xE9 : ${totalClips} clip${totalClips > 1 ? "s" : ""} retenu${totalClips > 1 ? "s" : ""} (score \u2265 ${threshold}/100) pour ${withClips.length} campagne${withClips.length > 1 ? "s" : ""}.` : `Ton agent automatique a termin\xE9, mais aucun clip n'atteint le seuil de ${threshold}/100 : rien n'a \xE9t\xE9 publi\xE9.`;
@@ -8418,8 +8362,7 @@ ${intro}
 ${body}
 
 \u2014 CLIP & GO`;
-  const html = emailLayout(title, intro, blocks);
-  return { kind: totalClips > 0 ? "clips_ready" : "quality_empty", title, body, campaigns, text, html };
+  return { kind: totalClips > 0 ? "clips_ready" : "quality_empty", title, body, campaigns, text };
 }
 async function flushDigest(env, settings, pending) {
   const digest = buildDigest(pending, automationQualityMin(settings));
@@ -8431,11 +8374,7 @@ async function flushDigest(env, settings, pending) {
     body: digest.body,
     campaigns: digest.campaigns
   };
-  const final = await deliverNotification(env, settings, note, {
-    subject: `${digest.title} \u2014 CLIP & GO`,
-    text: digest.text,
-    html: digest.html
-  });
+  const final = await deliverNotification(env, settings, note, digest.text);
   const flushed = new Set(pending.map((p) => String(p.id || "")));
   const fresh = await getSettings(env);
   const remaining = parseList(fresh.automation_pending).filter((p) => !flushed.has(String(p.id || "")));
@@ -8640,10 +8579,6 @@ function registerAutomationRoutes(app2, deps, hooks = {}) {
   app2.patch("/api/automation", async (c) => {
     const body = await c.req.json().catch(() => null);
     if (!body || typeof body !== "object") return error("Requ\xEAte invalide.");
-    if (body.notifyEmail !== void 0) {
-      const email = str(body.notifyEmail).trim();
-      if (email && !EMAIL_RE.test(email)) return error("Adresse email invalide.");
-    }
     const state = await updateAutomationConfig(c.env, body);
     return json({ ok: true, state });
   });
@@ -8659,10 +8594,10 @@ function registerAutomationRoutes(app2, deps, hooks = {}) {
     const state = await setCampaignAutomation(c.env, id, body.active === true);
     return json({ ok: true, state });
   });
-  app2.post("/api/automation/test-email", async (c) => {
+  app2.post("/api/automation/test", async (c) => {
     const notification = await sendTestNotification(c.env);
     return json({
-      ok: notification.email?.status !== "failed" && notification.telegram?.status !== "failed",
+      ok: notification.telegram?.status !== "failed",
       notification,
       state: await getAutomationState(c.env)
     });
@@ -10234,10 +10169,7 @@ function vercelEnv() {
     TAVILY_API_KEY: process.env.TAVILY_API_KEY,
     NOVADA_API_KEY: process.env.NOVADA_API_KEY,
     BRAVE_SEARCH_API_KEY: process.env.BRAVE_SEARCH_API_KEY,
-    SERPER_API_KEY: process.env.SERPER_API_KEY,
-    RESEND_API_KEY: process.env.RESEND_API_KEY,
-    NOTIFICATION_EMAIL: process.env.NOTIFICATION_EMAIL,
-    NOTIFICATION_FROM: process.env.NOTIFICATION_FROM
+    SERPER_API_KEY: process.env.SERPER_API_KEY
   };
 }
 function firstHeader(v) {

@@ -223,17 +223,17 @@
   line-height: 1.5;
 }
 
-.auto-note-mail {
+.auto-note-status {
   font-size: 11.5px;
   margin-top: 6px;
   color: var(--muted);
 }
 
-.auto-note-mail.ok {
+.auto-note-status.ok {
   color: #2f7d4f;
 }
 
-.auto-note-mail.err {
+.auto-note-status.err {
   color: #b23b2a;
 }
 

@@ -725,7 +725,7 @@ app.post("/api/clips/:id/edit", async (c) => {
   });
 });
 
-// Envoi direct d'un clip sur Telegram avec le bot assistant (sans toucher à l'email Resend).
+// Envoi direct d'un clip sur Telegram avec le bot assistant.
 app.post("/api/clips/:id/telegram", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();

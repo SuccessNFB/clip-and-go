@@ -547,7 +547,6 @@ export interface AutomationNotification {
   title: string;
   body: string;
   campaigns?: AutomationNotificationCampaign[];
-  email?: { status: "sent" | "skipped" | "failed"; to?: string; error?: string };
   telegram?: { status: "sent" | "skipped" | "failed"; to?: string; error?: string };
 }
 
@@ -588,9 +587,6 @@ export interface AutomationCampaignState {
 export interface AutomationState {
   enabled: boolean;
   qualityMin: number;
-  notifyEmail: string;
-  emailConfigured: boolean;
-  emailFrom: string;
   /** Chat Telegram qui reçoit les messages du bot assistant (vide = non configuré). */
   notifyTelegramChatId: string;
   telegramConfigured: boolean;
@@ -607,7 +603,6 @@ export interface AutomationState {
 export interface AutomationConfigInput {
   enabled?: boolean;
   qualityMin?: number;
-  notifyEmail?: string;
   notifyTelegramChatId?: string;
 }
 

@@ -13,13 +13,6 @@ function formatDate(ms: number | null | undefined): string {
   }
 }
 
-function emailLabel(email: AutomationState["notifications"][number]["email"]): { text: string; cls: string } | null {
-  if (!email) return null;
-  if (email.status === "sent") return { text: `Email envoyé${email.to ? ` à ${email.to}` : ""}`, cls: "ok" };
-  if (email.status === "failed") return { text: `Email en échec${email.error ? ` : ${email.error}` : ""}`, cls: "err" };
-  return { text: `Email non envoyé${email.error ? ` (${email.error})` : ""}`, cls: "" };
-}
-
 function telegramLabel(
   telegram: AutomationState["notifications"][number]["telegram"],
 ): { text: string; cls: string } | null {
@@ -38,15 +31,13 @@ export default function AutomationPanel({
   const toast = useToast();
   const [busy, setBusy] = useState("");
   const [quality, setQuality] = useState("90");
-  const [email, setEmail] = useState("");
   const [telegramChat, setTelegramChat] = useState("");
 
   useEffect(() => {
     if (!state) return;
     setQuality(String(state.qualityMin));
-    setEmail(state.notifyEmail || "");
     setTelegramChat(state.notifyTelegramChatId || "");
-  }, [state?.qualityMin, state?.notifyEmail, state?.notifyTelegramChatId]);
+  }, [state?.qualityMin, state?.notifyTelegramChatId]);
 
   if (!state) {
     return (
@@ -96,7 +87,6 @@ export default function AutomationPanel({
     try {
       const res = await api.automation.update({
         qualityMin: q,
-        notifyEmail: email.trim(),
         notifyTelegramChatId: telegramChat.trim(),
       });
       onState(res.state);
@@ -131,15 +121,16 @@ export default function AutomationPanel({
     if (busy) return;
     setBusy("test");
     try {
-      const res = await api.automation.testEmail();
+      const res = await api.automation.test();
       onState(res.state);
-      const mail = res.notification.email;
       const tg = res.notification.telegram;
-      const tgNote =
-        tg?.status === "sent" ? " Telegram envoyé." : tg?.status === "failed" ? ` Telegram en échec : ${tg.error || "raison inconnue"}.` : "";
-      if (mail?.status === "sent") toast(`Message de test envoyé par email à ${mail.to}.${tgNote}`, tg?.status === "failed" ? "info" : "success");
-      else if (mail?.status === "failed") toast(`Test enregistré dans le studio, email en échec : ${mail.error || "raison inconnue"}${tgNote}`, "error");
-      else toast(`Test enregistré dans le studio (email non configuré).${tgNote}`, tg?.status === "failed" ? "info" : "success");
+      if (tg?.status === "failed") {
+        toast(`Message de test enregistré dans le studio. Telegram en échec : ${tg.error || "raison inconnue"}.`, "info");
+      } else if (tg?.status === "sent") {
+        toast("Message de test envoyé : journalisé dans le studio et sur Telegram.", "success");
+      } else {
+        toast("Message de test enregistré dans le studio.", "success");
+      }
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Test impossible.", "error");
     } finally {
@@ -195,21 +186,6 @@ export default function AutomationPanel({
               disabled={busy === "save"}
             />
             <small>Seuls les clips au-dessus de ce score sont gardés. 90 par défaut.</small>
-          </label>
-          <label className="auto-field">
-            <span>Email des messages</span>
-            <input
-              type="email"
-              value={email}
-              placeholder="ton@email.com"
-              onChange={(e) => setEmail(e.target.value)}
-              disabled={busy === "save"}
-            />
-            <small>
-              {state.emailConfigured
-                ? `Envoi activé via ${state.emailFrom}. Laisse vide pour utiliser l'adresse par défaut.`
-                : "Service email non configuré : les messages restent dans le studio."}
-            </small>
           </label>
           <label className="auto-field">
             <span>Chat ID Telegram</span>
@@ -271,7 +247,6 @@ export default function AutomationPanel({
         <div className="auto-notes">
           <div className="auto-notes-title">Derniers messages</div>
           {notes.map((n) => {
-            const mail = emailLabel(n.email);
             const tg = telegramLabel(n.telegram);
             return (
               <div key={n.id} className="auto-note">
@@ -280,8 +255,7 @@ export default function AutomationPanel({
                   <span className="auto-note-time">{timeAgo(n.at)}</span>
                 </div>
                 {n.body && <div className="auto-note-body">{n.body}</div>}
-                {mail && <div className={`auto-note-mail ${mail.cls}`}>{mail.text}</div>}
-                {tg && <div className={`auto-note-mail ${tg.cls}`}>{tg.text}</div>}
+                {tg && <div className={`auto-note-status ${tg.cls}`}>{tg.text}</div>}
               </div>
             );
           })}

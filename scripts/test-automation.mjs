@@ -1,6 +1,6 @@
 // Vérification de l'agent automatique quotidien : interrupteur ON/OFF, plusieurs campagnes
 // actives, idempotence du cron, seuil qualité 90, messages « X clips prêts pour Y campagnes »
-// (studio + email Resend simulé) et chaînage de sandbox.
+// (journal studio, aucun envoi externe sans Telegram) et chaînage de sandbox.
 // Lancement : npm run test:automation
 import { build } from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -250,9 +250,6 @@ function makeEnv(state, over = {}) {
     GITHUB_REPO: "SuccessNFB/clip-and-go",
     CHUNK_MB: "4",
     MAX_SOURCE_MIN: "45",
-    RESEND_API_KEY: "re_test_key",
-    NOTIFICATION_EMAIL: "contact@icekey.shop",
-    NOTIFICATION_FROM: "CLIP & GO <notifications@icekey.shop>",
     ...over,
   };
 }
@@ -295,7 +292,6 @@ try {
     const st = await A.getAutomationState(env);
     assert.equal(st.enabled, false);
     assert.equal(st.qualityMin, 90);
-    assert.equal(st.emailConfigured, true);
     const res = await A.runAutomation(env, makeDeps(state), { reason: "cron" });
     assert.equal(res.ok, false);
     assert.equal(res.skipped, "disabled");
@@ -303,15 +299,15 @@ try {
     assert.equal(state.dispatchCalls, 0);
   });
 
-  await check("réglages : ON/OFF, seuil 90, email et campagnes actives", async () => {
+  await check("réglages : ON/OFF, seuil 90, Telegram et campagnes actives", async () => {
     const state = useState(makeState());
     const env = makeEnv(state);
     addCampaign(state, "cmp1", { name: "Alpha" });
     addCampaign(state, "cmp2", { name: "Beta" });
-    let st = await A.updateAutomationConfig(env, { enabled: true, qualityMin: 92, notifyEmail: "boss@example.com" });
+    let st = await A.updateAutomationConfig(env, { enabled: true, qualityMin: 92, notifyTelegramChatId: "12345" });
     assert.equal(st.enabled, true);
     assert.equal(st.qualityMin, 92);
-    assert.equal(st.notifyEmail, "boss@example.com");
+    assert.equal(st.notifyTelegramChatId, "12345");
     st = await A.setCampaignAutomation(env, "cmp1", true);
     st = await A.setCampaignAutomation(env, "cmp2", true);
     st = await A.setCampaignAutomation(env, "cmp2", false);
@@ -466,7 +462,7 @@ try {
   await check("digest : un seul message « 3 clips prêts pour 2 campagnes » quand toutes les campagnes sont finies", async () => {
     const state = useState(makeState());
     const env = makeEnv(state);
-    await A.updateAutomationConfig(env, { enabled: true, notifyEmail: "" });
+    await A.updateAutomationConfig(env, { enabled: true });
     // Une autre campagne est encore en cours : le message attend.
     state.projects.push({ id: "prj_busy", campaign_id: "cmp2", status: "rendering", created_at: 5000 });
     const first = await A.recordCampaignCompletion(env, {
@@ -499,20 +495,9 @@ try {
     assert.match(note.body, /Alpha/);
     assert.match(note.body, /Beta/);
     assert.match(note.body, /Tu vas rester dedans\? \(score 96\/100\)/);
-    assert.equal(note.email.status, "sent");
-    assert.equal(note.email.to, "contact@icekey.shop", "email par défaut si champ vide");
-    assert.equal(state.fetched.length, 1);
-    const mail = state.fetched[0];
-    assert.equal(mail.url, "https://api.resend.com/emails");
-    assert.equal(mail.method, "POST");
-    assert.equal(mail.headers.authorization, "Bearer re_test_key");
-    assert.deepEqual(mail.body.to, ["contact@icekey.shop"]);
-    assert.equal(mail.body.from, "CLIP & GO <notifications@icekey.shop>");
-    assert.equal(mail.body.subject, "3 clips prêts pour 2 campagnes — CLIP & GO");
-    assert.match(mail.body.text, /3 clips prêts pour 2 campagnes/);
-    assert.match(mail.body.text, /Alpha/);
-    assert.match(mail.body.text, /Beta/);
-    assert.match(mail.body.html, /CLIP &amp; GO/);
+    assert.equal("email" in note, false, "aucune trace d'email dans les messages");
+    assert.equal(note.telegram.status, "skipped", "Telegram non configuré : aucun envoi");
+    assert.equal(state.fetched.length, 0, "aucun appel réseau sans Telegram");
     const st = await A.getAutomationState(env);
     assert.equal(st.notifications.length, 1);
     assert.equal(st.notifications[0].id, note.id);
@@ -535,45 +520,11 @@ try {
     assert.equal(note.kind, "quality_empty");
     assert.equal(note.title, "Aucun clip au-dessus de 90/100");
     assert.match(note.body, /Aucun clip au-dessus de 90\/100 — rien publié/);
-    assert.equal(note.email.status, "sent");
-    assert.equal(state.fetched.length, 1);
+    assert.equal("email" in note, false);
+    assert.equal(state.fetched.length, 0);
   });
 
-  await check("email : échec Resend ou clé absente → message quand même enregistré dans le studio", async () => {
-    const state = useState(makeState());
-    let env = makeEnv(state);
-    stateFetchResult = { ok: false, status: 500, text: "boom" };
-    let note = await A.recordCampaignCompletion(env, {
-      projectId: "p1",
-      campaignId: "c1",
-      campaignName: "Alpha",
-      at: Date.now(),
-      clips: [{ title: "Clip A", hook: "Clip A", score: 93 }],
-      minScore: 90,
-    });
-    assert.equal(note.email.status, "failed");
-    assert.match(note.email.error, /Resend 500/);
-    assert.match(note.email.error, /boom/);
-    // Sans clé Resend : pas d'appel réseau, notification conservée.
-    const before = state.fetched.length;
-    env = makeEnv(state, { RESEND_API_KEY: "" });
-    stateFetchResult = { ok: true, status: 200 };
-    note = await A.recordCampaignCompletion(env, {
-      projectId: "p2",
-      campaignId: "c2",
-      campaignName: "Beta",
-      at: Date.now(),
-      clips: [{ title: "Clip B", hook: "Clip B", score: 94 }],
-      minScore: 90,
-    });
-    assert.equal(note.email.status, "skipped");
-    assert.equal(state.fetched.length, before, "aucun appel Resend sans clé");
-    const st = await A.getAutomationState(env);
-    assert.equal(st.emailConfigured, false);
-    assert.equal(st.notifications.length, 2);
-  });
-
-  await check("Tuile moteur : lancement impossible → alerte studio + email", async () => {
+  await check("Tuile moteur : lancement impossible → alerte studio", async () => {
     const state = useState(makeState());
     const env = makeEnv(state);
     addCampaign(state, "cmp1", { name: "Alpha" });
@@ -598,8 +549,8 @@ try {
     assert.equal(st.notifications[0].kind, "automation_error");
     assert.match(st.notifications[0].title, /lancement impossible/);
     assert.match(st.notifications[0].body, /retentée au prochain passage/);
-    assert.equal(st.notifications[0].email.status, "sent");
-    assert.equal(state.fetched.length, 1);
+    assert.equal("email" in st.notifications[0], false);
+    assert.equal(state.fetched.length, 0);
     assert.equal(st.lastRun.ok, false);
     // Le passage manuel suivant peut relancer la campagne (rien n'est resté bloqué).
     const retry = await A.runAutomation(env, makeDeps(state), { reason: "manual", force: true });
@@ -607,14 +558,16 @@ try {
     assert.equal(retry.launched.length, 1);
   });
 
-  await check("message de test : envoyé par email et journalisé", async () => {
+  await check("message de test : journalisé dans le studio, aucun envoi externe sans Telegram", async () => {
     const state = useState(makeState());
     const env = makeEnv(state);
     const note = await A.sendTestNotification(env);
     assert.equal(note.kind, "test");
-    assert.equal(note.email.status, "sent");
-    assert.equal(state.fetched.length, 1);
-    assert.match(state.fetched[0].body.subject, /Message de test — CLIP & GO/);
+    assert.equal(note.title, "Message de test — CLIP & GO");
+    assert.equal("email" in note, false);
+    assert.equal(note.telegram.status, "skipped");
+    assert.equal(state.fetched.length, 0);
+    assert.doesNotMatch(note.body, /email/i);
     const st = await A.getAutomationState(env);
     assert.equal(st.notifications.length, 1);
   });
