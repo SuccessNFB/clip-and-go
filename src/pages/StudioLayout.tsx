@@ -48,10 +48,12 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
           ))}
         </nav>
         <div className="side-foot">
-          <div className="side-engine" title="Le rendu se fait dans le cloud Vercel, à la demande.">
-            <span className={`dot ${cloudOnline ? "on" : ""}`} />
-            <span>{cloudOnline ? "Rendu cloud actif" : "Rendu cloud prêt"}</span>
-          </div>
+          {cloudOnline && (
+            <div className="side-engine" title="Le rendu se fait dans le cloud Vercel, à la demande.">
+              <span className="dot on" />
+              <span>Rendu cloud actif</span>
+            </div>
+          )}
           <Link to="/studio/chat" className="side-clipio" title="Espace chat Clipio, votre cerveau clipping">
             <ClipioMascot size="compact" awake={cloudOnline} mood={cloudOnline ? "working" : "idle"} />
             <span className="side-clipio-text">

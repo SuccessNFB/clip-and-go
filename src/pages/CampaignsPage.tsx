@@ -207,9 +207,9 @@ export default function CampaignsPage() {
           </p>
         </div>
         <div className="libx-empty-actions">
-          {status && (
-            <span className={`dashx-runner ${status.runner.online ? "on" : ""}`}>
-              <i className="pill-dot" /> Rendu cloud {status.runner.online ? "actif" : "en veille"}
+          {status?.runner.online && (
+            <span className="dashx-runner on">
+              <i className="pill-dot" /> Rendu cloud actif
             </span>
           )}
           <Link to="/studio/campaigns/new" className="btn btn-primary">
