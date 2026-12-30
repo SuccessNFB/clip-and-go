@@ -1,4 +1,5 @@
-// Moteur de rendu cloud : sandbox Vercel persistante (« clipio-render »).
+// Moteur de rendu cloud. Voie principale : workflow GitHub Actions render-worker.yml (hors quota Vercel).
+// Repli : sandbox Vercel persistante (« clipio-render »).
 //
 // La sandbox contient l'environnement de rendu préparé une fois pour toutes (FFmpeg, Chrome
 // headless + Remotion, faster-whisper + modèle, yt-dlp, deno, gh). Chaque déclenchement
@@ -136,6 +137,30 @@ function runnerEnv(env: Bindings, sandboxName: string): Record<string, string> {
  * met le code du runner à jour et lance le worker en arrière-plan.
  * Avec `fresh`, crée une sandbox neuve sous un nouveau nom (sans snapshot).
  */
+
+async function dispatchGithubWorkflow(env: Bindings): Promise<{ ok: boolean; detail: string }> {
+  const token = env.GITHUB_DISPATCH_TOKEN || "";
+  if (!token) return { ok: false, detail: "Jeton GitHub manquant." };
+  try {
+    const res = await fetch(`https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/dispatches`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "clip-and-go-worker",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ ref: "main" }),
+    });
+    if (res.ok) return { ok: true, detail: "Rendu lancé dans le cloud GitHub Actions." };
+    const text = (await res.text().catch(() => "")).slice(0, 140);
+    return { ok: false, detail: `GitHub Actions : ${res.status}${text ? ` ${text}` : ""}` };
+  } catch (e) {
+    return { ok: false, detail: `GitHub Actions injoignable : ${(e as Error).message || "erreur inconnue"}` };
+  }
+}
+
 export async function triggerRunner(env: Bindings, opts: { force?: boolean; fresh?: boolean } = {}): Promise<TriggerResult> {
   try {
     const settings = await getSettings(env);
@@ -147,6 +172,20 @@ export async function triggerRunner(env: Bindings, opts: { force?: boolean; fres
     const last = Number(settings.sandbox_last_trigger || 0);
     if (!opts.force && !opts.fresh && last > 0 && now - last < TRIGGER_COOLDOWN_MS) {
       return { ok: true, mode: "cloud", detail: "Rendu cloud déjà lancé." };
+    }
+    // GitHub Actions d'abord : pas de quota Vercel Sandbox.
+    const dispatched = await dispatchGithubWorkflow(env);
+    if (dispatched.ok) {
+      const ghName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
+      await setSetting(env, "sandbox_last_trigger", String(now)).catch(() => undefined);
+      await setSetting(env, "sandbox_name", ghName).catch(() => undefined);
+      return {
+        ok: true,
+        mode: "cloud",
+        detail: opts.fresh ? "Nouveau rendu cloud demandé." : dispatched.detail,
+        sandboxName: ghName,
+        fresh: Boolean(opts.fresh),
+      };
     }
     const targetName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
     // Verrou optimiste : évite deux créations simultanées de sandbox sur double clic.

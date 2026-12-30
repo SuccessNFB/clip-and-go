@@ -1,5 +1,5 @@
 // CLIP & GO by SuccessNFB — API (Hono) déployée en fonction Vercel (api/index.js, emballé depuis server/vercel.ts).
-// Le rendu vidéo est exécuté dans le cloud par une sandbox Vercel (sandboxRunner.ts, runner/worker.mjs).
+// Le rendu vidéo tourne dans le cloud GitHub Actions (sandboxRunner.ts, runner/worker.mjs).
 
 import { Hono } from "hono";
 import type {
