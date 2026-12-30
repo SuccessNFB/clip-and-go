@@ -666,6 +666,86 @@ function fakeEnv(extra = {}) {
 
 const origFetch = globalThis.fetch;
 try {
+  await check("talks suivants : au-delà de 4, ordre du dossier, copies et talks déjà importés écartés, 4 par lot", () => {
+    const mk = (id, name, size) => ({
+      id, name, path: `Talks/${name}`, mime: "video/mp4", size, kind: "video", role: "auto", folder: "raw", exportName: name, importable: true,
+    });
+    const entries = [
+      mk("t1", "talk-1.mp4", 1000),
+      mk("t2", "talk-2.mp4", 2000),
+      // Copie exacte de t1 (même nom + même taille) : écartée.
+      mk("t1copy", "talk-1.mp4", 1000),
+      mk("t3", "talk-3.mp4", 3000),
+      mk("t4", "talk-4.mp4", 4000),
+      mk("t5", "talk-5.mp4", 5000),
+      mk("t6", "talk-6.mp4", 6000),
+      mk("t7", "talk-7.mp4", 7000),
+      mk("t8", "talk-8.mp4", 8000),
+      { ...mk("cta1", "cta-fin.mp4", 900), role: "cta" },
+    ];
+    const d = { url: LINK, folderId: ROOT_ID, name: "Talks", scannedAt: 0, entries, counts: {}, warnings: [] };
+    const first = driveImport.selectNextDriveTalks(d, ["t1", "t2", "t3", "t4"]);
+    assert.deepEqual(first.entries.map((e) => e.id), ["t5", "t6", "t7", "t8"], "les 4 talks suivants, dans l'ordre du Drive (copie et CTA exclus)");
+    assert.equal(first.remaining, 4);
+    assert.equal(first.remainingAfter, 0);
+    const ten = { ...d, entries: [...entries, mk("t9", "talk-9.mp4", 9000), mk("t10", "talk-10.mp4", 10000)] };
+    const lot = driveImport.selectNextDriveTalks(ten, ["t1", "t2", "t3", "t4"]);
+    assert.equal(lot.entries.length, 4);
+    assert.equal(lot.remaining, 6);
+    assert.equal(lot.remainingAfter, 2, "2 talks encore dans le Drive après le lot");
+    const end = driveImport.selectNextDriveTalks(ten, ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]);
+    assert.equal(end.entries.length, 0);
+    assert.equal(end.remaining, 0);
+  });
+
+  await check("talks suivants : import réel via l'API (scan frais + fichiers Drive un par un au-delà des 4 premiers)", async () => {
+    const mk = (id, name, size) => ({
+      id, name, path: `Talks/${name}`, mime: "video/mp4", size, kind: "video", role: "auto", folder: "raw", exportName: name, importable: true,
+    });
+    const bigDrive = {
+      url: LINK,
+      folderId: ROOT_ID,
+      name: "Talks",
+      scannedAt: 0,
+      entries: [
+        mk("t1", "talk-1.mp4", 1000),
+        mk("t2", "talk-2.mp4", 2000),
+        mk("t3", "talk-3.mp4", 3000),
+        mk("t4", "talk-4.mp4", 4000),
+        mk("t5", "talk-5.mp4", 5000),
+        mk("t6", "talk-6.mp4", 6000),
+      ],
+      counts: {},
+      warnings: [],
+    };
+    const calls = [];
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      const body = init.body ? JSON.parse(String(init.body)) : null;
+      calls.push({ url, body });
+      if (url === "/api/drive/scan") {
+        assert.equal(body.fresh, true, "scan frais pour voir les nouveaux talks du Drive");
+        return new Response(JSON.stringify({ drive: bigDrive }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (/\/drive\/import$/.test(url)) {
+        return new Response(JSON.stringify({ done: true, fileId: body.fileId }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      throw new Error(`requête inattendue : ${url}`);
+    };
+    const progress = [];
+    const res = await driveImport.importNextDriveTalks("cmp_1", LINK, ["t1", "t2", "t3", "t4"], (p) => progress.push(p.message), 4);
+    assert.equal(res.imported, 2, "les talks 5 et 6 sont importés dans la même campagne");
+    assert.deepEqual(res.names, ["talk-5.mp4", "talk-6.mp4"]);
+    assert.equal(res.remaining, 0);
+    const imports = calls.filter((c) => /\/drive\/import$/.test(c.url)).map((c) => c.body.fileId);
+    assert.deepEqual(imports, ["t5", "t6"], "les 4 premiers talks ne sont pas réimportés");
+    // Tout est déjà importé : aucun appel d'import, message clair.
+    calls.length = 0;
+    const none = await driveImport.importNextDriveTalks("cmp_1", LINK, ["t1", "t2", "t3", "t4", "t5", "t6"], undefined, 4);
+    assert.equal(none.imported, 0);
+    assert.equal(calls.filter((c) => /\/drive\/import$/.test(c.url)).length, 0);
+  });
+
   await check("chat : dossier Drive ouvert pour de vrai, briefs lus, proposition prête sans lien vidéo", async () => {
     const env = fakeEnv();
     globalThis.fetch = async (input) => {

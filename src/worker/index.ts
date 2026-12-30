@@ -47,7 +47,15 @@ import {
   registerAutomationRoutes,
 } from "./automation";
 import { engineState } from "./engine";
-import { automationQualityMin, getSettings, setSetting } from "./settings";
+import { automationQualityMin, deleteSetting, getSettings, setSetting } from "./settings";
+import {
+  addCampaignClipped,
+  deleteProjectCheckpoint,
+  getCampaignClipped,
+  getProjectCheckpoint,
+  sanitizeCheckpoint,
+  saveProjectCheckpoint,
+} from "./checkpoint";
 import { MAX_AUTO_ATTEMPTS, maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
 import {
@@ -553,6 +561,8 @@ app.post("/api/projects/:id/restyle", async (c) => {
     if (!brief) return error("Brief de campagne illisible.", 500);
     const out = await createCampaignGeneration(env, { triggerRunner, activeStatuses: ACTIVE_STATUSES }, camp, brief, {
       style: nextStyle,
+      // Changer de style refait tous les talks (ce n'est pas une reprise « talks suivants »).
+      regenerateAll: true,
       platform: project.platform,
       engine: project.engine,
       language: project.language,
@@ -1069,7 +1079,11 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       minScore: qualityMin > 0 ? qualityMin : undefined,
     });
     const created = nowMs();
-    const stmts: D1Prepared[] = append ? [] : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
+    // Reprise multi-session : les clips déjà publiés (video_url renseignée) sont conservés ;
+    // les lignes restées sans vidéo (talk interrompu avant publication) sont nettoyées.
+    const stmts: D1Prepared[] = append
+      ? [env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND video_url IS NULL").bind(id)]
+      : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
     const outClips: Clip[] = [];
     clips.forEach((cl, i) => {
       const clipId = newId("clip");
@@ -1120,48 +1134,39 @@ function clipRowToClip(clipId: string, projectId: string, idx: number, cl: Analy
   };
 }
 
-app.post("/api/runner/projects/:id/complete", async (c) => {
-  const id = c.req.param("id");
-  const env = c.env;
-  const row = await runnerProject(env, id);
-  if (!row) return error("Projet introuvable.", 404);
-  const body = (await c.req.json().catch(() => ({}))) as {
-    clips?: {
-      idx?: number;
-      videoUrl?: string;
-      coverUrl?: string;
-      renderEngine?: string;
-      width?: number;
-      height?: number;
-      durationSec?: number;
-      sizeBytes?: number;
-      title?: string;
-      hook?: string;
-      description?: string;
-      caption?: string;
-      hashtags?: unknown;
-      quote?: string | null;
-      reason?: string | null;
-      startSec?: number;
-      endSec?: number;
-      score?: number;
-    }[];
-    durationSec?: number;
-    meta?: Record<string, unknown>;
-    /** Projet terminé sans clip car aucun n'atteint le seuil qualité (seuil 90…). */
-    emptyOk?: boolean;
-    minScore?: number;
-  };
-  const rendered = Array.isArray(body.clips) ? body.clips : [];
-  const now = nowMs();
+interface RenderedClipInput {
+  idx?: number;
+  videoUrl?: string;
+  coverUrl?: string;
+  renderEngine?: string;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  sizeBytes?: number;
+  title?: string;
+  hook?: string;
+  description?: string;
+  caption?: string;
+  hashtags?: unknown;
+  quote?: string | null;
+  reason?: string | null;
+  startSec?: number;
+  endSec?: number;
+  score?: number;
+}
+
+/** Requêtes d'enregistrement des clips rendus (upsert par index) — partagé par /complete et /checkpoint. */
+function clipUpsertStatements(
+  env: Bindings,
+  projectId: string,
+  rendered: RenderedClipInput[],
+  existingByIdx: Map<number, string>,
+  now: number,
+): { stmts: D1Prepared[]; count: number } {
   const stmts: D1Prepared[] = [];
   let count = 0;
   // Les clips issus de l'analyse ont déjà leur ligne ; upsert pour les autres chemins
   // sont créés ici pour apparaître dans le projet et la bibliothèque.
-  const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?")
-    .bind(id)
-    .all<Row>();
-  const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
   for (const cl of rendered) {
     const idx = int(cl.idx, -1, -1, 100000);
     const videoUrl = str(cl.videoUrl);
@@ -1178,7 +1183,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
         env.DB.prepare(
           `UPDATE clips SET video_url=?, cover_url=?, render_engine=?, width=?, height=?, duration_sec=?, size_bytes=?
            WHERE project_id=? AND idx=?`,
-        ).bind(videoUrl, cover, engine, width, height, durationSec, sizeBytes, id, idx),
+        ).bind(videoUrl, cover, engine, width, height, durationSec, sizeBytes, projectId, idx),
       );
     } else {
       const title = str(cl.title).slice(0, 200) || str(cl.hook).slice(0, 200) || "Clip";
@@ -1189,7 +1194,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
              start_sec, end_sec, score, scores, video_url, cover_url, render_engine, width, height, duration_sec, size_bytes, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)`,
         ).bind(
-          newId("clip"), id, idx, title,
+          newId("clip"), projectId, idx, title,
           str(cl.hook).slice(0, 300) || title,
           str(cl.description).slice(0, 1000) || null,
           str(cl.caption).slice(0, 2000) || null,
@@ -1206,20 +1211,56 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     }
     count++;
   }
+  return { stmts, count };
+}
+
+app.post("/api/runner/projects/:id/complete", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    clips?: RenderedClipInput[];
+    durationSec?: number;
+    meta?: Record<string, unknown>;
+    /** Projet terminé sans clip car aucun n'atteint le seuil qualité (seuil 90…). */
+    emptyOk?: boolean;
+    minScore?: number;
+    /** Finalisation d'un projet multi-sessions : les clips ont déjà été publiés talk par talk. */
+    final?: boolean;
+  };
+  const rendered = Array.isArray(body.clips) ? body.clips : [];
+  const now = nowMs();
   const allowEmpty = body.emptyOk === true;
-  if (!count && !allowEmpty) return error("Aucun clip valide à enregistrer.", 400);
+  const isFinal = body.final === true;
+  const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?")
+    .bind(id)
+    .all<Row>();
+  const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
+  const { stmts, count } = clipUpsertStatements(env, id, rendered, existingByIdx, now);
+  let totalPublished = count;
+  if (!count && !allowEmpty && !isFinal) return error("Aucun clip valide à enregistrer.", 400);
+  if (isFinal && !count) {
+    const published = await env.DB.prepare("SELECT COUNT(*) AS n FROM clips WHERE project_id = ? AND video_url IS NOT NULL")
+      .bind(id)
+      .first<{ n?: number }>();
+    totalPublished = Number(published?.n ?? 0);
+    if (!totalPublished && !allowEmpty) return error("Aucun clip valide à enregistrer.", 400);
+  }
   const rowOptions = safeJsonParse<Record<string, unknown>>(row.options, {});
   const qualityThreshold =
     body.minScore != null && Number.isFinite(Number(body.minScore))
       ? Math.round(Number(body.minScore))
       : int(rowOptions.qualityMin, 90, 0, 100);
-  const doneStage = !count && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold}/100`.slice(0, 120) : "Clips prêts";
+  const doneStage =
+    totalPublished === 0 && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold}/100`.slice(0, 120) : "Clips prêts";
   stmts.push(
     env.DB.prepare(
       "UPDATE projects SET status='done', progress=100, stage=?, error=NULL, lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?",
     ).bind(doneStage, body.durationSec != null ? Number(body.durationSec) : null, now, id),
   );
   await env.DB.batch(stmts);
+  await deleteProjectCheckpoint(env, id);
 
   // Projet de campagne : statut de la campagne + manifeste en stockage privé (manifest/<projet>).
   if (row.source_type === "campaign" && row.campaign_id) {
@@ -1288,6 +1329,87 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     }
   }
   return json({ ok: true, clips: count });
+});
+
+// Point de reprise d'une campagne multi-sessions : le moteur publie les clips talk par talk
+// et enregistre ici la progression (vidéos traitées, prochain index, inventaire).
+app.get("/api/runner/projects/:id/checkpoint", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const checkpoint = await getProjectCheckpoint(env, id);
+  const campaignClipped =
+    row.source_type === "campaign" && row.campaign_id ? await getCampaignClipped(env, String(row.campaign_id)) : [];
+  return json({ ok: true, checkpoint, campaignClipped });
+});
+
+app.post("/api/runner/projects/:id/checkpoint", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const body = (await c.req.json().catch(() => ({}))) as {
+    doneVideo?: string;
+    clips?: RenderedClipInput[];
+    checkpoint?: Record<string, unknown>;
+  };
+  const now = nowMs();
+  const prev = await getProjectCheckpoint(env, id);
+  const merged = sanitizeCheckpoint(body.checkpoint, prev);
+  const doneVideo = str(body.doneVideo).slice(0, 200).trim();
+  if (doneVideo && !merged.doneVideos.includes(doneVideo)) merged.doneVideos.push(doneVideo);
+  const rendered = Array.isArray(body.clips) ? body.clips : [];
+  let count = 0;
+  if (rendered.length) {
+    const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?")
+      .bind(id)
+      .all<Row>();
+    const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
+    const up = clipUpsertStatements(env, id, rendered, existingByIdx, now);
+    count = up.count;
+    up.stmts.push(
+      env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?").bind(now + 30 * 60 * 1000, now, id),
+    );
+    await env.DB.batch(up.stmts);
+  } else {
+    await env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?")
+      .bind(now + 30 * 60 * 1000, now, id)
+      .run();
+  }
+  const saved = await saveProjectCheckpoint(env, id, merged);
+  if (doneVideo && row.source_type === "campaign" && row.campaign_id) {
+    await addCampaignClipped(env, String(row.campaign_id), doneVideo);
+  }
+  return json({ ok: true, clips: count, checkpoint: saved });
+});
+
+// Fin de session de rendu : le projet retourne en file (même campagne, même projet) et la
+// sandbox s'endort ; une nouvelle session est enchaînée pour reprendre au talk suivant.
+app.post("/api/runner/projects/:id/yield", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  if (row.status === "done" || row.status === "error") return json({ ok: true, ignored: true, reason: "already-finished" });
+  const body = (await c.req.json().catch(() => ({}))) as { stage?: string; progress?: number };
+  const now = nowMs();
+  const pct =
+    body.progress != null && Number.isFinite(Number(body.progress))
+      ? clamp(Math.round(Number(body.progress)), 0, 99)
+      : clamp(Math.round(Number(row.progress ?? 0)), 0, 99);
+  const stage = str(body.stage).slice(0, 140) || "Suite au prochain passage";
+  await env.DB.prepare(
+    "UPDATE projects SET status='queued', progress=?, stage=?, error=NULL, lease_until=NULL, attempts=0, updated_at=? WHERE id=?",
+  )
+    .bind(pct, stage, now, id)
+    .run();
+  if (row.source_type === "campaign" && row.campaign_id) {
+    await env.DB.prepare("UPDATE campaigns SET status='generating', error=NULL, updated_at=? WHERE id=?")
+      .bind(now, String(row.campaign_id))
+      .run();
+  }
+  return json({ ok: true, queued: true, stage, progress: pct });
 });
 
 app.post("/api/runner/projects/:id/fail", async (c) => {

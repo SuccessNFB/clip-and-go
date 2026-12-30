@@ -20,6 +20,7 @@ import type {
 import { ACTIVE_STATUSES, AUTOMATION_CRON_HOUR_UTC, DEFAULT_QUALITY_MIN, MAX_ACTIVE_PROJECTS } from "./constants";
 import { automationQualityMin, getSettings, setSetting } from "./settings";
 import { createCampaignGeneration, type CampaignDeps } from "./campaigns";
+import { unclippedCampaignMainVideos } from "./checkpoint";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 
 const DEFAULT_NOTIFY_FROM = "CLIP & GO <notifications@icekey.shop>";
@@ -481,6 +482,17 @@ export async function runAutomation(
       skippedCampaigns.push({ id, name, reason: "génération déjà en cours" });
       continue;
     }
+    const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
+    if (!brief) {
+      skippedCampaigns.push({ id, name, reason: "brief illisible" });
+      continue;
+    }
+    // Talks suivants : si tous les talks ont déjà leurs clips, on ne relance pas la campagne.
+    const unclipped = await unclippedCampaignMainVideos(env, id, brief as unknown as Record<string, unknown>);
+    if (!unclipped.length) {
+      skippedCampaigns.push({ id, name, reason: "aucun nouveau talk à clipper" });
+      continue;
+    }
     if (opts.reason === "cron" && !opts.force) {
       const todayRow = await env.DB.prepare("SELECT id FROM projects WHERE campaign_id = ? AND created_at >= ? LIMIT 1")
         .bind(id, startOfDay)
@@ -492,11 +504,6 @@ export async function runAutomation(
     }
     if (activeCount >= MAX_ACTIVE_PROJECTS) {
       skippedCampaigns.push({ id, name, reason: "file de rendu pleine" });
-      continue;
-    }
-    const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
-    if (!brief) {
-      skippedCampaigns.push({ id, name, reason: "brief illisible" });
       continue;
     }
     const res = await createCampaignGeneration(env, deps, row, brief, { qualityMin, auto: true });
@@ -569,10 +576,17 @@ export async function chainAfterSleep(
   deps: ChainDeps,
 ): Promise<{ chained: boolean; queued: number; detail?: string }> {
   const settings = await getSettings(env);
-  if (settings.automation_enabled !== "1") return { chained: false, queued: 0 };
   const queuedRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first<{ n: number }>();
   const queued = Number(queuedRow?.n ?? 0);
   if (queued <= 0) return { chained: false, queued };
+  if (settings.automation_enabled !== "1") {
+    // Agent automatique OFF : on enchaîne quand même une campagne multi-sessions remise en file
+    // par le moteur (/yield) pour finir ses talks suivants sans attendre le lendemain.
+    const campRow = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM projects WHERE status='queued' AND source_type='campaign'",
+    ).first<{ n: number }>();
+    if (Number(campRow?.n ?? 0) <= 0) return { chained: false, queued };
+  }
   const day = dayKey(nowMs());
   const chain = safeJsonParse<{ day?: string; count?: number }>(settings.automation_chain, {});
   const count = chain.day === day ? Number(chain.count || 0) : 0;

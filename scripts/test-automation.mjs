@@ -25,10 +25,13 @@ const dir = await mkdtemp(path.join(tmpdir(), "cg-auto-"));
 const outAuto = path.join(dir, "automation.mjs");
 const outAi = path.join(dir, "ai.mjs");
 const outSent = path.join(dir, "sentences.mjs");
+const outCp = path.join(dir, "checkpoint.mjs");
 await build({ entryPoints: [path.resolve("src/worker/automation.ts")], bundle: true, format: "esm", platform: "node", outfile: outAuto, logLevel: "error" });
 await build({ entryPoints: [path.resolve("src/worker/ai.ts")], bundle: true, format: "esm", platform: "node", outfile: outAi, logLevel: "error" });
 await build({ entryPoints: [path.resolve("src/worker/sentences.ts")], bundle: true, format: "esm", platform: "node", outfile: outSent, logLevel: "error" });
+await build({ entryPoints: [path.resolve("src/worker/checkpoint.ts")], bundle: true, format: "esm", platform: "node", outfile: outCp, logLevel: "error" });
 const A = await import(pathToFileURL(outAuto).href);
+const CP = await import(pathToFileURL(outCp).href);
 const { analyzeClips } = await import(pathToFileURL(outAi).href);
 const S = await import(pathToFileURL(outSent).href);
 
@@ -104,6 +107,12 @@ function makeEnv(state, over = {}) {
         if (sql.includes("SELECT id, name, status, created_at FROM campaigns")) {
           return { results: state.campaigns.map((c) => ({ id: c.id, name: c.name, status: c.status, created_at: c.created_at })) };
         }
+        if (sql.includes("SELECT name FROM campaign_files WHERE campaign_id = ?")) {
+          const rows = state.files
+            .filter((f) => f.campaign_id === binds[0] && f.folder === "raw" && f.kind === "video" && f.status === "ready")
+            .map((f) => ({ name: f.name || `${f.id}.mov` }));
+          return { results: rows };
+        }
         if (sql.includes("FROM campaign_files") && sql.includes("GROUP BY campaign_id")) {
           const map = new Map();
           for (const f of state.files) {
@@ -150,8 +159,14 @@ function makeEnv(state, over = {}) {
         if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE campaign_id IS NOT NULL AND status IN")) {
           return { n: state.projects.filter((p) => p.campaign_id && binds.includes(p.status)).length };
         }
+        if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE status='queued' AND source_type='campaign'")) {
+          return { n: state.projects.filter((p) => p.status === "queued" && p.source_type === "campaign").length };
+        }
         if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE status='queued'")) {
           return { n: state.projects.filter((p) => p.status === "queued").length };
+        }
+        if (sql.includes("SELECT value FROM settings WHERE key = ?")) {
+          return binds[0] in settings ? { value: String(settings[binds[0]]) } : null;
         }
         if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE status IN")) {
           return { n: state.projects.filter((p) => binds.includes(p.status)).length };
@@ -335,6 +350,54 @@ try {
     assert.equal(res.launched.length, 6, `6 campagnes lancées en parallèle (reçu ${res.launched.length})`);
     assert.equal(res.skippedCampaigns.length, 1);
     assert.match(res.skippedCampaigns[0].reason, /file de rendu pleine/);
+  });
+
+  await check("agent quotidien : campagne dont tous les talks sont déjà clippés → ignorée, rien relancé", async () => {
+    const state = useState(makeState());
+    const env = makeEnv(state);
+    addCampaign(state, "cmp1", { name: "Alpha" });
+    addRawVideo(state, "cmp1", 1);
+    await A.updateAutomationConfig(env, { enabled: true });
+    await A.setCampaignAutomation(env, "cmp1", true);
+    state.settings["campaign_clipped_cmp1"] = JSON.stringify(["video0.mov"]);
+    const res = await A.runAutomation(env, makeDeps(state), { reason: "manual", force: true });
+    assert.equal(res.launched.length, 0, "aucun nouveau rendu inutile");
+    assert.equal(state.projects.length, 0);
+    assert.ok(res.skippedCampaigns.some((s) => /aucun nouveau talk/.test(s.reason)));
+    // Un talk suivant ajouté (non clippé) relance bien la campagne.
+    addRawVideo(state, "cmp1", 1);
+    state.files[1].name = "video1.mov";
+    const res2 = await A.runAutomation(env, makeDeps(state), { reason: "manual", force: true });
+    assert.equal(res2.launched.length, 1);
+  });
+
+  await check("point de reprise : talks clippés conservés par campagne, sanitize des champs, talks principaux seuls", async () => {
+    const state = useState(makeState());
+    const env = makeEnv(state);
+    addCampaign(state, "cmp1", { name: "Alpha" });
+    addRawVideo(state, "cmp1", 3);
+    // Rôle déclaré : video2.mov est un B-roll, pas un talk.
+    state.campaigns[0].brief = JSON.stringify(brief({ name: "Alpha", driveFiles: { "video0.mov": "d0", "video1.mov": "d1" }, mediaRoles: { "video2.mov": "broll" } }));
+    assert.deepEqual(await CP.getCampaignClipped(env, "cmp1"), []);
+    await CP.addCampaignClipped(env, "cmp1", "video0.mov");
+    await CP.addCampaignClipped(env, "cmp1", "video0.mov");
+    assert.deepEqual(await CP.getCampaignClipped(env, "cmp1"), ["video0.mov"], "pas de doublon");
+    const unclipped = await CP.unclippedCampaignMainVideos(env, "cmp1", JSON.parse(state.campaigns[0].brief));
+    assert.deepEqual(unclipped, ["video1.mov"], "talk restant uniquement (B-roll exclu, talk clippé exclu)");
+    const prev = CP.emptyCheckpoint();
+    const merged = CP.sanitizeCheckpoint(
+      { nextIdx: 7, totalClips: 3, doneVideos: ["video0.mov", "video0.mov"], anyCut: true, qualityEmpty: { minScore: 92, raws: 2 }, sessions: 2 },
+      prev,
+    );
+    assert.equal(merged.nextIdx, 7);
+    assert.equal(merged.totalClips, 3);
+    assert.deepEqual(merged.doneVideos, ["video0.mov"]);
+    assert.equal(merged.anyCut, true);
+    assert.deepEqual(merged.qualityEmpty, { minScore: 92, raws: 2 });
+    // Champs absents : valeurs précédentes conservées.
+    const kept = CP.sanitizeCheckpoint({ nextIdx: 8 }, merged);
+    assert.equal(kept.totalClips, 3);
+    assert.deepEqual(kept.doneVideos, ["video0.mov"]);
   });
 
   await check("seuil qualité personnalisé : transmis au projet, seuil 0 = comportement historique", async () => {
@@ -535,6 +598,16 @@ try {
     await A.updateAutomationConfig(env, { enabled: false });
     const off = await A.chainAfterSleep(env, { triggerRunner: makeDeps(state).triggerRunner });
     assert.equal(off.chained, false);
+  });
+
+  await check("chaînage après sleep : agent OFF mais campagne multi-sessions en file → nouvelle session quand même", async () => {
+    const state = useState(makeState());
+    const env = makeEnv(state);
+    state.projects.push({ id: "prj_multi", campaign_id: "cmp1", source_type: "campaign", status: "queued", created_at: 1 });
+    const res = await A.chainAfterSleep(env, { triggerRunner: makeDeps(state).triggerRunner });
+    assert.equal(res.chained, true, "la campagne multi-sessions reprend sans attendre");
+    assert.equal(res.queued, 1);
+    assert.equal(state.dispatchCalls, 1);
   });
 
   await check("seuil qualité analyse : seuls les clips ≥ 90 sont retenus, aucun filet de secours sous le seuil", async () => {

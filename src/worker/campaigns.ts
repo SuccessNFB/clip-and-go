@@ -26,6 +26,7 @@ import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 import { ghHeaders, githubRepo } from "./github";
 import { MAX_ACTIVE_PROJECTS } from "./constants";
 import { automationQualityMin, getSettings } from "./settings";
+import { getCampaignClipped, unclippedCampaignMainVideos } from "./checkpoint";
 import { parseByteRange } from "./range";
 import {
   GDOC_MIME,
@@ -649,6 +650,9 @@ export async function createCampaignGeneration(
   // Seuil qualité : seuls les clips au-dessus sont retenus (0 = seuil historique).
   if (qualityMin > 0) options.qualityMin = qualityMin;
   if (overrides.auto) options.auto = true;
+  // Par défaut, une nouvelle génération ne refait pas les talks déjà clippés (talks suivants
+  // ajoutés depuis le Drive, reprise après erreur…). « Changer de style » refait tout.
+  if (!overrides.regenerateAll) options.skipClipped = true;
   await env.DB.prepare(
     `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
       clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)
@@ -1415,6 +1419,19 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const body = await c.req.json().catch(() => ({}));
     const parsed = parseGenerateOverrides(body);
     if (!parsed.ok) return error(parsed.error);
+    // Tous les talks ont déjà leurs clips : invite à importer les talks suivants du Drive.
+    if (!parsed.value.sourceUrl && !parsed.value.regenerateAll) {
+      const clipped = await getCampaignClipped(env, id);
+      if (clipped.length) {
+        const unclipped = await unclippedCampaignMainVideos(env, id, brief as unknown as Record<string, unknown>);
+        if (!unclipped.length) {
+          return error(
+            "Tous les talks de ce projet ont déjà leurs clips. Importez les talks suivants du Drive (ou ajoutez une vidéo) pour en produire de nouveaux.",
+            400,
+          );
+        }
+      }
+    }
     const out = await createCampaignGeneration(env, deps, row, brief, parsed.value);
     if (!out.ok) return error(out.error, out.status);
     const updated = await getCampaignRow(env, id);

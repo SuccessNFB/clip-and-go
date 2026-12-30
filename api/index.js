@@ -3566,9 +3566,9 @@ function normalizeUrl(raw) {
   return /^https?:\/\/[^\s]+$/i.test(u) ? u : "";
 }
 function mapSearchRows(rows, provider) {
-  const list = Array.isArray(rows) ? rows : [];
+  const list2 = Array.isArray(rows) ? rows : [];
   const results = [];
-  for (const row of list.slice(0, 8)) {
+  for (const row of list2.slice(0, 8)) {
     if (!row || typeof row !== "object") continue;
     const r = row;
     const url = normalizeUrl(String(r.url ?? r.link ?? r.href ?? ""));
@@ -4729,8 +4729,8 @@ function buildLessons(launches, rated) {
     if (platformLines.length) lessons.push(`Plateformes : ${platformLines.join(", ")}.`);
     const topSounds = top.map((r) => r.sound || r.launch?.sound || "").filter(Boolean);
     if (topSounds.length) lessons.push(`Sons associ\xE9s aux retours positifs : ${Array.from(new Set(topSounds)).slice(0, 4).join(", ")}.`);
-    const avg = (list, field) => {
-      const vals = list.map((r) => {
+    const avg = (list2, field) => {
+      const vals = list2.map((r) => {
         const l = r.launch;
         if (!l) return NaN;
         if (field === "minDur") return Number(l.minDur);
@@ -5398,9 +5398,9 @@ var PLATFORM_IDS = ["tiktok", "reels", "shorts"];
 function round2(n) {
   return Math.round(n * 100) / 100;
 }
-function rotate(list, idx) {
-  if (!list.length) return null;
-  return list[Math.abs(Math.trunc(Number(idx) || 0)) % list.length] || null;
+function rotate(list2, idx) {
+  if (!list2.length) return null;
+  return list2[Math.abs(Math.trunc(Number(idx) || 0)) % list2.length] || null;
 }
 function brollWindowsFor(baseSec, clipIdx, pool) {
   const files = (pool || []).filter(Boolean);
@@ -5440,9 +5440,9 @@ async function fallbackPools(env, campaignId) {
   const { results } = await env.DB.prepare(
     "SELECT name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND status = 'ready' ORDER BY name"
   ).bind(campaignId).all();
-  const names = (results || []).map((r) => String(r.name)).sort((a, b) => a.localeCompare(b, "fr"));
-  const brolls = names.filter((n) => roles[n] === "broll");
-  const ctas = names.filter((n) => roles[n] === "cta");
+  const names2 = (results || []).map((r) => String(r.name)).sort((a, b) => a.localeCompare(b, "fr"));
+  const brolls = names2.filter((n) => roles[n] === "broll");
+  const ctas = names2.filter((n) => roles[n] === "cta");
   const musics = stringList(Array.isArray(brief.musics) ? brief.musics : brief.music ? [brief.music] : []);
   return { brolls, ctas, musics };
 }
@@ -5781,8 +5781,8 @@ function neonD1(connectionString) {
     }
     async run() {
       const rows = await this.query();
-      const list = Array.isArray(rows) ? rows : [];
-      return { success: true, meta: { changes: list.length }, results: list };
+      const list2 = Array.isArray(rows) ? rows : [];
+      return { success: true, meta: { changes: list2.length }, results: list2 };
     }
   }
   return {
@@ -5898,10 +5898,150 @@ async function setSetting(env, key, value) {
     "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
   ).bind(key, value, nowMs()).run();
 }
+async function deleteSetting(env, key) {
+  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
+}
 function automationQualityMin(settings) {
   const n = Math.round(Number(settings.automation_quality_min));
   if (!Number.isFinite(n)) return DEFAULT_QUALITY_MIN;
   return Math.max(0, Math.min(100, n));
+}
+
+// src/worker/checkpoint.ts
+function checkpointKey(projectId) {
+  return `campaign_checkpoint_${projectId}`;
+}
+function campaignClippedKey(campaignId) {
+  return `campaign_clipped_${campaignId}`;
+}
+function emptyCheckpoint() {
+  return {
+    doneVideos: [],
+    nextIdx: 0,
+    totalClips: 0,
+    inventory: [],
+    skippedRaw: [],
+    transcriptSources: [],
+    clipMetas: [],
+    firstDuration: 0,
+    anyCut: false,
+    qualityEmpty: null,
+    sessions: 0,
+    updatedAt: 0
+  };
+}
+function list(v, max = 4e3) {
+  return Array.isArray(v) ? v.slice(0, max) : [];
+}
+function names(v, max = 500) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  for (const x of v) {
+    const s = str(x).slice(0, 200).trim();
+    if (s && !out.includes(s)) out.push(s);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+function clipMetas(v) {
+  if (!Array.isArray(v)) return [];
+  return v.slice(0, 2e3).filter((x) => x && typeof x === "object").map((x) => {
+    const o = x;
+    return {
+      idx: Number.isFinite(Number(o.idx)) ? Math.round(Number(o.idx)) : 0,
+      engine: str(o.engine).slice(0, 30) || "remotion",
+      layout: typeof o.layout === "string" ? o.layout.slice(0, 30) : null,
+      width: Number.isFinite(Number(o.width)) ? Number(o.width) : 2160,
+      height: Number.isFinite(Number(o.height)) ? Number(o.height) : 3840,
+      durationSec: Number.isFinite(Number(o.durationSec)) ? Number(o.durationSec) : 0,
+      overlayScale: o.overlayScale != null && Number.isFinite(Number(o.overlayScale)) ? Number(o.overlayScale) : null,
+      broll: Number.isFinite(Number(o.broll)) ? Math.max(0, Math.round(Number(o.broll))) : 0,
+      cta: o.cta === true,
+      ctaName: typeof o.ctaName === "string" ? o.ctaName.slice(0, 200) : null,
+      musicName: typeof o.musicName === "string" ? o.musicName.slice(0, 200) : null
+    };
+  });
+}
+function sanitizeCheckpoint(input, prev = emptyCheckpoint()) {
+  const o = input && typeof input === "object" ? input : {};
+  const out = {
+    doneVideos: o.doneVideos !== void 0 ? names(o.doneVideos) : [...prev.doneVideos],
+    nextIdx: o.nextIdx !== void 0 && Number.isFinite(Number(o.nextIdx)) ? Math.max(0, Math.round(Number(o.nextIdx))) : prev.nextIdx,
+    totalClips: o.totalClips !== void 0 && Number.isFinite(Number(o.totalClips)) ? Math.max(0, Math.round(Number(o.totalClips))) : prev.totalClips,
+    inventory: o.inventory !== void 0 ? list(o.inventory) : prev.inventory,
+    skippedRaw: o.skippedRaw !== void 0 ? list(o.skippedRaw) : prev.skippedRaw,
+    transcriptSources: o.transcriptSources !== void 0 ? list(o.transcriptSources) : prev.transcriptSources,
+    clipMetas: o.clipMetas !== void 0 ? clipMetas(o.clipMetas) : prev.clipMetas,
+    firstDuration: o.firstDuration !== void 0 && Number.isFinite(Number(o.firstDuration)) ? Math.max(0, Number(o.firstDuration)) : prev.firstDuration,
+    anyCut: o.anyCut !== void 0 ? o.anyCut === true : prev.anyCut,
+    qualityEmpty: o.qualityEmpty !== void 0 ? o.qualityEmpty && typeof o.qualityEmpty === "object" ? {
+      minScore: Math.max(0, Math.min(100, Math.round(Number(o.qualityEmpty.minScore)) || 90)),
+      raws: Math.max(0, Math.round(Number(o.qualityEmpty.raws)) || 0)
+    } : null : prev.qualityEmpty,
+    sessions: o.sessions !== void 0 && Number.isFinite(Number(o.sessions)) ? Math.max(0, Math.round(Number(o.sessions))) : prev.sessions,
+    updatedAt: prev.updatedAt
+  };
+  return out;
+}
+async function readSetting(env, key) {
+  try {
+    const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
+    return String(row?.value ?? "");
+  } catch {
+    return "";
+  }
+}
+async function getProjectCheckpoint(env, projectId) {
+  const raw = await readSetting(env, checkpointKey(projectId));
+  return sanitizeCheckpoint(safeJsonParse(raw, null), emptyCheckpoint());
+}
+async function saveProjectCheckpoint(env, projectId, cp) {
+  const saved = { ...cp, updatedAt: nowMs() };
+  await setSetting(env, checkpointKey(projectId), JSON.stringify(saved));
+  return saved;
+}
+async function deleteProjectCheckpoint(env, projectId) {
+  try {
+    await deleteSetting(env, checkpointKey(projectId));
+  } catch {
+  }
+}
+async function getCampaignClipped(env, campaignId) {
+  const raw = await readSetting(env, campaignClippedKey(campaignId));
+  return names(safeJsonParse(raw, []));
+}
+async function addCampaignClipped(env, campaignId, name) {
+  const clean2 = str(name).slice(0, 200).trim();
+  const current = await getCampaignClipped(env, campaignId);
+  if (!clean2 || current.includes(clean2)) return current;
+  if (current.length >= 2e3) current.shift();
+  current.push(clean2);
+  await setSetting(env, campaignClippedKey(campaignId), JSON.stringify(current));
+  return current;
+}
+async function unclippedCampaignMainVideos(env, campaignId, brief) {
+  const clipped = new Set(await getCampaignClipped(env, campaignId));
+  let rows = [];
+  try {
+    const res = await env.DB.prepare(
+      "SELECT name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready'"
+    ).bind(campaignId).all();
+    rows = res.results || [];
+  } catch {
+    return [];
+  }
+  const roles = brief && brief.mediaRoles && typeof brief.mediaRoles === "object" ? brief.mediaRoles : {};
+  const driveFiles = brief && brief.driveFiles && typeof brief.driveFiles === "object" ? brief.driveFiles : {};
+  const out = [];
+  for (const row of rows) {
+    const name = str(row?.name).trim();
+    if (!name || clipped.has(name)) continue;
+    const declared = str(roles[name]).trim();
+    const role = declared || (Object.prototype.hasOwnProperty.call(driveFiles, name) ? "auto" : "");
+    if (role && role !== "auto") continue;
+    if (!out.includes(name)) out.push(name);
+  }
+  return out;
 }
 
 // src/worker/range.ts
@@ -6040,7 +6180,7 @@ function sanitizeBrandKit(raw) {
   const bg = hex(rawColors.bg ?? o.bg);
   const ink = hex(rawColors.ink ?? o.ink);
   if (!accent || !bg || !ink) return null;
-  const list = (v, n) => Array.isArray(v) ? v.map((x) => str(x).trim().slice(0, 90)).filter(Boolean).slice(0, n) : [];
+  const list2 = (v, n) => Array.isArray(v) ? v.map((x) => str(x).trim().slice(0, 90)).filter(Boolean).slice(0, n) : [];
   const sources = Array.isArray(o.sources) ? o.sources.filter((s) => s && typeof s === "object" && str(s.url).startsWith("http")).map((s) => {
     const so = s;
     return { title: str(so.title, str(so.url)).slice(0, 120), url: str(so.url).slice(0, 400) };
@@ -6051,18 +6191,18 @@ function sanitizeBrandKit(raw) {
     categoryLabel: str(o.categoryLabel).slice(0, 60) || void 0,
     tagline: str(o.tagline).slice(0, 140) || void 0,
     description: str(o.description).slice(0, 600) || void 0,
-    tone: list(o.tone, 6),
+    tone: list2(o.tone, 6),
     audience: str(o.audience).slice(0, 140) || void 0,
-    values: list(o.values, 6),
-    keywords: list(o.keywords, 10),
+    values: list2(o.values, 6),
+    keywords: list2(o.keywords, 10),
     colors: { accent, bg, ink },
     font: o.font === "sans" ? "sans" : o.font === "display" ? "display" : void 0,
     visualStyle: str(o.visualStyle).slice(0, 260) || void 0,
     baseStyle: STYLES2.includes(o.baseStyle) ? o.baseStyle : "clean",
     styleRationale: str(o.styleRationale).slice(0, 240) || void 0,
-    doList: list(o.doList, 6),
-    avoid: list(o.avoid, 6),
-    musicVibe: list(o.musicVibe, 6),
+    doList: list2(o.doList, 6),
+    avoid: list2(o.avoid, 6),
+    musicVibe: list2(o.musicVibe, 6),
     sources,
     confidence: Number.isFinite(Number(o.confidence)) ? Math.max(0.1, Math.min(1, Number(o.confidence))) : void 0
   };
@@ -6392,6 +6532,7 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   };
   if (qualityMin > 0) options.qualityMin = qualityMin;
   if (overrides.auto) options.auto = true;
+  if (!overrides.regenerateAll) options.skipClipped = true;
   await env.DB.prepare(
     `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
       clip_count, min_dur, max_dur, engine, options, status, progress, stage, campaign_id, created_at, updated_at)
@@ -7058,6 +7199,18 @@ function registerCampaignRoutes(app2, deps) {
     const body = await c.req.json().catch(() => ({}));
     const parsed = parseGenerateOverrides(body);
     if (!parsed.ok) return error(parsed.error);
+    if (!parsed.value.sourceUrl && !parsed.value.regenerateAll) {
+      const clipped = await getCampaignClipped(env, id);
+      if (clipped.length) {
+        const unclipped = await unclippedCampaignMainVideos(env, id, brief);
+        if (!unclipped.length) {
+          return error(
+            "Tous les talks de ce projet ont d\xE9j\xE0 leurs clips. Importez les talks suivants du Drive (ou ajoutez une vid\xE9o) pour en produire de nouveaux.",
+            400
+          );
+        }
+      }
+    }
     const out = await createCampaignGeneration(env, deps, row, brief, parsed.value);
     if (!out.ok) return error(out.error, out.status);
     const updated = await getCampaignRow(env, id);
@@ -7757,6 +7910,16 @@ async function runAutomation(env, deps, opts) {
       skippedCampaigns.push({ id, name, reason: "g\xE9n\xE9ration d\xE9j\xE0 en cours" });
       continue;
     }
+    const brief = safeJsonParse(row.brief, null);
+    if (!brief) {
+      skippedCampaigns.push({ id, name, reason: "brief illisible" });
+      continue;
+    }
+    const unclipped = await unclippedCampaignMainVideos(env, id, brief);
+    if (!unclipped.length) {
+      skippedCampaigns.push({ id, name, reason: "aucun nouveau talk \xE0 clipper" });
+      continue;
+    }
     if (opts.reason === "cron" && !opts.force) {
       const todayRow = await env.DB.prepare("SELECT id FROM projects WHERE campaign_id = ? AND created_at >= ? LIMIT 1").bind(id, startOfDay).first();
       if (todayRow) {
@@ -7766,11 +7929,6 @@ async function runAutomation(env, deps, opts) {
     }
     if (activeCount >= MAX_ACTIVE_PROJECTS) {
       skippedCampaigns.push({ id, name, reason: "file de rendu pleine" });
-      continue;
-    }
-    const brief = safeJsonParse(row.brief, null);
-    if (!brief) {
-      skippedCampaigns.push({ id, name, reason: "brief illisible" });
       continue;
     }
     const res = await createCampaignGeneration(env, deps, row, brief, { qualityMin, auto: true });
@@ -7823,10 +7981,15 @@ ${str(dispatch?.detail, "Raison inconnue").slice(0, 400)}`
 }
 async function chainAfterSleep(env, deps) {
   const settings = await getSettings(env);
-  if (settings.automation_enabled !== "1") return { chained: false, queued: 0 };
   const queuedRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first();
   const queued = Number(queuedRow?.n ?? 0);
   if (queued <= 0) return { chained: false, queued };
+  if (settings.automation_enabled !== "1") {
+    const campRow = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM projects WHERE status='queued' AND source_type='campaign'"
+    ).first();
+    if (Number(campRow?.n ?? 0) <= 0) return { chained: false, queued };
+  }
   const day = dayKey(nowMs());
   const chain = safeJsonParse(settings.automation_chain, {});
   const count = chain.day === day ? Number(chain.count || 0) : 0;
@@ -8533,6 +8696,8 @@ app.post("/api/projects/:id/restyle", async (c) => {
     if (!brief) return error("Brief de campagne illisible.", 500);
     const out = await createCampaignGeneration(env, { triggerRunner, activeStatuses: ACTIVE_STATUSES }, camp, brief, {
       style: nextStyle,
+      // Changer de style refait tous les talks (ce n'est pas une reprise « talks suivants »).
+      regenerateAll: true,
       platform: project.platform,
       engine: project.engine,
       language: project.language,
@@ -8948,7 +9113,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       minScore: qualityMin > 0 ? qualityMin : void 0
     });
     const created = nowMs();
-    const stmts = append ? [] : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
+    const stmts = append ? [env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND video_url IS NULL").bind(id)] : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
     const outClips = [];
     clips.forEach((cl, i) => {
       const clipId = newId("clip");
@@ -9010,18 +9175,9 @@ function clipRowToClip(clipId, projectId, idx, cl, createdAt) {
     createdAt
   };
 }
-app.post("/api/runner/projects/:id/complete", async (c) => {
-  const id = c.req.param("id");
-  const env = c.env;
-  const row = await runnerProject(env, id);
-  if (!row) return error("Projet introuvable.", 404);
-  const body = await c.req.json().catch(() => ({}));
-  const rendered = Array.isArray(body.clips) ? body.clips : [];
-  const now = nowMs();
+function clipUpsertStatements(env, projectId, rendered, existingByIdx, now) {
   const stmts = [];
   let count = 0;
-  const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?").bind(id).all();
-  const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
   for (const cl of rendered) {
     const idx = int(cl.idx, -1, -1, 1e5);
     const videoUrl = str(cl.videoUrl);
@@ -9038,7 +9194,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
         env.DB.prepare(
           `UPDATE clips SET video_url=?, cover_url=?, render_engine=?, width=?, height=?, duration_sec=?, size_bytes=?
            WHERE project_id=? AND idx=?`
-        ).bind(videoUrl, cover, engine, width, height, durationSec, sizeBytes, id, idx)
+        ).bind(videoUrl, cover, engine, width, height, durationSec, sizeBytes, projectId, idx)
       );
     } else {
       const title = str(cl.title).slice(0, 200) || str(cl.hook).slice(0, 200) || "Clip";
@@ -9050,7 +9206,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           newId("clip"),
-          id,
+          projectId,
           idx,
           title,
           str(cl.hook).slice(0, 300) || title,
@@ -9076,17 +9232,38 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     }
     count++;
   }
+  return { stmts, count };
+}
+app.post("/api/runner/projects/:id/complete", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const body = await c.req.json().catch(() => ({}));
+  const rendered = Array.isArray(body.clips) ? body.clips : [];
+  const now = nowMs();
   const allowEmpty = body.emptyOk === true;
-  if (!count && !allowEmpty) return error("Aucun clip valide \xE0 enregistrer.", 400);
+  const isFinal = body.final === true;
+  const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?").bind(id).all();
+  const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
+  const { stmts, count } = clipUpsertStatements(env, id, rendered, existingByIdx, now);
+  let totalPublished = count;
+  if (!count && !allowEmpty && !isFinal) return error("Aucun clip valide \xE0 enregistrer.", 400);
+  if (isFinal && !count) {
+    const published = await env.DB.prepare("SELECT COUNT(*) AS n FROM clips WHERE project_id = ? AND video_url IS NOT NULL").bind(id).first();
+    totalPublished = Number(published?.n ?? 0);
+    if (!totalPublished && !allowEmpty) return error("Aucun clip valide \xE0 enregistrer.", 400);
+  }
   const rowOptions = safeJsonParse(row.options, {});
   const qualityThreshold2 = body.minScore != null && Number.isFinite(Number(body.minScore)) ? Math.round(Number(body.minScore)) : int(rowOptions.qualityMin, 90, 0, 100);
-  const doneStage = !count && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold2}/100`.slice(0, 120) : "Clips pr\xEAts";
+  const doneStage = totalPublished === 0 && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold2}/100`.slice(0, 120) : "Clips pr\xEAts";
   stmts.push(
     env.DB.prepare(
       "UPDATE projects SET status='done', progress=100, stage=?, error=NULL, lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?"
     ).bind(doneStage, body.durationSec != null ? Number(body.durationSec) : null, now, id)
   );
   await env.DB.batch(stmts);
+  await deleteProjectCheckpoint(env, id);
   if (row.source_type === "campaign" && row.campaign_id) {
     const camp = await env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first();
     if (camp) {
@@ -9150,6 +9327,64 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     }
   }
   return json({ ok: true, clips: count });
+});
+app.get("/api/runner/projects/:id/checkpoint", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const checkpoint = await getProjectCheckpoint(env, id);
+  const campaignClipped = row.source_type === "campaign" && row.campaign_id ? await getCampaignClipped(env, String(row.campaign_id)) : [];
+  return json({ ok: true, checkpoint, campaignClipped });
+});
+app.post("/api/runner/projects/:id/checkpoint", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const body = await c.req.json().catch(() => ({}));
+  const now = nowMs();
+  const prev = await getProjectCheckpoint(env, id);
+  const merged = sanitizeCheckpoint(body.checkpoint, prev);
+  const doneVideo = str(body.doneVideo).slice(0, 200).trim();
+  if (doneVideo && !merged.doneVideos.includes(doneVideo)) merged.doneVideos.push(doneVideo);
+  const rendered = Array.isArray(body.clips) ? body.clips : [];
+  let count = 0;
+  if (rendered.length) {
+    const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?").bind(id).all();
+    const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
+    const up = clipUpsertStatements(env, id, rendered, existingByIdx, now);
+    count = up.count;
+    up.stmts.push(
+      env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?").bind(now + 30 * 60 * 1e3, now, id)
+    );
+    await env.DB.batch(up.stmts);
+  } else {
+    await env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?").bind(now + 30 * 60 * 1e3, now, id).run();
+  }
+  const saved = await saveProjectCheckpoint(env, id, merged);
+  if (doneVideo && row.source_type === "campaign" && row.campaign_id) {
+    await addCampaignClipped(env, String(row.campaign_id), doneVideo);
+  }
+  return json({ ok: true, clips: count, checkpoint: saved });
+});
+app.post("/api/runner/projects/:id/yield", async (c) => {
+  const id = c.req.param("id");
+  const env = c.env;
+  const row = await runnerProject(env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  if (row.status === "done" || row.status === "error") return json({ ok: true, ignored: true, reason: "already-finished" });
+  const body = await c.req.json().catch(() => ({}));
+  const now = nowMs();
+  const pct = body.progress != null && Number.isFinite(Number(body.progress)) ? clamp(Math.round(Number(body.progress)), 0, 99) : clamp(Math.round(Number(row.progress ?? 0)), 0, 99);
+  const stage = str(body.stage).slice(0, 140) || "Suite au prochain passage";
+  await env.DB.prepare(
+    "UPDATE projects SET status='queued', progress=?, stage=?, error=NULL, lease_until=NULL, attempts=0, updated_at=? WHERE id=?"
+  ).bind(pct, stage, now, id).run();
+  if (row.source_type === "campaign" && row.campaign_id) {
+    await env.DB.prepare("UPDATE campaigns SET status='generating', error=NULL, updated_at=? WHERE id=?").bind(now, String(row.campaign_id)).run();
+  }
+  return json({ ok: true, queued: true, stage, progress: pct });
 });
 app.post("/api/runner/projects/:id/fail", async (c) => {
   const id = c.req.param("id");

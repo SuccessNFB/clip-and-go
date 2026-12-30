@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, LOGO_EXT_RE, prepareLogoFile, removeBriefTextBlock, sanitizeFileName } from "../lib/files";
+import { importNextDriveTalks } from "../lib/driveImport";
 import BriefFields, { LANGUAGES, briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import "../components/automation.css";
 import {
@@ -90,6 +91,8 @@ export default function CampaignPage() {
   const [dragOver, setDragOver] = useState(false);
   const [autoActive, setAutoActive] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveMsg, setDriveMsg] = useState("");
 
   const rawInput = useRef<HTMLInputElement>(null);
 
@@ -167,6 +170,13 @@ export default function CampaignPage() {
   const audioFiles = useMemo(() => rawFiles.filter((f) => f.kind === "audio").map((f) => f.name), [rawFiles]);
   const rawVideos = useMemo(() => rawFiles.filter((f) => f.kind === "video"), [rawFiles]);
   const logoName = (form?.logo || "").trim().replace(/^raw\//, "").replace(/^\/+/, "");
+  const driveUrl = useMemo(() => {
+    const b = detail?.campaign.brief;
+    const u = (b?.driveUrl || "").trim();
+    if (u) return u;
+    const fid = (b?.driveFolderId || "").trim();
+    return fid ? `https://drive.google.com/drive/folders/${fid}` : "";
+  }, [detail]);
 
   const onChange = (patch: Partial<BriefForm>) => {
     setForm((f) => (f ? { ...f, ...patch } : f));
@@ -346,6 +356,32 @@ export default function CampaignPage() {
       toast(err instanceof ApiError ? err.message : "Suppression impossible.", "error");
     }
     setBusy("");
+  }
+
+  async function importMoreDriveTalks() {
+    if (!detail || driveBusy || genActive) return;
+    const url = (detail.campaign.brief.driveUrl || "").trim();
+    if (!url) return;
+    setDriveBusy(true);
+    setDriveMsg("Analyse du dossier Drive…");
+    try {
+      const excludeIds = Object.values(detail.campaign.brief.driveFiles || {});
+      const res = await importNextDriveTalks(id, url, excludeIds, (p) => setDriveMsg(p.message), 4);
+      if (!res.imported) {
+        setDriveMsg("Tous les talks de ce dossier Drive sont déjà dans la campagne.");
+        toast("Tous les talks du Drive sont déjà dans la campagne.", "info");
+      } else {
+        const rest = res.remaining > 0 ? ` — ${res.remaining} talk(s) encore dans le Drive` : " — tout le Drive est importé";
+        setDriveMsg(`${res.videos} talk(s) ajouté(s)${rest}.`);
+        toast(`${res.videos} talk(s) du Drive ajouté(s) à la campagne.`, "success");
+        if (res.warnings.length) toast(res.warnings[0], "error");
+        await load();
+      }
+    } catch (e) {
+      setDriveMsg("");
+      toast(e instanceof ApiError ? e.message : (e as Error)?.message || "Import du Drive impossible.", "error");
+    }
+    setDriveBusy(false);
   }
 
   async function generate() {
@@ -771,6 +807,30 @@ export default function CampaignPage() {
                 <span>{RAW_ACCEPT_LEGEND}</span>
               </div>
             </div>
+
+            {driveUrl && (
+              <div className="cf-drive-more">
+                <div className="cf-drive-more-txt">
+                  <b>
+                    <Icon name="folder" size={15} /> Talks du Drive
+                  </b>
+                  <span>
+                    {driveBusy || driveMsg
+                      ? driveMsg || "Analyse du dossier Drive…"
+                      : "Une campagne ne s'arrête pas à 4 talks : ajoutez les talks suivants du dossier Drive (jusqu'à 4 par clic). Ils seront rendus à la suite, par sessions automatiques, sans dépasser le temps de rendu."}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-outline btn-sm"
+                  onClick={() => void importMoreDriveTalks()}
+                  disabled={driveBusy || genActive || Boolean(busy)}
+                >
+                  {driveBusy ? <Spinner size={14} /> : <Icon name="upload" size={14} />}
+                  {driveBusy ? "Import…" : "Importer les talks suivants"}
+                </button>
+              </div>
+            )}
 
             {uploads.length > 0 && (
               <div className="cf-uploads">

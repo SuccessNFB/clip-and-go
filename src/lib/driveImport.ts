@@ -178,30 +178,62 @@ export interface DriveImportOutcome {
   warnings: string[];
 }
 
+export interface NextDriveTalksSelection {
+  entries: DriveEntry[];
+  /** Talks principaux du Drive pas encore dans la campagne (avant prélèvement du lot). */
+  remaining: number;
+  /** Talks principaux encore dans le Drive après ce lot. */
+  remainingAfter: number;
+}
+
 /**
- * Analyse le dossier puis importe les fichiers utiles dans la campagne (plafonnés par rôle,
- * les plus légers d'abord, pour qu'un très grand dossier reste lançable). Un fichier en échec
- * n'arrête pas les autres : son message est ajouté aux avertissements.
+ * Choisit les talks suivants du Drive : vidéos à clipper (rôle auto) absentes de la campagne,
+ * dans l'ordre du dossier Drive, sans les copies d'un talk déjà importé (même nom + même taille).
+ * Un lot = jusqu'à `max` talks (4 par défaut, la capacité d'une session de rendu).
  */
-export async function importDriveIntoCampaign(
-  campaignId: string,
-  url: string,
-  onProgress?: (p: DriveImportProgress) => void,
-): Promise<DriveImportOutcome> {
-  onProgress?.({ message: "Analyse du dossier Drive…", pct: 0 });
-  // Scan frais au lancement : un fichier ajouté au Drive depuis le dernier message est bien vu.
-  const { drive } = await api.drive.scan(url, { fresh: true });
-  const selection = selectDriveImportEntries(drive);
-  const list = selection.entries;
-  if (!list.length) {
-    throw new Error(
-      "Le dossier Drive ne contient aucun fichier exploitable (vidéos, briefs, logo, musique). Les photos de référence ne sont pas importées.",
-    );
+export function selectNextDriveTalks(
+  drive: DriveScan,
+  excludeIds: Iterable<string>,
+  max = DRIVE_IMPORT_CAPS.auto,
+): NextDriveTalksSelection {
+  const exclude = new Set<string>();
+  for (const id of excludeIds) if (id) exclude.add(String(id));
+  const order = new Map(drive.entries.map((e, i) => [e.id, i]));
+  const seen = new Set<string>();
+  for (const e of drive.entries) {
+    if (!exclude.has(e.id)) continue;
+    if (e.role === "auto" && e.kind === "video") {
+      seen.add(`${driveDedupeKey(e.name)}:${e.size == null ? "x" : e.size}`);
+    }
   }
+  const candidates: DriveEntry[] = [];
+  const ordered = [...drive.entries].sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  for (const e of ordered) {
+    if (!(e.importable && e.folder && e.role === "auto" && e.kind === "video")) continue;
+    if (exclude.has(e.id)) continue;
+    const key = `${driveDedupeKey(e.name)}:${e.size == null ? "x" : e.size}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push(e);
+  }
+  const limit = Math.max(1, Math.floor(Number(max) || DRIVE_IMPORT_CAPS.auto));
+  const keep = candidates.slice(0, limit);
+  return { entries: keep, remaining: candidates.length, remainingAfter: Math.max(0, candidates.length - keep.length) };
+}
+
+/** Importe une liste de fichiers Drive (un par un, avec reprise au morceau suivant). */
+async function importDriveEntries(
+  campaignId: string,
+  drive: DriveScan,
+  list: DriveEntry[],
+  onProgress?: (p: DriveImportProgress) => void,
+  initialWarnings: string[] = [],
+): Promise<{ imported: number; videos: number; names: string[]; warnings: string[]; firstError: string }> {
   let imported = 0;
   let videos = 0;
   let firstError = "";
-  const warnings: string[] = [...selection.warnings];
+  const names: string[] = [];
+  const warnings: string[] = [...initialWarnings];
 
   for (let i = 0; i < list.length; i++) {
     const entry = list[i];
@@ -240,6 +272,7 @@ export async function importDriveIntoCampaign(
       }
       if (!ok) throw new Error("fichier trop long à importer, réessayez");
       imported++;
+      names.push(entry.exportName);
       if (entry.kind === "video") videos++;
       onProgress?.({
         message: `Import du Drive : ${entry.exportName} (${i + 1}/${list.length})…`,
@@ -253,9 +286,73 @@ export async function importDriveIntoCampaign(
       warnings.push(msg);
     }
   }
+  return { imported, videos, names, warnings, firstError };
+}
 
-  if (!imported) {
-    throw new Error(firstError || "Aucun fichier du Drive n'a pu être importé.");
+/**
+ * Analyse le dossier puis importe les fichiers utiles dans la campagne (plafonnés par rôle,
+ * les plus légers d'abord, pour qu'un très grand dossier reste lançable). Un fichier en échec
+ * n'arrête pas les autres : son message est ajouté aux avertissements.
+ */
+export async function importDriveIntoCampaign(
+  campaignId: string,
+  url: string,
+  onProgress?: (p: DriveImportProgress) => void,
+): Promise<DriveImportOutcome> {
+  onProgress?.({ message: "Analyse du dossier Drive…", pct: 0 });
+  // Scan frais au lancement : un fichier ajouté au Drive depuis le dernier message est bien vu.
+  const { drive } = await api.drive.scan(url, { fresh: true });
+  const selection = selectDriveImportEntries(drive);
+  const list = selection.entries;
+  if (!list.length) {
+    throw new Error(
+      "Le dossier Drive ne contient aucun fichier exploitable (vidéos, briefs, logo, musique). Les photos de référence ne sont pas importées.",
+    );
   }
-  return { scan: drive, imported, videos, warnings };
+  const out = await importDriveEntries(campaignId, drive, list, onProgress, selection.warnings);
+  if (!out.imported) {
+    throw new Error(out.firstError || "Aucun fichier du Drive n'a pu être importé.");
+  }
+  return { scan: drive, imported: out.imported, videos: out.videos, warnings: out.warnings };
+}
+
+export interface DriveNextImportOutcome extends DriveImportOutcome {
+  names: string[];
+  /** Talks principaux encore dans le Drive après ce lot. */
+  remaining: number;
+  /** Talks principaux restants avant ce lot (0 = tout est déjà dans la campagne). */
+  remainingBefore: number;
+}
+
+/**
+ * Talks suivants : analyse le Drive, écarte les talks déjà présents dans la campagne (ids Drive
+ * de `excludeIds`), puis importe les prochains talks du dossier (jusqu'à `max`, 4 par défaut).
+ * Recliquer ajoute le lot suivant : une campagne n'est plus limitée à ses 4 premiers talks.
+ */
+export async function importNextDriveTalks(
+  campaignId: string,
+  url: string,
+  excludeIds: Iterable<string>,
+  onProgress?: (p: DriveImportProgress) => void,
+  max = DRIVE_IMPORT_CAPS.auto,
+): Promise<DriveNextImportOutcome> {
+  onProgress?.({ message: "Analyse du dossier Drive…", pct: 0 });
+  const { drive } = await api.drive.scan(url, { fresh: true });
+  const selection = selectNextDriveTalks(drive, excludeIds, max);
+  if (!selection.entries.length) {
+    return { scan: drive, imported: 0, videos: 0, names: [], warnings: [], remaining: 0, remainingBefore: selection.remaining };
+  }
+  const out = await importDriveEntries(campaignId, drive, selection.entries, onProgress, []);
+  if (!out.imported) {
+    throw new Error(out.firstError || "Aucun talk du Drive n'a pu être importé.");
+  }
+  return {
+    scan: drive,
+    imported: out.imported,
+    videos: out.videos,
+    names: out.names,
+    warnings: out.warnings,
+    remaining: selection.remainingAfter,
+    remainingBefore: selection.remaining,
+  };
 }

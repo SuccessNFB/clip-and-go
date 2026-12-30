@@ -3177,6 +3177,36 @@ select {
   gap: 8px;
   margin-top: 10px;
 }
+.cf-drive-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--line, #d9c8b4);
+  border-radius: 12px;
+  background: var(--cream-2, #fbf6ef);
+}
+.cf-drive-more-txt {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.cf-drive-more-txt b {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.cf-drive-more-txt span {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
 .cf-upload {
   display: flex;
   align-items: center;

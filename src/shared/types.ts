@@ -751,6 +751,8 @@ export interface CampaignGenerateOptions {
   qualityMin?: number;
   /** Réservé à l'agent automatique quotidien. */
   auto?: boolean;
+  /** "Changer de style" : refait tous les talks, même ceux qui ont déjà leurs clips. */
+  regenerateAll?: boolean;
 }
 
 /** État conservé entre les tours de la conversation avec Clipio. */

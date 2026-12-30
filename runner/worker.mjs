@@ -730,7 +730,7 @@ async function processJob(project) {
 // campagne, servis par l'API du Worker depuis le stockage privé (D1 + KV).
 // ---------------------------------------------------------------------------
 
-async function materializeCampaignFiles(campaign, campDir, { skipVideo = false } = {}) {
+async function materializeCampaignFiles(campaign, campDir, { skipVideo = false, skipNames = null } = {}) {
   const list = await api(`/api/runner/campaigns/${campaign.id}/files`, { allowFail: true });
   const files = Array.isArray(list?.files) ? list.files : [];
   const rawDir = path.join(campDir, "raw");
@@ -739,6 +739,11 @@ async function materializeCampaignFiles(campaign, campDir, { skipVideo = false }
     if (f.folder !== "raw") continue;
     // Montage depuis un lien : on ne télécharge que les assets utiles (logo, musique…), pas les vidéos raw/.
     if (skipVideo && f.kind === "video") continue;
+    // Reprise multi-sessions : les talks déjà clippés ne sont pas retéléchargés.
+    if (f.kind === "video" && skipNames && skipNames.has(f.name)) {
+      log(`raw/${f.name} déjà traité — non retéléchargé`);
+      continue;
+    }
     const chunks = Number(f.chunkCount || 0);
     if (!chunks) continue;
     const dest = path.join(rawDir, f.name);
@@ -795,7 +800,19 @@ async function processCampaignJob(project) {
     // Montage depuis un lien (YouTube, TikTok, Instagram, .mp4) : le moteur télécharge la vidéo
     // et applique le brief, le logo et les options du projet. Sans lien : vidéos raw/ habituelles.
     const linkedUrl = /^https?:\/\//i.test(String(project.sourceUrl || "")) ? String(project.sourceUrl) : "";
-    await materializeCampaignFiles(campaign, campDir, { skipVideo: Boolean(linkedUrl) });
+    // Reprise multi-sessions : point de reprise du projet + talks déjà clippés dans la campagne
+    // (toutes générations confondues) pour ne jamais refaire un talk déjà traité.
+    const cpRes = await api(`/api/runner/projects/${id}/checkpoint`, { allowFail: true }).catch(() => null);
+    const savedCp = cpRes?.checkpoint && typeof cpRes.checkpoint === "object" ? cpRes.checkpoint : {};
+    const skipClipped = project.options?.skipClipped !== false && !linkedUrl;
+    const doneSet = new Set();
+    for (const n of Array.isArray(savedCp.doneVideos) ? savedCp.doneVideos : []) {
+      if (typeof n === "string" && n) doneSet.add(n);
+    }
+    if (skipClipped && Array.isArray(cpRes?.campaignClipped)) {
+      for (const n of cpRes.campaignClipped) if (typeof n === "string" && n) doneSet.add(n);
+    }
+    await materializeCampaignFiles(campaign, campDir, { skipVideo: Boolean(linkedUrl), skipNames: linkedUrl ? null : doneSet });
     let rawVideos;
     if (linkedUrl) {
       await progress(id, "downloading", 6, "Téléchargement de la vidéo depuis le lien", 1800);
@@ -836,26 +853,77 @@ async function processCampaignJob(project) {
     const logoDataUrl = null;
     if (brief.logo) log(`logo « ${brief.logo} » conservé dans le projet, non incrusté (clips sans filigrane)`);
 
-    const rendered = [];
-    let idxOffset = 0;
-    let totalClips = 0;
-    let anyCut = false;
+    let idxOffset = Math.max(0, Math.round(Number(savedCp.nextIdx) || 0));
+    let publishedClips = Math.max(0, Math.round(Number(savedCp.totalClips) || 0));
+    let anyCut = savedCp.anyCut === true;
     let lastError = null;
-    let qualityEmpty = null;
-    let firstDuration = 0;
-    const transcriptSources = [];
+    let qualityEmpty =
+      savedCp.qualityEmpty && typeof savedCp.qualityEmpty === "object"
+        ? {
+            minScore: Number(savedCp.qualityEmpty.minScore) || 90,
+            raws: Math.max(0, Math.round(Number(savedCp.qualityEmpty.raws) || 0)),
+          }
+        : null;
+    let firstDuration = Number(savedCp.firstDuration) || 0;
+    const sessions = Math.max(0, Math.round(Number(savedCp.sessions) || 0)) + 1;
+    const transcriptSources = Array.isArray(savedCp.transcriptSources) ? [...savedCp.transcriptSources] : [];
     // Rushes ignorés (sans audio, illisibles, trop longs…) : tracés dans le manifeste privé.
-    const skippedRaw = [];
+    const skippedRaw = Array.isArray(savedCp.skippedRaw) ? [...savedCp.skippedRaw] : [];
+    const inventory = Array.isArray(savedCp.inventory) ? [...savedCp.inventory] : [];
+    // Détail par clip (manifeste) conservé entre les sessions.
+    const clipMetas = Array.isArray(savedCp.clipMetas) ? [...savedCp.clipMetas] : [];
     // Classement des vidéos (import Drive ou noms CTA / B-roll) : chaque vidéo est ouverte
     // (probe puis transcription) ; CTA et B-roll sont mis de côté pour le mixage.
     const brollAssets = [];
     // Plusieurs CTA : un CTA différent est ajouté à la fin de chaque clip (rotation).
     const ctaAssets = [];
-    const inventory = [];
+    let yielded = false;
+    let lastTalkMs = 0;
+    const sessionStartedAt = workerState.startedAt || Date.now();
+    const likelyMain = (name) => {
+      const fd = Boolean(brief.driveFiles && Object.prototype.hasOwnProperty.call(brief.driveFiles, name));
+      return resolveVideoRole(name, brief.mediaRoles, fd) === "auto";
+    };
+    const remainingMains = rawVideos.filter((r) => !doneSet.has(r.name) && likelyMain(r.name)).length;
+    const mainTotal = Math.max(1, doneSet.size + remainingMains);
+    const checkpointFields = () => ({
+      doneVideos: [...doneSet],
+      nextIdx: idxOffset,
+      totalClips: publishedClips,
+      inventory,
+      skippedRaw,
+      transcriptSources,
+      clipMetas,
+      firstDuration,
+      anyCut,
+      qualityEmpty,
+      sessions,
+    });
+    const saveCheckpoint = async (extra = {}) => {
+      await api(`/api/runner/projects/${id}/checkpoint`, {
+        method: "POST",
+        body: {
+          ...(extra.doneVideo ? { doneVideo: extra.doneVideo } : {}),
+          ...(extra.clips ? { clips: extra.clips } : {}),
+          checkpoint: checkpointFields(),
+        },
+      });
+    };
+    const markVideoDone = async (name) => {
+      if (doneSet.has(name)) return;
+      doneSet.add(name);
+      await saveCheckpoint({ doneVideo: name }).catch((e) => log("checkpoint non enregistré", e.message));
+    };
 
     // Toutes les vidéos du projet sont traitées, sans plafond (ni 4 vidéos, ni 10 clips).
+    // Si la session de rendu (sandbox 40 min) arrive à son terme, le talk suivant est reporté :
+    // sortie propre (/yield) puis nouvelle session enchaînée sur le même projet.
     for (let vi = 0; vi < rawVideos.length; vi++) {
       const raw = rawVideos[vi];
+      if (doneSet.has(raw.name)) {
+        log(`raw/${raw.name} : déjà traité (reprise) — ignoré`);
+        continue;
+      }
       let meta;
       try {
         meta = await probe(raw.path);
@@ -863,6 +931,7 @@ async function processCampaignJob(project) {
         lastError = new Error(`raw/${raw.name} illisible : ${e.message}`);
         log(lastError.message);
         skippedRaw.push({ file: raw.name, reason: "illisible" });
+        await markVideoDone(raw.name);
         continue;
       }
       if (!firstDuration) firstDuration = meta.duration;
@@ -871,6 +940,7 @@ async function processCampaignJob(project) {
         lastError = new UserError(`Vidéo raw/${raw.name} trop longue (${fmtDur(meta.duration)}). Limite : ${MAX_SOURCE_MIN} minutes.`);
         log(lastError.message);
         skippedRaw.push({ file: raw.name, reason: "trop longue" });
+        await markVideoDone(raw.name);
         continue;
       }
       // Rôle déclaré pour les fichiers du Drive (brief.mediaRoles / brief.driveFiles) : CTA et B-roll
@@ -921,16 +991,33 @@ async function processCampaignJob(project) {
           log(lastError.message);
           skippedRaw.push({ file: raw.name, reason: "sans piste audio" });
           inventory.push({ file: raw.name, role: "auto", use: "ignoré (sans audio)", ...briefMeta });
+          await markVideoDone(raw.name);
         }
         continue;
       }
 
-      // Progression monotone : chaque vidéo occupe sa propre plage (10 → 92 %).
-      const nVideos = Math.max(1, rawVideos.length);
-      const slot = 82 / nVideos;
-      const vBase = 10 + vi * slot;
-      const vPct = (frac) => Math.min(94, Math.round(vBase + slot * frac));
-      await progress(id, "transcribing", vPct(0.05), `Transcription Whisper • raw/${raw.name}`, 1800, meta.duration);
+      // Temps de rendu : ne jamais dépasser la session (sandbox 40 min, budget worker 35 min).
+      // On arrête proprement avant un talk qui ne tiendrait pas dans le temps restant.
+      const elapsedMs = Date.now() - sessionStartedAt;
+      const remainingMs = MAX_RUN_SECONDS > 0 ? MAX_RUN_SECONDS * 1000 - elapsedMs : Infinity;
+      // Avant le premier talk, réserve prudente (téléchargement des assets déjà fait) ;
+      // ensuite, on se fie à la durée réelle du talk précédent (+ 8 %).
+      const firstTalkReserveMs = Math.max(
+        60 * 1000,
+        Math.min(8 * 60 * 1000, MAX_RUN_SECONDS > 0 ? MAX_RUN_SECONDS * 1000 * 0.4 : 8 * 60 * 1000),
+      );
+      const estNextMs = lastTalkMs > 0 ? Math.round(lastTalkMs * 1.08) : firstTalkReserveMs;
+      if (remainingMs < Math.max(estNextMs, 60 * 1000)) {
+        yielded = true;
+        log(`temps de session presque écoulé (${Math.round(elapsedMs / 1000)} s) — talk raw/${raw.name} reporté à la session suivante`);
+        break;
+      }
+      const talkStartAt = Date.now();
+      // Progression globale de la campagne (tient compte des talks déjà faits aux sessions précédentes).
+      const talkNo = Math.min(mainTotal, doneSet.size + 1);
+      const talkBase = (frac) =>
+        Math.min(94, Math.max(9, Math.round(8 + (80 * Math.min(mainTotal, doneSet.size + frac)) / mainTotal)));
+      await progress(id, "transcribing", talkBase(0.05), `Talk ${talkNo}/${mainTotal} • Transcription Whisper • raw/${raw.name}`, 1800, meta.duration);
 
       // 3. Sous-titres : WhisperX si disponible (hors sandbox locale), sinon Whisper local
       // faster-whisper (sandbox), sinon repli API (Workers AI / Whisper).
@@ -940,7 +1027,7 @@ async function processCampaignJob(project) {
       if (!localOnly) words = await transcribeWithWhisperX(raw.path, dir, brief.language, (m) => log(m));
       if (!words || words.length < 8) {
         const audioChunks = await extractAudioChunks(raw.path, meta, dir, id);
-        words = await transcribeAll(project, audioChunks, { from: vPct(0.05), to: vPct(0.33) });
+        words = await transcribeAll(project, audioChunks, { from: talkBase(0.06), to: talkBase(0.25) });
         transcriptSource = lastTranscriptEngine === "local" ? "whisper-local" : "workers-ai";
       }
       if (!words || words.length < 12) {
@@ -954,6 +1041,7 @@ async function processCampaignJob(project) {
           log(lastError.message);
           skippedRaw.push({ file: raw.name, reason: "pas assez de parole" });
           inventory.push({ file: raw.name, role: "auto", use: "ignoré (pas assez de parole)", ...briefMeta, transcript: transcriptSource });
+          await markVideoDone(raw.name);
         }
         continue;
       }
@@ -972,7 +1060,7 @@ async function processCampaignJob(project) {
       if (brief.cutSilences) {
         plan = buildCutPlan(words, meta.duration);
         if (plan.applied) {
-          await progress(id, "analyzing", vPct(0.35), "Coupe des passages vides (silences)", 1200, meta.duration);
+          await progress(id, "analyzing", talkBase(0.28), `Talk ${talkNo}/${mainTotal} • Coupe des passages vides (silences)`, 1200, meta.duration);
           try {
             const cutOut = path.join(dir, `cut-${Date.now().toString(36)}.mp4`);
             await applyCutPlan({ source: raw.path, plan, out: cutOut, log: (m) => log(m) });
@@ -1000,16 +1088,17 @@ async function processCampaignJob(project) {
       const utterances = buildUtterances(words);
       if (!utterances.length) {
         lastError = new UserError(`Transcription vide pour raw/${raw.name}.`);
+        await markVideoDone(raw.name);
         continue;
       }
-      await progress(id, "analyzing", vPct(0.45), `Analyse de ${utterances.length} phrases • brief de campagne appliqué`, 900, meta.duration);
+      await progress(id, "analyzing", talkBase(0.32), `Talk ${talkNo}/${mainTotal} • Analyse de ${utterances.length} phrases`, 900, meta.duration);
       const analysis = await api(`/api/runner/projects/${id}/analyze`, {
         method: "POST",
         body: {
           duration: meta.duration,
           utterances,
           words: words.map((w) => ({ w: w.w, s: w.s, e: w.e })),
-          append: totalClips > 0,
+          append: idxOffset > 0,
           idxOffset,
           brief: { name: brief.name, notes: brief.notes, cpm: brief.cpm, geo: brief.geo, tags: brief.tags, forbidden: brief.forbidden, accounts: brief.accounts, strict: brief.strict },
         },
@@ -1025,17 +1114,19 @@ async function processCampaignJob(project) {
           log(`aucun clip retenu pour raw/${raw.name}`);
         }
         if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
+        lastTalkMs = Date.now() - talkStartAt;
+        await markVideoDone(raw.name);
         continue;
       }
       idxOffset += clips.length;
-      totalClips += clips.length;
       log(`analyse ${raw.name} : ${clips.length} clip(s) (source=${analysis.source}) — scores ${clips.map((c) => c.score).join(", ")}`);
+      const talkRendered = [];
 
       for (let ci = 0; ci < clips.length; ci++) {
         const clip = clips[ci];
         const dur = Math.max(1, Number(clip.endSec) - Number(clip.startSec));
-        const pct = vPct(0.5 + (0.42 * (ci + 1)) / Math.max(1, clips.length));
-        await progress(id, "rendering", pct, `Rendu du clip ${rendered.length + 1} • score ${clip.score}/100 • ${String(clip.title).slice(0, 40)}`, 1800);
+        const pct = talkBase(0.36 + (0.56 * (ci + 1)) / Math.max(1, clips.length));
+        await progress(id, "rendering", pct, `Talk ${talkNo}/${mainTotal} • Rendu du clip ${talkRendered.length + 1} • score ${clip.score}/100 • ${String(clip.title).slice(0, 40)}`, 1800);
         try {
           // Variété d'un clip à l'autre : la musique et le CTA tournent dans leurs pools respectifs.
           const musicForClip = pickRotating(musicItems, clip.idx);
@@ -1067,7 +1158,7 @@ async function processCampaignJob(project) {
             mix: { broll: brollAssets, cta: ctaForClip },
             log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
           });
-          rendered.push({
+          talkRendered.push({
             ...res,
             musicName: musicForClip?.name || null,
             ctaName: res.cta && ctaForClip ? ctaForClip.name : null,
@@ -1094,27 +1185,79 @@ async function processCampaignJob(project) {
         }
       }
       if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
+      if (talkRendered.length) {
+        await progress(id, "rendering", talkBase(0.98), `Talk ${talkNo}/${mainTotal} • Publication de ${talkRendered.length} clip(s)`, 1200);
+        const urls = await publishAssets(project, talkRendered, (m) => log(m));
+        for (const r of talkRendered) {
+          await rm(r.finalPath, { force: true }).catch(() => {});
+          await rm(r.coverPath, { force: true }).catch(() => {});
+        }
+        const urlByIdx = new Map(urls.map((u) => [u.idx, u]));
+        const payload = talkRendered.map((r) => {
+          const u = urlByIdx.get(r.idx) || {};
+          return {
+            idx: r.idx,
+            videoUrl: u.videoUrl,
+            coverUrl: u.coverUrl,
+            renderEngine: r.engine,
+            width: r.width || 2160,
+            height: r.height || 3840,
+            durationSec: r.durationSec,
+            sizeBytes: r.sizeBytes,
+            title: r.title,
+            hook: r.hook,
+            description: r.description,
+            caption: r.caption,
+            hashtags: r.hashtags,
+            quote: r.quote,
+            reason: r.reason,
+            startSec: r.startSec,
+            endSec: r.endSec,
+            score: r.score,
+          };
+        });
+        for (const r of talkRendered) {
+          clipMetas.push({
+            idx: r.idx,
+            engine: r.engine || "remotion",
+            layout: r.layout || null,
+            width: r.width || 2160,
+            height: r.height || 3840,
+            durationSec: r.durationSec,
+            overlayScale: r.overlayScale ?? null,
+            broll: Number(r.broll) || 0,
+            cta: Boolean(r.cta),
+            ctaName: r.ctaName || null,
+            musicName: r.musicName || null,
+          });
+        }
+        publishedClips += talkRendered.length;
+        doneSet.add(raw.name);
+        // Les clips du talk sont publiés et le point de reprise enregistré dans le même appel :
+        // si la sandbox s'arrête ensuite, aucun clip n'est perdu.
+        await saveCheckpoint({ doneVideo: raw.name, clips: payload });
+        log(`talk raw/${raw.name} : ${talkRendered.length} clip(s) publié(s) — total ${publishedClips} clip(s), ${doneSet.size}/${mainTotal} talk(s)`);
+        lastTalkMs = Date.now() - talkStartAt;
+        await rm(raw.path, { force: true }).catch(() => {});
+      } else if (clips.length) {
+        // Analyse avec clips mais aucun rendu réussi : talk non marqué, retenté plus tard.
+        log(`talk raw/${raw.name} : aucun clip rendu — talk laissé pour une prochaine session`);
+      }
     }
 
-    if (!rendered.length && totalClips === 0 && qualityEmpty) {
-      // Seuil qualité (90 par défaut) : aucun clip ne passe → projet terminé proprement, rien n'est publié.
-      const threshold = qualityEmpty.minScore;
-      log(`aucun clip au-dessus de ${threshold}/100 sur ${qualityEmpty.raws} vidéo(s) — rien publié`);
-      await api(`/api/runner/projects/${id}/complete`, {
-        method: "POST",
-        body: {
-          durationSec: firstDuration || null,
-          clips: [],
-          emptyOk: true,
-          minScore: threshold,
-          meta: { quality: { minScore: threshold, retained: 0, filteredRaws: qualityEmpty.raws } },
-        },
-      });
-      return;
+    if (yielded) {
+      // Session presque à son terme (sandbox 40 min) : sortie propre, le projet repasse en file
+      // et une nouvelle session reprend au talk suivant (mêmes clips déjà publiés).
+      const doneCount = doneSet.size;
+      const pct = Math.min(96, Math.max(9, Math.round(8 + (80 * Math.min(mainTotal, doneCount)) / mainTotal)));
+      const stage = `Suite au prochain passage — ${Math.min(doneCount, mainTotal)}/${mainTotal} talk(s) traité(s), ${publishedClips} clip(s) prêt(s)`;
+      log(`session terminée avant la fin de la campagne (${doneCount}/${mainTotal} talk(s), ${publishedClips} clip(s) publié(s)) — reprise à la session suivante`);
+      await api(`/api/runner/projects/${id}/yield`, { method: "POST", body: { stage, progress: pct } });
+      return "partial";
     }
 
-    if (!rendered.length) {
-      const hasMain = inventory.some((x) => x.use === "clips");
+    const hasMain = inventory.some((x) => x.use === "clips");
+    if (!publishedClips && !qualityEmpty) {
       throw new Error(
         hasMain
           ? `Aucun clip n'a pu être rendu. ${lastError ? String(lastError.message).slice(0, 300) : ""}`
@@ -1122,36 +1265,21 @@ async function processCampaignJob(project) {
       );
     }
 
-    await progress(id, "rendering", 93, `Publication de ${rendered.length} clip(s) prêts à poster`, 1200);
-    const urls = await publishAssets(project, rendered, (m) => log(m));
-    for (const r of rendered) {
-      await rm(r.finalPath, { force: true }).catch(() => {});
-      await rm(r.coverPath, { force: true }).catch(() => {});
+    const qualityThreshold = qualityEmpty?.minScore || Number(project.options?.qualityMin) || 90;
+    if (!publishedClips) {
+      log(`aucun clip au-dessus de ${qualityThreshold}/100 sur ${qualityEmpty.raws} vidéo(s) — rien publié`);
     }
-    const urlByIdx = new Map(urls.map((u) => [u.idx, u]));
-    const payload = rendered.map((r) => {
-      const u = urlByIdx.get(r.idx) || {};
-      return {
-        idx: r.idx,
-        videoUrl: u.videoUrl,
-        coverUrl: u.coverUrl,
-        renderEngine: r.engine,
-        width: r.width || 2160,
-        height: r.height || 3840,
-        durationSec: r.durationSec,
-        sizeBytes: r.sizeBytes,
-        title: r.title,
-        hook: r.hook,
-        description: r.description,
-        caption: r.caption,
-        hashtags: r.hashtags,
-        quote: r.quote,
-        reason: r.reason,
-        startSec: r.startSec,
-        endSec: r.endSec,
-        score: r.score,
-      };
+    const inventoryUnique = inventory.filter((x, i, all) => {
+      const file = x && typeof x === "object" ? x.file : null;
+      return !file || all.findIndex((y) => y && typeof y === "object" && y.file === file) === i;
     });
+    await progress(
+      id,
+      "rendering",
+      96,
+      publishedClips ? `Finalisation • ${publishedClips} clip(s) publié(s)` : "Finalisation",
+      1200,
+    );
     const metaInfo = {
       readOnly: ["brief.json", "raw/"],
       // Campagne stricte : preuve de conformité anti-IA enregistrée dans le manifeste privé.
@@ -1181,37 +1309,46 @@ async function processCampaignJob(project) {
       sourceUrl: linkedUrl || null,
       // Dossier Drive + inventaire des vidéos ouvertes (rôle de chacune) + mixage appliqué.
       drive: brief.driveUrl || null,
-      inventory,
+      sessions,
+      quality: { minScore: qualityThreshold, retained: publishedClips, filteredRaws: qualityEmpty?.raws || 0 },
+      inventory: inventoryUnique,
       mixing: {
         broll: brollAssets.map((b) => b.name),
         ctas: ctaAssets.map((c) => c.name),
         cta: ctaAssets[0]?.name || null,
         musics: musicItems.map((m) => m.name),
         // Détail par clip : quel CTA et quelle musique ont été appliqués (rotation).
-        byClip: rendered.map((r) => ({ idx: r.idx, cta: r.ctaName || null, music: r.musicName || null })),
-        clipsWithBroll: rendered.filter((r) => r.broll > 0).length,
-        clipsWithCta: rendered.filter((r) => r.cta).length,
+        byClip: clipMetas.map((c) => ({ idx: c.idx, cta: c.ctaName || null, music: c.musicName || null })),
+        clipsWithBroll: clipMetas.filter((c) => c.broll > 0).length,
+        clipsWithCta: clipMetas.filter((c) => c.cta).length,
       },
       graphics: {
-        engine: rendered[0]?.engine || null,
-        engines: rendered.map((r) => r.engine),
-        remotion4k: rendered.some((r) => r.engine === "remotion"),
-        overlayScale: rendered.map((r) => r.overlayScale ?? null),
-        clips: rendered.map((r) => ({
-          idx: r.idx,
-          engine: r.engine,
-          layout: r.layout || null,
-          width: r.width || 2160,
-          height: r.height || 3840,
-          durationSec: r.durationSec,
+        engine: clipMetas[0]?.engine || null,
+        engines: clipMetas.map((c) => c.engine),
+        remotion4k: clipMetas.some((c) => c.engine === "remotion"),
+        overlayScale: clipMetas.map((c) => c.overlayScale ?? null),
+        clips: clipMetas.map((c) => ({
+          idx: c.idx,
+          engine: c.engine,
+          layout: c.layout || null,
+          width: c.width || 2160,
+          height: c.height || 3840,
+          durationSec: c.durationSec,
         })),
       },
     };
     await api(`/api/runner/projects/${id}/complete`, {
       method: "POST",
-      body: { durationSec: firstDuration || null, clips: payload, meta: metaInfo },
+      body: {
+        durationSec: firstDuration || null,
+        clips: [],
+        final: true,
+        emptyOk: !publishedClips && Boolean(qualityEmpty),
+        minScore: qualityThreshold,
+        meta: metaInfo,
+      },
     });
-    log(`campagne ${campaign.slug} terminée : ${rendered.length} clip(s) — audio original`);
+    log(`campagne ${campaign.slug} terminée : ${publishedClips} clip(s) — audio original (${sessions} session(s))`);
   } catch (e) {
     const outcome = await handleJobFailure(id, e, "campagne");
     if (outcome) return outcome;
@@ -1287,6 +1424,10 @@ export async function startWorker() {
         }
         if (outcome === "fresh-sandbox") {
           log("projet relancé sur une sandbox fraîche — arrêt de l'ancienne sandbox");
+          break;
+        }
+        if (outcome === "partial") {
+          log("campagne mise en pause (talks suivants) — reprise dans une nouvelle session");
           break;
         }
         continue;
