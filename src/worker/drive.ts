@@ -18,8 +18,8 @@ const DRIVE_UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36";
 const FOLDER_MIME = "application/vnd.google-apps.folder";
 export const GDOC_MIME = "application/vnd.google-apps.document";
-const MAX_SCAN_DEPTH = 6;
-const MAX_SCAN_FILES = 400;
+const MAX_SCAN_DEPTH = 8;
+const MAX_SCAN_FILES = 2500;
 
 const VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
 const IMAGE_EXT = ["jpg", "jpeg", "png", "webp", "gif"];
@@ -33,6 +33,12 @@ const MAX_CHUNKS = 4096;
 const CTA_RE = /(?:^|[^a-z])(cta|call[\s_-]*to[\s_-]*action|appel[\s_-]*a[\s_-]*l[\s_-]*action|outro|end[\s_-]*screen|end[\s_-]*card|endcard)(?:[^a-z]|$)/;
 const BROLL_RE = /(?:^|[^a-z])(b[\s_-]?rolls?|brolls?|cutaways?|inserts?|illustrations?|plans?[\s_-]*de[\s_-]*coupe)(?:[^a-z]|$)/;
 const LOGO_RE = /(?:^|[^a-z])(logos?|watermarks?|filigranes?|brand|marque)(?:[^a-z]|$)/;
+// Dossier de musiques : les vidéos qu'il contient (clips musicaux, montages sonores) sont des
+// musiques, jamais des vidéos à clipper.
+const MUSIC_DIR_RE = /(?:^|[^a-z])(?:musiques?|musics?)(?:[^a-z]|$)/;
+// Dossiers de ressources (B-rolls, musiques, photos) : visités après les autres pour que les
+// vidéos à clipper soient trouvées même si le dossier dépasse la limite de fichiers.
+const RESOURCE_DIR_RE = /(?:^|[^a-z])(?:ressources?|resources?|b[\s_-]?rolls?|musiques?|musics?|photos?)(?:[^a-z]|$)/;
 
 export class DriveError extends Error {
   constructor(message: string) {
@@ -221,6 +227,10 @@ function extOf(name: string): string {
   return m ? m[1] : "";
 }
 
+function folderRank(name: string): number {
+  return RESOURCE_DIR_RE.test(normalizeForMatch(name)) ? 1 : 0;
+}
+
 function kindOf(name: string, mime: string): DriveEntry["kind"] {
   if (mime === GDOC_MIME) return "doc";
   const ext = extOf(name);
@@ -242,6 +252,7 @@ export function classifyDriveRole(
   if (kind === "video") {
     if (CTA_RE.test(nameText) || CTA_RE.test(pathText)) return "cta";
     if (BROLL_RE.test(nameText) || BROLL_RE.test(pathText)) return "broll";
+    if (MUSIC_DIR_RE.test(pathText)) return "music";
     return "auto";
   }
   if (kind === "audio") return "music";
@@ -390,11 +401,11 @@ export async function scanDriveFolder(url: string, opts: ScanOptions = {}): Prom
         return;
       }
     }
+    // Fichiers du dossier d'abord, puis sous-dossiers (dossiers de ressources en dernier).
+    const folders: DriveRow[] = [];
     for (const row of rows) {
-      const childPath = relPath ? `${relPath}/${row.name}` : row.name;
       if (row.mime === FOLDER_MIME) {
-        if (depth < maxDepth) await walk(row.id, childPath, depth + 1);
-        else warnings.push(`Sous-dossier « ${childPath} » ignoré (trop profond).`);
+        folders.push(row);
         continue;
       }
       if (entries.length >= maxFiles) {
@@ -402,6 +413,12 @@ export async function scanDriveFolder(url: string, opts: ScanOptions = {}): Prom
         continue;
       }
       entries.push(buildEntry(row, relPath, limits));
+    }
+    folders.sort((a, b) => folderRank(a.name) - folderRank(b.name));
+    for (const row of folders) {
+      const childPath = relPath ? `${relPath}/${row.name}` : row.name;
+      if (depth < maxDepth) await walk(row.id, childPath, depth + 1);
+      else warnings.push(`Sous-dossier « ${childPath} » ignoré (trop profond).`);
     }
   }
 
@@ -442,6 +459,7 @@ export async function scanDriveFolder(url: string, opts: ScanOptions = {}): Prom
       counts.videos++;
       if (e.role === "cta") counts.cta++;
       else if (e.role === "broll") counts.broll++;
+      else if (e.role === "music") counts.music++;
       else counts.mains++;
     } else if (e.role === "brief") counts.briefs++;
     else if (e.role === "logo") counts.logos++;
@@ -701,7 +719,8 @@ function isExtractableBrief(name: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Cache court (Neon kv_store) pour ne pas relire le Drive à chaque appel
+// Cache (Neon kv_store) pour ne pas relire le Drive à chaque appel : 10 min pour un petit
+// dossier, 1 h pour un très grand dossier (sinon chaque fichier importé relancerait un scan)
 // ---------------------------------------------------------------------------
 
 export async function scanDriveFolderCached(
@@ -733,7 +752,8 @@ export async function scanDriveFolderCached(
     if (briefTexts.length) scan = { ...scan, briefTexts };
   }
   try {
-    await env.UPLOADS?.put(key, JSON.stringify(scan), { expirationTtl: 600 });
+    const ttl = scan.entries.length > 200 ? 3600 : 600;
+    await env.UPLOADS?.put(key, JSON.stringify(scan), { expirationTtl: ttl });
   } catch {
     // Cache facultatif : le dossier reste lisible sans lui.
   }
@@ -764,10 +784,14 @@ export function summarizeDriveScan(scan: DriveScan, briefTexts?: DriveBriefText[
     name: scan.name,
     counts: scan.counts,
     warnings: scan.warnings.slice(0, 5),
-    entries: scan.entries
-      .filter((e) => e.importable)
-      .slice(0, 80)
-      .map((e) => ({ id: e.id, name: e.exportName, path: e.path, kind: e.kind, role: e.role })),
+    // Échantillon par rôle (10 max par rôle) : un gros dossier garde des exemples de CTA,
+    // B-roll, briefs et musiques même s'il contient des centaines de vidéos à clipper.
+    entries: (["auto", "cta", "broll", "brief", "logo", "music"] as const).flatMap((role) =>
+      scan.entries
+        .filter((e) => e.importable && e.role === role)
+        .slice(0, 10)
+        .map((e) => ({ id: e.id, name: e.exportName, path: e.path, kind: e.kind, role: e.role })),
+    ),
     ...(briefs.length ? { briefTexts: briefs.slice(0, 3).map((b) => ({ name: b.name, text: b.text.slice(0, 900) })) } : {}),
   };
 }

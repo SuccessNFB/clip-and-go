@@ -1,10 +1,11 @@
 // Import d'un dossier Google Drive dans un projet, côté navigateur :
 // 1. le serveur analyse le dossier (fichiers, rôles CTA / B-roll / vidéos / briefs) ;
-// 2. chaque fichier est importé l'un après l'autre ; si un gros fichier dépasse le temps
-//    serveur, l'import reprend automatiquement au morceau suivant (`nextChunk`).
+// 2. chaque fichier retenu est importé l'un après l'autre — sur un très grand dossier, la
+//    sélection est plafonnée par rôle (les fichiers les plus légers d'abord) ; si un gros
+//    fichier dépasse le temps serveur, l'import reprend au morceau suivant (`nextChunk`).
 
 import { api } from "./api";
-import type { DriveImportResult, DriveScan } from "../shared/types";
+import type { DriveEntry, DriveImportResult, DriveScan } from "../shared/types";
 
 const URL_RE = /https?:\/\/[^\s<>"']+/gi;
 
@@ -61,6 +62,68 @@ export interface DriveImportProgress {
   total?: number;
 }
 
+/**
+ * Plafond de fichiers importés par rôle en un lancement : un dossier Drive de clipping peut
+ * contenir des centaines de vidéos. On importe les fichiers les plus légers de chaque rôle
+ * (import rapide, rendu raisonnable) ; le reste demeure dans le Drive.
+ */
+export const DRIVE_IMPORT_CAPS: Record<"auto" | "cta" | "broll" | "brief" | "logo" | "music", number> = {
+  auto: 2,
+  cta: 1,
+  broll: 4,
+  brief: 2,
+  logo: 1,
+  music: 1,
+};
+
+const IMPORT_ROLES = ["auto", "cta", "broll", "brief", "logo", "music"] as const;
+/** Libellés [singulier, pluriel] de chaque rôle pour l'avertissement de plafond. */
+const ROLE_LABELS: Record<(typeof IMPORT_ROLES)[number], [string, string]> = {
+  auto: ["vidéo à clipper", "vidéos à clipper"],
+  cta: ["CTA", "CTA"],
+  broll: ["B-roll", "B-roll"],
+  brief: ["brief", "briefs"],
+  logo: ["logo", "logos"],
+  music: ["musique", "musiques"],
+};
+
+export interface DriveImportSelection {
+  entries: DriveEntry[];
+  warnings: string[];
+}
+
+/**
+ * Choisit les fichiers à importer : plafonné par rôle, les plus légers d'abord (ordre du dossier
+ * à taille égale), photos de référence exclues. Les fichiers écartés restent comptés dans le scan.
+ */
+export function selectDriveImportEntries(drive: DriveScan): DriveImportSelection {
+  const order = new Map(drive.entries.map((e, i) => [e.id, i]));
+  const importable = drive.entries.filter((e) => e.importable && e.folder);
+  const picked: DriveEntry[] = [];
+  const capped: string[] = [];
+  for (const role of IMPORT_ROLES) {
+    const group = importable.filter((e) => e.role === role);
+    if (!group.length) continue;
+    const cap = DRIVE_IMPORT_CAPS[role];
+    const sorted = [...group].sort((a, b) => {
+      const sa = a.size == null ? Number.POSITIVE_INFINITY : a.size;
+      const sb = b.size == null ? Number.POSITIVE_INFINITY : b.size;
+      return sa - sb || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0);
+    });
+    const keep = sorted.slice(0, cap);
+    picked.push(...keep);
+    if (group.length > keep.length) {
+      const label = ROLE_LABELS[role];
+      capped.push(`${keep.length} ${keep.length > 1 ? label[1] : label[0]} sur ${group.length}`);
+    }
+  }
+  picked.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));
+  const warnings = capped.length
+    ? [`Grand dossier Drive : ${capped.join(", ")} importés pour ce lancement ; le reste demeure dans le Drive.`]
+    : [];
+  return { entries: picked, warnings };
+}
+
 export interface DriveImportOutcome {
   scan: DriveScan;
   imported: number;
@@ -69,8 +132,9 @@ export interface DriveImportOutcome {
 }
 
 /**
- * Analyse le dossier puis importe tous les fichiers utilisables dans la campagne.
- * Un fichier en échec n'arrête pas les autres : son message est ajouté aux avertissements.
+ * Analyse le dossier puis importe les fichiers utiles dans la campagne (plafonnés par rôle,
+ * les plus légers d'abord, pour qu'un très grand dossier reste lançable). Un fichier en échec
+ * n'arrête pas les autres : son message est ajouté aux avertissements.
  */
 export async function importDriveIntoCampaign(
   campaignId: string,
@@ -80,13 +144,17 @@ export async function importDriveIntoCampaign(
   onProgress?.({ message: "Analyse du dossier Drive…", pct: 0 });
   // Scan frais au lancement : un fichier ajouté au Drive depuis le dernier message est bien vu.
   const { drive } = await api.drive.scan(url, { fresh: true });
-  const list = drive.entries.filter((e) => e.importable && e.folder);
+  const selection = selectDriveImportEntries(drive);
+  const list = selection.entries;
   if (!list.length) {
-    throw new Error("Le dossier Drive ne contient aucun fichier utilisable (vidéos, briefs, logo, musique).");
+    throw new Error(
+      "Le dossier Drive ne contient aucun fichier exploitable (vidéos, briefs, logo, musique). Les photos de référence ne sont pas importées.",
+    );
   }
   let imported = 0;
   let videos = 0;
-  const warnings: string[] = [];
+  let firstError = "";
+  const warnings: string[] = [...selection.warnings];
 
   for (let i = 0; i < list.length; i++) {
     const entry = list[i];
@@ -133,12 +201,14 @@ export async function importDriveIntoCampaign(
         total: list.length,
       });
     } catch (e) {
-      warnings.push(`${entry.exportName} : ${(e as Error)?.message || "import impossible"}`);
+      const msg = `${entry.exportName} : ${(e as Error)?.message || "import impossible"}`;
+      if (!firstError) firstError = msg;
+      warnings.push(msg);
     }
   }
 
   if (!imported) {
-    throw new Error(warnings[0] || "Aucun fichier du Drive n'a pu être importé.");
+    throw new Error(firstError || "Aucun fichier du Drive n'a pu être importé.");
   }
   return { scan: drive, imported, videos, warnings };
 }

@@ -30,11 +30,12 @@ async function check(name, fn) {
 
 const dir = await mkdtemp(path.join(tmpdir(), "cg-drive-"));
 await build({
-  entryPoints: [
-    path.resolve("src/worker/drive.ts"),
-    path.resolve("src/worker/agent.ts"),
-    path.resolve("src/worker/agentChat.ts"),
-  ],
+  entryPoints: {
+    drive: path.resolve("src/worker/drive.ts"),
+    agent: path.resolve("src/worker/agent.ts"),
+    agentChat: path.resolve("src/worker/agentChat.ts"),
+    driveImport: path.resolve("src/lib/driveImport.ts"),
+  },
   outdir: dir,
   bundle: true,
   format: "esm",
@@ -45,6 +46,7 @@ await build({
 const drive = await import(pathToFileURL(path.join(dir, "drive.js")).href);
 const { buildAgentConversation } = await import(pathToFileURL(path.join(dir, "agent.js")).href);
 const { runAgentChat } = await import(pathToFileURL(path.join(dir, "agentChat.js")).href);
+const driveImport = await import(pathToFileURL(path.join(dir, "driveImport.js")).href);
 
 // ---------------------------------------------------------------------------
 // Dossier Drive simulé (mêmes structures que la page publique Google Drive)
@@ -239,6 +241,8 @@ await check("scan complet : sous-dossiers parcourus, rôles CTA / B-roll / vidé
   // Google Docs exportés en .txt, images non logo -> refs/
   assert.equal(drive.classifyDriveRole("", "brief.docx", "doc"), "brief");
   assert.equal(drive.classifyDriveRole("Ressources", "photo.jpg", "image"), "ref");
+  assert.equal(drive.classifyDriveRole("Musiques 2/Musiques Edits", "edit.mp4", "video"), "music", "vidéo d'un dossier de musiques = musique, pas vidéo à clipper");
+  assert.equal(drive.classifyDriveRole("1. Talks/Motivation", "talk.mov", "video"), "auto");
   assert.equal(drive.sanitizeDriveName("Mon Brief Été (final).PDF"), "mon-brief-ete-final.pdf");
   assert.match(drive.driveCountsLine(scan.counts), /2 vidéos à clipper · 1 CTA · 2 B-roll · 2 briefs · 1 logo · 1 musique/);
 });
@@ -300,6 +304,123 @@ await check("cache court : le dossier n'est pas relu à chaque message, « fresh
   await assert.rejects(() => drive.scanDriveFolderCached(env, LINK, { fresh: true, fetchImpl: down }), /injoignable/);
 });
 
+await check("scan : dossiers de ressources visités en dernier (vidéos principales trouvées malgré la limite)", async () => {
+  const bigRoot = "1BigRootFolderId000001";
+  const big = {
+    [bigRoot]: {
+      title: "Gros drive – Google Drive",
+      rows: [
+        ["fldRes", "⚙️ Ressources", FOLDER_MIME],
+        ["fldMain", "1. Talks", FOLDER_MIME],
+      ],
+    },
+    fldRes: {
+      title: "Ressources",
+      rows: [
+        ["fldBr", "💰B-Rolls", FOLDER_MIME],
+        ["fldMus", "Musiques", FOLDER_MIME],
+      ],
+    },
+    fldBr: {
+      title: "B-Rolls",
+      rows: [
+        ["br1", "plan-1.mp4", "video/mp4", 9000000],
+        ["br2", "plan-2.mp4", "video/mp4", 9000000],
+      ],
+    },
+    fldMus: { title: "Musiques", rows: [["mus1", "fond.mp3", "audio/mpeg", 3000000]] },
+    fldMain: {
+      title: "Talks",
+      rows: [
+        ["vid1", "talk-1.mp4", "video/mp4", 8000000],
+        ["cta1", "CTA.mp4", "video/mp4", 5000000],
+      ],
+    },
+  };
+  const fetchImpl = async (input) => {
+    const m = String(input).match(/drive\.google\.com\/drive\/folders\/([^/?#]+)/);
+    if (m && big[m[1]]) return new Response(ivdHtml(big[m[1]].title, big[m[1]].rows, m[1]), { status: 200 });
+    return new Response("<title>Error 404</title>", { status: 404 });
+  };
+  const limited = await drive.scanDriveFolder(`https://drive.google.com/drive/folders/${bigRoot}`, { fetchImpl, maxFiles: 2 });
+  assert.equal(limited.entries.length, 2);
+  assert.equal(limited.entries[0].name, "talk-1.mp4");
+  assert.equal(limited.entries[0].role, "auto");
+  assert.equal(limited.entries[1].role, "cta");
+  assert.ok(limited.warnings.some((w) => /premiers fichiers/i.test(w)));
+});
+
+await check("import Drive : plafonds par rôle, fichiers les plus légers d'abord, photos de référence exclues", () => {
+  const mk = (id, role, size, kind = "video", folder = "raw") => ({
+    id,
+    name: `${id}.${kind === "video" ? "mp4" : kind === "image" ? "jpg" : kind === "audio" ? "mp3" : "txt"}`,
+    path: id,
+    mime: "",
+    size,
+    kind,
+    role,
+    folder,
+    exportName: `${id}.${kind === "video" ? "mp4" : kind === "image" ? "jpg" : kind === "audio" ? "mp3" : "txt"}`,
+    importable: true,
+  });
+  const entries = [
+    mk("a1", "auto", 30000000),
+    mk("a2", "auto", 8000000),
+    mk("a3", "auto", 9000000),
+    mk("b1", "broll", 5000000),
+    mk("b2", "broll", 3000000),
+    mk("b3", "broll", 4000000),
+    mk("b4", "broll", 6000000),
+    mk("b5", "broll", 2000000),
+    mk("c1", "cta", 44000000),
+    mk("c2", "cta", 162000000),
+    mk("d1", "brief", 100, "doc", "refs"),
+    mk("d2", "brief", 100, "doc", "refs"),
+    mk("d3", "brief", 100, "doc", "refs"),
+    mk("e1", "logo", 4000, "image"),
+    mk("f1", "music", 1500000, "audio"),
+    mk("f2", "music", 3000000, "audio"),
+    mk("r1", "ref", 500000, "image", "refs"),
+  ];
+  const bigDrive = { url: LINK, folderId: ROOT_ID, name: "Grand", scannedAt: 0, entries, counts: {}, warnings: [] };
+  const sel = driveImport.selectDriveImportEntries(bigDrive);
+  const ids = sel.entries.map((e) => e.id).sort();
+  assert.deepEqual(ids, ["a2", "a3", "b1", "b2", "b3", "b5", "c1", "d1", "d2", "e1", "f1"].sort());
+  assert.equal(sel.entries.length, 11);
+  assert.equal(sel.warnings.length, 1);
+  assert.match(sel.warnings[0], /2 vidéos à clipper sur 3/);
+  assert.match(sel.warnings[0], /4 B-roll sur 5/);
+  assert.match(sel.warnings[0], /1 CTA sur 2/);
+  assert.match(sel.warnings[0], /2 briefs sur 3/);
+  assert.match(sel.warnings[0], /1 musique sur 2/, "singulier");
+  // Petit dossier : tout est importé, aucun avertissement (les photos de référence restent exclues).
+  const small = driveImport.selectDriveImportEntries(scan);
+  assert.equal(small.entries.length, 9);
+  assert.equal(small.warnings.length, 0);
+  assert.ok(small.entries.every((e) => e.role !== "ref"));
+});
+
+await check("résumé pour le cerveau : échantillon par rôle (CTA, B-roll et briefs visibles avec beaucoup de vidéos)", () => {
+  const auto = scan.entries.find((e) => e.role === "auto");
+  const manyMains = Array.from({ length: 120 }, (_, i) => ({
+    ...auto,
+    id: `m${i}`,
+    name: `talk-${i}.mp4`,
+    path: `Vidéos/talk-${i}.mp4`,
+    exportName: `talk-${i}.mp4`,
+  }));
+  const big = { ...scan, entries: [...manyMains, ...scan.entries.filter((e) => e.role === "cta" || e.role === "broll" || e.role === "brief")] };
+  const summary = drive.summarizeDriveScan(big);
+  assert.ok(summary.entries.length <= 80);
+  assert.ok(summary.entries.filter((e) => e.role === "auto").length <= 10);
+  assert.ok(summary.entries.some((e) => e.role === "cta"));
+  assert.ok(summary.entries.some((e) => e.role === "broll"));
+  assert.ok(summary.entries.some((e) => e.role === "brief"));
+  const txt = drive.driveTextForBrain(summary);
+  assert.match(txt, /CTA \(ajouté à la fin de chaque clip\)/);
+  assert.match(txt, /B-roll \(insérés en coupes pendant la voix/);
+});
+
 // ---------------------------------------------------------------------------
 // 3. Rôles & mixage côté moteur
 // ---------------------------------------------------------------------------
@@ -325,6 +446,7 @@ await check("rôles des vidéos : Drive prioritaire, sinon nom du fichier, sinon
   assert.equal(resolveVideoRole("drone.mp4", { "drone.mp4": "broll" }), "broll");
   assert.equal(resolveVideoRole("cta.mp4", { "cta.mp4": "auto" }), "auto", "le rôle déclaré par le Drive prime sur le nom");
   assert.equal(resolveVideoRole("logo.png", { "logo.png": "logo" }), "asset");
+  assert.equal(resolveVideoRole("edit.mp4", { "edit.mp4": "music" }), "asset", "musique vidéo : jamais clippée, sert de musique");
   assert.equal(resolveVideoRole("outro-interview.mp4", {}, false), "auto", "projet classique : le nom ne change pas le rôle");
   assert.equal(resolveVideoRole("insert-plateau.mov", {}, false), "auto");
   assert.equal(resolveVideoRole("outro-interview.mp4", {}, true), "cta", "fichier du Drive : le nom donne le rôle");

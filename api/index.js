@@ -936,8 +936,8 @@ async function analyzeClips(env, ctx) {
 var DRIVE_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36";
 var FOLDER_MIME = "application/vnd.google-apps.folder";
 var GDOC_MIME = "application/vnd.google-apps.document";
-var MAX_SCAN_DEPTH = 6;
-var MAX_SCAN_FILES = 400;
+var MAX_SCAN_DEPTH = 8;
+var MAX_SCAN_FILES = 2500;
 var VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
 var IMAGE_EXT = ["jpg", "jpeg", "png", "webp", "gif"];
 var AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "flac"];
@@ -948,6 +948,8 @@ var MAX_CHUNKS = 4096;
 var CTA_RE = /(?:^|[^a-z])(cta|call[\s_-]*to[\s_-]*action|appel[\s_-]*a[\s_-]*l[\s_-]*action|outro|end[\s_-]*screen|end[\s_-]*card|endcard)(?:[^a-z]|$)/;
 var BROLL_RE = /(?:^|[^a-z])(b[\s_-]?rolls?|brolls?|cutaways?|inserts?|illustrations?|plans?[\s_-]*de[\s_-]*coupe)(?:[^a-z]|$)/;
 var LOGO_RE = /(?:^|[^a-z])(logos?|watermarks?|filigranes?|brand|marque)(?:[^a-z]|$)/;
+var MUSIC_DIR_RE = /(?:^|[^a-z])(?:musiques?|musics?)(?:[^a-z]|$)/;
+var RESOURCE_DIR_RE = /(?:^|[^a-z])(?:ressources?|resources?|b[\s_-]?rolls?|musiques?|musics?|photos?)(?:[^a-z]|$)/;
 var DriveError = class extends Error {
   constructor(message) {
     super(message);
@@ -1082,6 +1084,9 @@ function extOf(name) {
   const m = String(name || "").toLowerCase().match(/\.([a-z0-9]{1,6})$/);
   return m ? m[1] : "";
 }
+function folderRank(name) {
+  return RESOURCE_DIR_RE.test(normalizeForMatch(name)) ? 1 : 0;
+}
 function kindOf(name, mime) {
   if (mime === GDOC_MIME) return "doc";
   const ext = extOf(name);
@@ -1097,6 +1102,7 @@ function classifyDriveRole(parentPath, name, kind) {
   if (kind === "video") {
     if (CTA_RE.test(nameText) || CTA_RE.test(pathText)) return "cta";
     if (BROLL_RE.test(nameText) || BROLL_RE.test(pathText)) return "broll";
+    if (MUSIC_DIR_RE.test(pathText)) return "music";
     return "auto";
   }
   if (kind === "audio") return "music";
@@ -1206,11 +1212,10 @@ async function scanDriveFolder(url, opts = {}) {
         return;
       }
     }
+    const folders = [];
     for (const row of rows) {
-      const childPath = relPath ? `${relPath}/${row.name}` : row.name;
       if (row.mime === FOLDER_MIME) {
-        if (depth < maxDepth) await walk(row.id, childPath, depth + 1);
-        else warnings.push(`Sous-dossier \xAB ${childPath} \xBB ignor\xE9 (trop profond).`);
+        folders.push(row);
         continue;
       }
       if (entries.length >= maxFiles) {
@@ -1218,6 +1223,12 @@ async function scanDriveFolder(url, opts = {}) {
         continue;
       }
       entries.push(buildEntry(row, relPath, limits));
+    }
+    folders.sort((a, b) => folderRank(a.name) - folderRank(b.name));
+    for (const row of folders) {
+      const childPath = relPath ? `${relPath}/${row.name}` : row.name;
+      if (depth < maxDepth) await walk(row.id, childPath, depth + 1);
+      else warnings.push(`Sous-dossier \xAB ${childPath} \xBB ignor\xE9 (trop profond).`);
     }
   }
   await walk(folderId, "", 0);
@@ -1254,6 +1265,7 @@ async function scanDriveFolder(url, opts = {}) {
       counts.videos++;
       if (e.role === "cta") counts.cta++;
       else if (e.role === "broll") counts.broll++;
+      else if (e.role === "music") counts.music++;
       else counts.mains++;
     } else if (e.role === "brief") counts.briefs++;
     else if (e.role === "logo") counts.logos++;
@@ -1468,7 +1480,8 @@ async function scanDriveFolderCached(env, url, opts = {}) {
     if (briefTexts.length) scan = { ...scan, briefTexts };
   }
   try {
-    await env.UPLOADS?.put(key, JSON.stringify(scan), { expirationTtl: 600 });
+    const ttl = scan.entries.length > 200 ? 3600 : 600;
+    await env.UPLOADS?.put(key, JSON.stringify(scan), { expirationTtl: ttl });
   } catch {
   }
   return scan;
@@ -1492,7 +1505,11 @@ function summarizeDriveScan(scan, briefTexts) {
     name: scan.name,
     counts: scan.counts,
     warnings: scan.warnings.slice(0, 5),
-    entries: scan.entries.filter((e) => e.importable).slice(0, 80).map((e) => ({ id: e.id, name: e.exportName, path: e.path, kind: e.kind, role: e.role })),
+    // Échantillon par rôle (10 max par rôle) : un gros dossier garde des exemples de CTA,
+    // B-roll, briefs et musiques même s'il contient des centaines de vidéos à clipper.
+    entries: ["auto", "cta", "broll", "brief", "logo", "music"].flatMap(
+      (role) => scan.entries.filter((e) => e.importable && e.role === role).slice(0, 10).map((e) => ({ id: e.id, name: e.exportName, path: e.path, kind: e.kind, role: e.role }))
+    ),
     ...briefs.length ? { briefTexts: briefs.slice(0, 3).map((b) => ({ name: b.name, text: b.text.slice(0, 900) })) } : {}
   };
 }

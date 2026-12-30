@@ -77,7 +77,7 @@ texte des consignes.
 
 Collez le lien d'un dossier Google Drive (Accueil ou Chat, ou champ Drive du projet). Le dossier doit être partagé
 en **« Tous les utilisateurs disposant du lien »** (lecture). Aucune clé API n'est nécessaire : Clipio ouvre la page
-publique du dossier, parcourt les sous-dossiers (6 niveaux, 400 fichiers max) et classe chaque fichier :
+publique du dossier, parcourt les sous-dossiers (8 niveaux, 2 500 fichiers max) et classe chaque fichier :
 
 | Dossier ou nom du fichier | Rôle | Destination |
 | --- | --- | --- |
@@ -87,10 +87,17 @@ publique du dossier, parcourt les sous-dossiers (6 niveaux, 400 fichiers max) et
 | Documents `.txt`, `.md`, `.pdf`, `.docx` et Google Docs | `brief` : texte lu et ajouté aux consignes | `refs/` |
 | Image `logo`, `watermark`, `brand` | `logo` : filigrane des clips | `raw/` |
 | Audio (MP3, WAV, M4A…) | `music` : musique de fond si `brief.music` est vide | `raw/` |
-| Autres images | `ref` : référence | `refs/` |
+| Autres images | `ref` : référence (non importée automatiquement) | — |
 
 Les autres formats (tableurs, archives…) sautent avec un avertissement. Les Google Docs sont exportés en `.txt`.
-Les noms sont rendus uniques (`interview-1-2.mp4`) : aucun fichier n'en écrase un autre. Le dossier est mémorisé
+Les noms sont rendus uniques (`interview-1-2.mp4`) : aucun fichier n'en écrase un autre. Les dossiers de ressources
+(`Ressources`, `B-rolls`, `Musiques`, `Photos`) sont parcourus après les autres : les vidéos à clipper sont trouvées
+même dans un très gros dossier.
+
+Un très grand dossier reste utilisable en un lancement : l'import prend les fichiers les plus légers de chaque rôle —
+au plus 2 vidéos à clipper, 4 B-roll, 1 CTA, 2 briefs, 1 logo et 1 musique (les photos de référence ne sont pas
+importées). Un avertissement indique ce qui reste dans le Drive ; l'analyse continue de compter tous les fichiers.
+Le dossier est mémorisé
 dans `brief.driveUrl` (et `brief.driveFolderId`), les rôles dans `brief.mediaRoles` (nom de fichier → rôle), les
 identifiants Drive dans `brief.driveFiles` (nom → identifiant).
 
