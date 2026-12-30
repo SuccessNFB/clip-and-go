@@ -1340,7 +1340,14 @@ async function processCampaignJob(project) {
         }
         if (sourceUsed !== raw.path) await rm(sourceUsed, { force: true }).catch(() => {});
         lastTalkMs = Date.now() - talkStartAt;
-        await markVideoDone(raw.name);
+        if (analysis.minScore) {
+          // Seuil qualité non atteint : talk terminé pour ce projet, mais pas marqué « clippé »
+          // pour la campagne (une génération avec un seuil plus bas pourra le reprendre).
+          doneSet.add(raw.name);
+          await saveCheckpoint().catch((e) => log("checkpoint non enregistré", e.message));
+        } else {
+          await markVideoDone(raw.name);
+        }
         continue;
       }
       idxOffset += clips.length;
