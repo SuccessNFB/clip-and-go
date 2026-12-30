@@ -9209,7 +9209,10 @@ function vercelEnv() {
     TAVILY_API_KEY: process.env.TAVILY_API_KEY,
     NOVADA_API_KEY: process.env.NOVADA_API_KEY,
     BRAVE_SEARCH_API_KEY: process.env.BRAVE_SEARCH_API_KEY,
-    SERPER_API_KEY: process.env.SERPER_API_KEY
+    SERPER_API_KEY: process.env.SERPER_API_KEY,
+    RESEND_API_KEY: process.env.RESEND_API_KEY,
+    NOTIFICATION_EMAIL: process.env.NOTIFICATION_EMAIL,
+    NOTIFICATION_FROM: process.env.NOTIFICATION_FROM
   };
 }
 function firstHeader(v) {
