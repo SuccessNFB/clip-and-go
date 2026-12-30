@@ -1,4 +1,0 @@
-Retrait du fichier temporaire de message de commit ajouté par erreur au commit précédent.
-
-🤖 Generated with Freebuff
-Co-Authored-By: Freebuff <noreply@freebuff.com>
