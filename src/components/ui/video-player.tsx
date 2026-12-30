@@ -115,7 +115,6 @@ export interface VideoPlayerProps {
   loop?: boolean;
   /** Variante plus compacte (colonnes étroites, cartes). */
   compact?: boolean;
-  onLoadedMetadata?: (duration: number) => void;
 }
 
 export function VideoPlayer({
@@ -125,7 +124,6 @@ export function VideoPlayer({
   autoPlay = false,
   loop = false,
   compact = false,
-  onLoadedMetadata,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -262,7 +260,6 @@ export function VideoPlayer({
     el.volume = volume;
     el.muted = isMuted;
     setFailed(false);
-    onLoadedMetadata?.(d);
   };
 
   const handleDurationChange = () => {

@@ -578,7 +578,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 Chaque clip sort en 2160×3840 (4K vertical), rendu dans le cloud Vercel.
               </p>
               <div className="lp-prod-facts">
-                <span>Format 9:16 · 1080×1920</span>
+                <span>Format 9:16 · 2160×3840</span>
                 <span>Sous-titres mot-à-mot</span>
                 <span>Moteur Remotion 4K</span>
                 <span>Export MP4 prêt à publier</span>

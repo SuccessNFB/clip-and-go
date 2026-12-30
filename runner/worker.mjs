@@ -805,6 +805,72 @@ async function imageDataUrl(file) {
   return `data:${mime};base64,${buf.toString("base64")}`;
 }
 
+// ---------------------------------------------------------------------------
+// Helpers partagés entre le rendu de campagne et la retouche d'un clip
+// ---------------------------------------------------------------------------
+
+/** Noms des musiques du brief (musique principale + musiques multiples), sans doublon. */
+function campaignMusicNames(brief) {
+  const names = [];
+  for (const n of [brief.music, ...(brief.musics || [])]) if (n && !names.includes(n)) names.push(n);
+  return names;
+}
+
+/** Options de rendu communes : sous-titres et accroche du projet, sans filigrane ni barre de progression. */
+function clipRenderOptions(project) {
+  return {
+    captions: project.options?.captions !== false,
+    hook: project.options?.hook !== false,
+    progress: false,
+    watermark: false,
+  };
+}
+
+/**
+ * Transcription d'une vidéo : WhisperX si disponible, sinon Whisper local en morceaux,
+ * sinon repli API. Retourne les mots horodatés et indique si le repli a servi.
+ */
+async function transcribeMedia(project, filePath, fileMeta, dir, language, range, hooks = null) {
+  let words = null;
+  if (process.env.WHISPER_LOCAL_ONLY !== "1") {
+    words = await transcribeWithWhisperX(filePath, dir, language, (m) => log(m));
+  }
+  let fallback = false;
+  if (!words || words.length < 8) {
+    fallback = true;
+    const chunks = await extractAudioChunks(filePath, fileMeta, dir, project.id);
+    words = await transcribeAll(project, chunks, range, hooks);
+  }
+  return { words: words || [], fallback };
+}
+
+/** Charge les musiques du brief depuis raw/ ; `onMissing` signale celles introuvables. */
+function loadMusicItems(names, campDir, onMissing = () => {}) {
+  const items = [];
+  for (const name of names) {
+    const p = resolveRawFile(campDir, name, "audio");
+    if (p) items.push({ name, path: p });
+    else onMissing(name);
+  }
+  return items;
+}
+
+/** Médias d'un pool (B-rolls ou CTA) depuis raw/ : seuls les fichiers lisibles d'au moins 0,8 s sont gardés. */
+async function probeCampaignAssets(campDir, names) {
+  const out = [];
+  for (const name of names) {
+    const p = resolveRawFile(campDir, name, "video") || resolveRawFile(campDir, name);
+    if (!p) continue;
+    try {
+      const meta = await probe(p);
+      if (Number(meta?.duration || 0) >= 0.8) out.push({ name, path: p, meta });
+    } catch {
+      // Média illisible : ignoré, comme un fichier absent.
+    }
+  }
+  return out;
+}
+
 async function processCampaignJob(project) {
   const id = project.id;
   const campaign = project.campaign;
@@ -866,12 +932,9 @@ async function processCampaignJob(project) {
     // Seuls brief.music et brief.musics font foi : vider la musique dans l'interface l'enlève vraiment
     // (les rôles Drive mediaRoles ne réinjectent pas une musique non choisie).
     const musicNames = campaignMusicNames(brief);
-    const musicItems = [];
-    for (const name of musicNames) {
-      const p = resolveRawFile(campDir, name, "audio");
-      if (p) musicItems.push({ name, path: p });
-      else log(`musique d'ambiance « ${name} » introuvable dans raw/ → ignorée`);
-    }
+    const musicItems = loadMusicItems(musicNames, campDir, (name) =>
+      log(`musique d'ambiance « ${name} » introuvable dans raw/ → ignorée`),
+    );
     log(`musiques d'ambiance : ${musicItems.length ? musicItems.map((m) => m.name).join(", ") : "aucune (son tendance à ajouter dans TikTok)"}`);
     // Clip propre : aucun logo ni filigrane n'est incrusté (le logo du brief reste une image de marque du projet).
     const logoDataUrl = null;
@@ -1402,41 +1465,6 @@ async function processCampaignJob(project) {
 // le MP4 et la couverture sur la release du projet (remplacement du fichier).
 // ---------------------------------------------------------------------------
 
-/** Noms des musiques du brief (musique principale + musiques multiples), sans doublon. */
-function campaignMusicNames(brief) {
-  const names = [];
-  for (const n of [brief.music, ...(brief.musics || [])]) if (n && !names.includes(n)) names.push(n);
-  return names;
-}
-
-/** Options de rendu communes : sous-titres et accroche du projet, sans filigrane ni barre de progression. */
-function clipRenderOptions(project) {
-  return {
-    captions: project.options?.captions !== false,
-    hook: project.options?.hook !== false,
-    progress: false,
-    watermark: false,
-  };
-}
-
-/**
- * Transcription d'une vidéo : WhisperX si disponible, sinon Whisper local en morceaux,
- * sinon repli API. Retourne les mots horodatés et indique si le repli a servi.
- */
-async function transcribeMedia(project, filePath, fileMeta, dir, language, range, hooks = null) {
-  let words = null;
-  if (process.env.WHISPER_LOCAL_ONLY !== "1") {
-    words = await transcribeWithWhisperX(filePath, dir, language, (m) => log(m));
-  }
-  let fallback = false;
-  if (!words || words.length < 8) {
-    fallback = true;
-    const chunks = await extractAudioChunks(filePath, fileMeta, dir, project.id);
-    words = await transcribeAll(project, chunks, range, hooks);
-  }
-  return { words: words || [], fallback };
-}
-
 function quoteOverlap(text, words) {
   const normWord = (v) =>
     String(v || "")
@@ -1468,22 +1496,8 @@ function editTranscriber(project, job, dir, brief) {
   };
 }
 
-/** Retouche d'un clip de campagne : brief, médias utiles et rush d'origine du clip. */
-async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sourceInfo, idx }) {
-  const campaign = project.campaign;
-  const musicItems = [];
-  const brollAssets = [];
-  const ctaAssets = [];
-  const pack = await api(`/api/runner/campaigns/${campaign.id}/brief`);
-  const brief = applyProjectRunSettings(normalizeBrief(pack?.brief, campaign.slug), project);
-  const transcribeFile = editTranscriber(project, job, dir, brief);
-  const byClip = Array.isArray(sourceInfo.mixing?.byClip) ? sourceInfo.mixing.byClip : [];
-  const metaEntry = byClip.find((e) => Number(e?.idx) === idx) || {};
-  let knownSource = metaEntry.sourceFile ? String(metaEntry.sourceFile) : "";
-  await clipJobProgress(job.id, 6, "Lecture des vidéos et médias de la campagne");
-  const listRes = await api(`/api/runner/campaigns/${campaign.id}/files`, { allowFail: true });
-  const allFiles = Array.isArray(listRes?.files) ? listRes.files : [];
-  const rawFiles = allFiles.filter((f) => f && f.folder === "raw" && f.kind === "video" && f.name);
+/** Pools média d'une campagne pour la retouche : musiques, B-rolls, CTA et vidéos principales. */
+function campaignEditPools(brief, rawFiles, sourceInfo) {
   const driveFiles = brief.driveFiles && typeof brief.driveFiles === "object" ? brief.driveFiles : {};
   const roleOf = (name) => resolveVideoRole(name, brief.mediaRoles, Object.prototype.hasOwnProperty.call(driveFiles, name));
   const musicNames = campaignMusicNames(brief);
@@ -1508,37 +1522,11 @@ async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sou
   const mainNames = rawFiles
     .map((f) => String(f.name))
     .filter((n) => roleOf(n) === "auto" && !brollNames.has(n) && !ctaNames.has(n) && !musicNames.includes(n));
-  if (!knownSource && mainNames.length === 1) knownSource = mainNames[0];
-  const firstNames = new Set([...musicNames, ...brollNames, ...ctaNames]);
-  if (knownSource) firstNames.add(knownSource);
-  if (firstNames.size) {
-    await clipJobProgress(job.id, 8, "Téléchargement des vidéos et médias du montage");
-    await materializeCampaignFiles(campaign, campDir, { onlyNames: firstNames });
-  }
-  for (const name of musicNames) {
-    const p = resolveRawFile(campDir, name, "audio");
-    if (p) musicItems.push({ name, path: p });
-    else log(`musique « ${name} » introuvable dans les fichiers de la campagne`);
-  }
-  const probeAsset = async (name) => {
-    const p = resolveRawFile(campDir, name, "video") || resolveRawFile(campDir, name);
-    if (!p) return null;
-    try {
-      const m = await probe(p);
-      return { name, path: p, meta: m };
-    } catch {
-      return null;
-    }
-  };
-  const collectAssets = async (names, out) => {
-    for (const name of names) {
-      const a = await probeAsset(name);
-      if (a && Number(a.meta?.duration || 0) >= 0.8) out.push(a);
-    }
-  };
-  await collectAssets(brollNames, brollAssets);
-  await collectAssets(ctaNames, ctaAssets);
+  return { musicNames, brollNames, ctaNames, mainNames };
+}
 
+/** Retrouve le rush d'origine du clip (source mémorisée, ou talk dont la citation correspond) et le transcrit. */
+async function findEditRush({ campaign, campDir, clipRow, jobId, knownSource, mainNames, transcribeFile }) {
   let rawName = knownSource;
   let rawPath = rawName ? resolveRawFile(campDir, rawName, "video") : null;
   let rawMeta = null;
@@ -1548,7 +1536,7 @@ async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sou
     rawWords = await transcribeFile(rawPath, rawMeta);
   } else if (mainNames.length > 1) {
     // Ancien clip (rush non mémorisé) : retrouve le bon talk via la citation du clip.
-    await clipJobProgress(job.id, 9, "Recherche du rush d'origine du clip");
+    await clipJobProgress(jobId, 9, "Recherche du rush d'origine du clip");
     let best = null;
     for (const name of mainNames.slice(0, 6)) {
       await materializeCampaignFiles(campaign, campDir, { onlyNames: new Set([name]) });
@@ -1583,7 +1571,37 @@ async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sou
   if (!rawPath) throw new UserError("Rush d'origine du clip introuvable dans les vidéos de la campagne.");
   if (!rawMeta) rawMeta = await probe(rawPath);
   if (!rawWords || !rawWords.length) rawWords = await transcribeFile(rawPath, rawMeta);
-  return { brief, musicItems, brollAssets, ctaAssets, metaEntry, rawName, rawPath, rawMeta, rawWords };
+  return { rawName, rawPath, rawMeta, rawWords };
+}
+
+/** Retouche d'un clip de campagne : brief, médias utiles de la campagne et rush d'origine du clip. */
+async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sourceInfo, idx }) {
+  const campaign = project.campaign;
+  const pack = await api(`/api/runner/campaigns/${campaign.id}/brief`);
+  const brief = applyProjectRunSettings(normalizeBrief(pack?.brief, campaign.slug), project);
+  const transcribeFile = editTranscriber(project, job, dir, brief);
+  const byClip = Array.isArray(sourceInfo.mixing?.byClip) ? sourceInfo.mixing.byClip : [];
+  const metaEntry = byClip.find((e) => Number(e?.idx) === idx) || {};
+  let knownSource = metaEntry.sourceFile ? String(metaEntry.sourceFile) : "";
+  await clipJobProgress(job.id, 6, "Lecture des vidéos et médias de la campagne");
+  const listRes = await api(`/api/runner/campaigns/${campaign.id}/files`, { allowFail: true });
+  const allFiles = Array.isArray(listRes?.files) ? listRes.files : [];
+  const rawFiles = allFiles.filter((f) => f && f.folder === "raw" && f.kind === "video" && f.name);
+  const { musicNames, brollNames, ctaNames, mainNames } = campaignEditPools(brief, rawFiles, sourceInfo);
+  if (!knownSource && mainNames.length === 1) knownSource = mainNames[0];
+  const firstNames = new Set([...musicNames, ...brollNames, ...ctaNames]);
+  if (knownSource) firstNames.add(knownSource);
+  if (firstNames.size) {
+    await clipJobProgress(job.id, 8, "Téléchargement des vidéos et médias du montage");
+    await materializeCampaignFiles(campaign, campDir, { onlyNames: firstNames });
+  }
+  const musicItems = loadMusicItems(musicNames, campDir, (name) =>
+    log(`musique « ${name} » introuvable dans les fichiers de la campagne`),
+  );
+  const brollAssets = await probeCampaignAssets(campDir, brollNames);
+  const ctaAssets = await probeCampaignAssets(campDir, ctaNames);
+  const rush = await findEditRush({ campaign, campDir, clipRow, jobId: job.id, knownSource, mainNames, transcribeFile });
+  return { brief, musicItems, brollAssets, ctaAssets, metaEntry, ...rush };
 }
 
 /** Retouche d'un clip d'un projet lien (YouTube, TikTok, Instagram, .mp4). */
