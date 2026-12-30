@@ -1,7 +1,8 @@
-// Vérification de l'extraction des briefs en fichiers (DOCX, .txt/.md et règles communes).
+// Vérification de l'extraction des briefs en fichiers (DOCX, .txt/.md, PDF et règles communes).
 // Lancement : npm run test:briefs
-// Le PDF est vérifié dans le navigateur (pdfjs-dist + worker Vite) ; ici on teste le parseur DOCX
-// (fflate), les limites 3 500 / 6 000 caractères, les doublons et la gestion d'erreur.
+// Le PDF est lu côté serveur (pdf.js) : ici on vérifie l'envoi par morceaux à l'API, les
+// messages d'erreur et le nettoyage ; le parseur DOCX (fflate), les limites 3 500 / 6 000
+// caractères, les doublons et la gestion d'erreur sont testés avec le même module.
 import { build } from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -90,6 +91,77 @@ try {
     const res = await mod.addBriefFilesToNotes("Base", [{ file: png }]);
     assert.equal(res.added, 0);
     assert.equal(res.notes, "Base");
+  });
+
+  await check("PDF : texte extrait côté serveur, envoi par morceaux sous la limite Vercel", async () => {
+    const calls = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+      const body = init.body;
+      calls.push({
+        url: String(url),
+        method: init.method || "GET",
+        size: body && typeof body.size === "number" ? body.size : 0,
+        auth: Boolean(init.credentials === "same-origin"),
+      });
+      if (String(url).endsWith("/api/briefs/pdf/complete")) {
+        return new Response(JSON.stringify({ text: "Brief PDF : vendre la formation" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const bytes = new Uint8Array(7 * 1024 * 1024);
+      for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+      const pdf = new File([bytes], "brief.pdf", { type: "application/pdf" });
+      const text = await mod.extractBriefText(pdf);
+      assert.equal(text, "Brief PDF : vendre la formation");
+      const puts = calls.filter((c) => c.method === "PUT");
+      assert.equal(puts.length, 3, "7 Mo découpés en 3 morceaux");
+      for (const p of puts) {
+        assert.ok(p.size > 0 && p.size <= 3 * 1024 * 1024, "morceau sous la limite de requête Vercel");
+        assert.match(p.url, /\/api\/briefs\/pdf\/[a-f0-9]{24}\/chunks\/\d+$/);
+      }
+      const done = calls.find((c) => c.method === "POST");
+      assert.ok(done && done.url.endsWith("/api/briefs/pdf/complete"));
+      assert.ok(calls.every((c) => c.auth), "envoi avec le cookie de session");
+      const notes = await mod.addBriefFilesToNotes("Base", [{ file: pdf }]);
+      assert.equal(notes.added, 1);
+      assert.ok(notes.notes.includes("Brief joint (brief.pdf) :\nBrief PDF : vendre la formation"));
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  await check("PDF : erreur du serveur remontée et morceaux nettoyés", async () => {
+    const calls = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push({ url: String(url), method: init.method || "GET" });
+      if (String(url).endsWith("/api/briefs/pdf/complete")) {
+        return new Response(JSON.stringify({ error: "PDF protégé par mot de passe" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    try {
+      const pdf = new File([new Uint8Array(1024)], "brief.pdf");
+      await assert.rejects(() => mod.extractBriefText(pdf), /PDF protégé par mot de passe/);
+      const cleanup = calls.find((c) => c.method === "DELETE");
+      assert.ok(cleanup, "morceaux supprimés après un échec");
+      assert.match(cleanup.url, /\/api\/briefs\/pdf\/[a-f0-9]{24}\?count=1$/);
+      const errors = [];
+      const res = await mod.addBriefFilesToNotes("Base", [{ file: pdf }], (label, err) => errors.push(`${label}: ${err.message}`));
+      assert.equal(res.added, 0);
+      assert.equal(res.notes, "Base");
+      assert.deepEqual(errors, ["brief.pdf: PDF protégé par mot de passe"]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   await check("pas de doublon quand le même brief est relu", async () => {

@@ -41,7 +41,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
+export async function request<T>(path: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
   const headers = new Headers(opts.headers || {});
   let body: BodyInit | undefined = opts.body ?? undefined;
   if (opts.json !== undefined) {

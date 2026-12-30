@@ -1,17 +1,26 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./lib/api";
 import { Spinner, ToastProvider } from "./lib/ui";
 import Landing from "./pages/Landing";
-import Login from "./pages/Login";
-import StudioLayout from "./pages/StudioLayout";
-import ChatPage from "./pages/ChatPage";
-import DashboardPage from "./pages/DashboardPage";
-import SessionPage from "./pages/SessionPage";
-import LibraryPage from "./pages/LibraryPage";
-import CampaignsPage from "./pages/CampaignsPage";
-import NewCampaignPage from "./pages/NewCampaignPage";
-import CampaignPage from "./pages/CampaignPage";
+
+// Studio chargé à la demande : l'accueil s'affiche vite et chaque page n'est
+// téléchargée que lorsqu'on l'ouvre (build plus léger, premier chargement réduit).
+const Login = lazy(() => import("./pages/Login"));
+const StudioLayout = lazy(() => import("./pages/StudioLayout"));
+const ChatPage = lazy(() => import("./pages/ChatPage"));
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const SessionPage = lazy(() => import("./pages/SessionPage"));
+const LibraryPage = lazy(() => import("./pages/LibraryPage"));
+const CampaignsPage = lazy(() => import("./pages/CampaignsPage"));
+const NewCampaignPage = lazy(() => import("./pages/NewCampaignPage"));
+const CampaignPage = lazy(() => import("./pages/CampaignPage"));
+
+const pageLoader = (
+  <div className="full-loader">
+    <Spinner size={26} />
+  </div>
+);
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -47,20 +56,13 @@ export default function App() {
   }, []);
 
   const gate = (el: React.ReactNode) =>
-    authed === null ? (
-      <div className="full-loader">
-        <Spinner size={26} />
-      </div>
-    ) : authed ? (
-      el
-    ) : (
-      <Navigate to="/login" replace />
-    );
+    authed === null ? pageLoader : authed ? el : <Navigate to="/login" replace />;
 
   return (
     <ToastProvider>
       <ScrollToTop />
-      <Routes>
+      <Suspense fallback={pageLoader}>
+        <Routes>
         <Route path="/" element={<Landing authed={authed} />} />
         <Route path="/login" element={authed ? <Navigate to="/studio" replace /> : <Login onAuthed={() => setAuthed(true)} />} />
         <Route element={gate(<StudioLayout onLogout={logout} />)}>
@@ -78,7 +80,8 @@ export default function App() {
           <Route path="/studio/connect" element={<Navigate to="/studio" replace />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
+        </Routes>
+      </Suspense>
     </ToastProvider>
   );
 }

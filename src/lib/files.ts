@@ -3,6 +3,7 @@
 // (.txt/.md, PDF et DOCX) pour enrichir les consignes du brief.
 
 import { briefTextBlock, removeBriefTextBlock } from "../shared/types";
+import { request } from "./api";
 
 export { briefTextBlock, removeBriefTextBlock };
 
@@ -73,64 +74,46 @@ export async function extractDocxText(file: File): Promise<string> {
   return cleanupExtractedText(parts.join(""));
 }
 
-/** Extrait le texte d'un PDF (pages dans l'ordre, 40 pages max, première ligne = repère de ligne). */
+/** Taille d'un morceau de PDF envoyé à l'API (sous la limite de 4,5 Mo d'une requête Vercel). */
+const PDF_CHUNK_BYTES = 3 * 1024 * 1024;
+
+/** Identifiant d'envoi aléatoire pour regrouper les morceaux d'un même PDF. */
+function pdfUploadId(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Extrait le texte d'un PDF (pages dans l'ordre, 40 pages max).
+ * Le PDF part par morceaux à l'API et pdf.js reste côté serveur : l'interface n'a plus
+ * à télécharger le moteur pdf.js (1,7 Mo) ni son worker.
+ */
 export async function extractPdfText(file: File): Promise<string> {
-  const [pdfjs, worker] = await Promise.all([
-    import("pdfjs-dist"),
-    import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-  ]);
-  pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-  const data = new Uint8Array(await file.arrayBuffer());
-  const task = pdfjs.getDocument({ data, useSystemFonts: true });
-  let doc: Awaited<typeof task.promise>;
+  const size = file.size;
+  if (!size) throw new Error("PDF illisible ou corrompu");
+  const uploadId = pdfUploadId();
+  const count = Math.max(1, Math.ceil(size / PDF_CHUNK_BYTES));
+  let sent = false;
   try {
-    doc = await task.promise;
-  } catch (e) {
-    await task.destroy().catch(() => undefined);
-    if ((e as { name?: string })?.name === "PasswordException") throw new Error("PDF protégé par mot de passe");
-    throw new Error("PDF illisible ou corrompu");
-  }
-  try {
-    const pages: string[] = [];
-    const maxPages = Math.min(doc.numPages, 40);
-    let totalChars = 0;
-    for (let p = 1; p <= maxPages; p++) {
-      const page = await doc.getPage(p);
-      const content = await page.getTextContent();
-      const lines: string[] = [];
-      let line = "";
-      let lastY: number | null = null;
-      const flush = () => {
-        const t = line.replace(/\s+/g, " ").trim();
-        if (t) lines.push(t);
-        line = "";
-      };
-      for (const raw of content.items) {
-        const item = raw as { str?: unknown; transform?: number[]; hasEOL?: boolean; height?: number };
-        if (typeof item.str !== "string") continue;
-        const y = Array.isArray(item.transform) ? Number(item.transform[5]) : null;
-        const h = Number(item.height);
-        const tol = Number.isFinite(h) && h > 0 ? Math.max(2.5, h * 0.6) : 2.5;
-        if (lastY !== null && y !== null && Number.isFinite(y) && Math.abs(y - lastY) > tol) flush();
-        const s = item.str;
-        if (s) {
-          if (line && !/\s$/.test(line) && !/^\s/.test(s)) line += " ";
-          line += s;
-        }
-        if (item.hasEOL) flush();
-        if (y !== null && Number.isFinite(y)) lastY = y;
-      }
-      flush();
-      const pageText = cleanupExtractedText(lines.join("\n"));
-      if (pageText) {
-        pages.push(pageText);
-        totalChars += pageText.length;
-        if (totalChars >= 12000) break;
-      }
+    for (let i = 0; i < count; i++) {
+      const blob = file.slice(i * PDF_CHUNK_BYTES, Math.min(size, (i + 1) * PDF_CHUNK_BYTES));
+      await request<{ ok: boolean }>(`/api/briefs/pdf/${uploadId}/chunks/${i}`, {
+        method: "PUT",
+        body: blob,
+        headers: { "content-type": "application/pdf" },
+      });
     }
-    return pages.join("\n\n").trim();
+    const res = await request<{ text?: string }>("/api/briefs/pdf/complete", {
+      method: "POST",
+      json: { uploadId, count, name: file.name || "brief.pdf" },
+    });
+    sent = true;
+    return String(res?.text || "");
   } finally {
-    await task.destroy().catch(() => undefined);
+    if (!sent) {
+      await request(`/api/briefs/pdf/${uploadId}?count=${count}`, { method: "DELETE" }).catch(() => undefined);
+    }
   }
 }
 
