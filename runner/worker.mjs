@@ -630,7 +630,7 @@ async function processJob(project) {
     await progress(id, "analyzing", 43, `Analyse de ${utterances.length} phrases • détection des moments forts`, 900);
     const analysis = await api(`/api/runner/projects/${id}/analyze`, {
       method: "POST",
-      body: { duration: meta.duration, utterances },
+      body: { duration: meta.duration, utterances, words: words.map((w) => ({ w: w.w, s: w.s, e: w.e })) },
     });
     const clips = analysis.clips || [];
     if (!clips.length) throw new Error("L'analyse n'a produit aucun clip.");
@@ -989,6 +989,7 @@ async function processCampaignJob(project) {
         body: {
           duration: meta.duration,
           utterances,
+          words: words.map((w) => ({ w: w.w, s: w.s, e: w.e })),
           append: totalClips > 0,
           idxOffset,
           brief: { name: brief.name, notes: brief.notes, cpm: brief.cpm, geo: brief.geo, tags: brief.tags, forbidden: brief.forbidden, accounts: brief.accounts, strict: brief.strict },

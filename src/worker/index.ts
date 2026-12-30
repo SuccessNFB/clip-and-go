@@ -980,12 +980,17 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     duration?: number;
     utterances?: Utterance[];
+    words?: { w?: string; s?: number; e?: number }[];
     append?: boolean;
     idxOffset?: number;
     brief?: Record<string, unknown> | null;
   };
   const duration = Number(body.duration || 0);
   const utterances = Array.isArray(body.utterances) ? body.utterances : [];
+  const words = (Array.isArray(body.words) ? body.words : [])
+    .filter((w) => w && typeof w.w === "string" && w.w.trim() && Number.isFinite(Number(w.s)) && Number.isFinite(Number(w.e)) && Number(w.e) > Number(w.s))
+    .map((w) => ({ w: String(w.w).trim().slice(0, 80), s: Math.max(0, Number(w.s)), e: Math.max(0, Number(w.e)) }))
+    .slice(0, 40000);
   const append = body.append === true;
   const idxOffset = int(body.idxOffset, 0, 0, 100000);
   const briefRaw = body.brief && typeof body.brief === "object" ? body.brief : null;
@@ -1024,6 +1029,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   try {
     const { clips, source, strict: strictApplied } = await analyzeClips(env, {
       utterances: clean,
+      words: words.length ? words : undefined,
       duration: duration || clean[clean.length - 1].e,
       minDur: project.minDur,
       maxDur: project.maxDur,

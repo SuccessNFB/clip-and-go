@@ -13,6 +13,7 @@
     "test:antibot": "node scripts/test-antibot.mjs",
     "test:agent": "node scripts/test-agent.mjs",
     "test:studio": "node scripts/test-studio.mjs",
+    "test:hooks": "node scripts/test-hooks.mjs",
     "test:brain": "node scripts/test-brain.mjs",
     "test:briefs": "node scripts/test-brief-text.mjs",
     "test:drive": "node scripts/test-drive.mjs",

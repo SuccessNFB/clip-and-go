@@ -4,6 +4,7 @@
 // citation du clip, de ses mots-clés et de la plateforme cible.
 
 import type { Clip, PlatformId } from "../shared/types";
+import { classifyOpening, formatSentence, normalizeFrSpacing } from "./sentences";
 
 const STOPWORDS = new Set(
   (
@@ -23,10 +24,7 @@ function norm(s: string): string {
 }
 
 function cleanText(s: string): string {
-  return String(s || "")
-    .replace(/\s+/g, " ")
-    .replace(/^[\s\-–—•»"“']+/g, "")
-    .trim();
+  return normalizeFrSpacing(String(s || "").replace(/^[\s\-–—•»"“']+/g, ""));
 }
 
 function splitSentences(text: string): string[] {
@@ -136,9 +134,12 @@ export interface RecopyOutput {
 }
 
 export function recopyClip({ clip, project, round }: RecopyInput): RecopyOutput {
-  const sentences = splitSentences(clip.quote || clip.description || clip.hook || clip.title);
-  const base = sentences[0] || cleanText(clip.quote || clip.title) || "Le moment fort de la vidéo.";
-  const second = sentences[1] || "";
+  const all = splitSentences(clip.quote || clip.description || clip.hook || clip.title);
+  // Les fragments (« la technique surtout quand… ») ne servent jamais de base à une accroche.
+  const complete = all.filter((s) => classifyOpening(s) !== "fragment");
+  const sentences = complete.length ? complete : all;
+  const base = formatSentence(sentences[0] || cleanText(clip.quote || clip.title) || "Le moment fort de la vidéo.");
+  const second = sentences[1] ? formatSentence(sentences[1]) : "";
   const keywords = extractKeywords(`${clip.quote || ""} ${clip.title || ""} ${clip.description || ""}`);
   const topKw = keywords[0] || "";
 

@@ -9,6 +9,7 @@
 
 import type { ClipScores, PlatformId, Utterance, Word } from "../shared/types";
 import { clamp, extractJson, round, toBase64 } from "./util";
+import { buildSentencesFromUtterances, buildSentencesFromWords, clipSentence, formatSentence, normalizeFrSpacing, type Sentence } from "./sentences";
 
 export interface AiBinding {
   run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
@@ -115,6 +116,8 @@ export interface CampaignContext {
 
 export interface AnalyzeContext {
   utterances: Utterance[];
+  /** Mots horodatés de Whisper (fournis par le runner) : frontières de phrases fiables. */
+  words?: Word[];
   duration: number;
   minDur: number;
   maxDur: number;
@@ -390,7 +393,7 @@ function cleanHashtags(input: unknown, fallbackSeed: string, platform: PlatformI
 }
 
 function cleanLine(v: unknown, maxLen: number): string {
-  let s = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+  let s = typeof v === "string" ? normalizeFrSpacing(v) : "";
   s = s.replace(/^["'«»“”]+|["'«»“”]+$/g, "").trim();
   if (s.length > maxLen) {
     const cut = s.slice(0, maxLen - 1);
@@ -415,7 +418,7 @@ function utteranceText(utts: Utterance[], s: number, e: number): string {
 }
 
 function firstSentence(text: string, maxLen: number): string {
-  const clean = text.replace(/^[\s\-–—]+/, "").trim();
+  const clean = normalizeFrSpacing(text).replace(/^[\s\-–—]+/, "").trim();
   const m = clean.match(/^.+?[.!?…](\s|$)/);
   let s = m ? m[0].trim() : clean;
   if (s.length > maxLen) {
@@ -581,61 +584,183 @@ function materialize(
 /** Score minimal d'un « passage viral » retenu (pas de nombre imposé : tant qu'il y en a, ça continue). */
 const VIRAL_MIN_SCORE = 66;
 
-function heuristicCandidates(ctx: AnalyzeContext): WorkingClip[] {
+/**
+ * Accroche, titre, description et citation d'un clip extractif : uniquement des phrases complètes
+ * (jamais de fragment ni de texte coupé en milieu de phrase).
+ */
+function extractLabels(slice: Sentence[], startSec: number): { title: string; hook: string; description: string; quote: string } | null {
+  const complete = slice.filter((x) => x.kind !== "fragment");
+  const near = complete.filter((x) => x.s >= startSec - 0.05 && x.s < startSec + 16);
+  const pool = (near.length ? near : complete).map((x) => formatSentence(x.text)).filter((t) => t.length >= 8);
+  if (!pool.length) return null;
+  const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
+  const short = pool.find((t) => t.length <= 60 && t.length >= 12 && words(t) >= 3);
+  const medium = pool.find((t) => t.length <= 88 && t.length >= 12 && words(t) >= 3);
+  const hookSrc = short || medium || pool[0];
+  const titleSrc = medium || short || pool[0];
+  const hook = hookSrc.length <= 60 ? hookSrc : shortClause(hookSrc, 60);
+  const title = titleSrc.length <= 88 ? titleSrc : shortClause(titleSrc, 88);
+  const others = pool.filter((t) => t !== titleSrc && t !== hookSrc);
+  const description = clipSentence(others.length ? others.slice(0, 2).join(" ") : pool[0], 180);
+  const quoteSrc = hookSrc.length <= 180 ? hookSrc : titleSrc.length <= 180 ? titleSrc : title;
+  return { title, hook, description, quote: clipSentence(quoteSrc, 180) };
+}
+
+/**
+ * Phrase trop longue pour l'écran : on garde la première proposition complète
+ * (coupe sur une virgule ou un mot de liaison : « C pas le milliardaire | qui va… »).
+ */
+function shortClause(sentence: string, max: number): string {
+  const body = sentence.replace(/[.!?…]+$/, "").trim();
+  if (body.length <= max) return formatSentence(body);
+  const re = /,\s+|\s+(?:qui|que|qu'|dont|où|parce que|car|mais|donc|alors|et|puis|si|quand|lorsque)\s+/gi;
+  const cuts: number[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(body))) cuts.push(m.index);
+  for (const cut of cuts) {
+    const head = body.slice(0, cut).replace(/[\s,;:]+$/, "").trim();
+    if (head.length >= 18 && head.length <= max && head.split(/\s+/).length >= 3) return formatSentence(head);
+  }
+  return clipSentence(sentence, max);
+}
+
+function makeWorkingClip(
+  labels: { title: string; hook: string; description: string; quote: string },
+  s: number,
+  e: number,
+  text: string,
+  opening: string,
+  ctx: AnalyzeContext,
+  baseScore: number,
+): WorkingClip {
+  const hashtags = hashFromText(`${labels.title} ${text}`, ctx.platform);
+  const sc = clamp(Math.round(baseScore), 40, 90);
+  const hook = clamp(Math.round(sc / 10), 3, 9);
+  return {
+    idx: 0,
+    title: labels.title,
+    hook: labels.hook,
+    caption: `${labels.hook}\n\n${labels.description}\n\n${hashtags.join(" ")}`,
+    description: labels.description,
+    hashtags,
+    quote: labels.quote,
+    reason: "Sélection automatique : accroche, chiffres ou question forte dans les premières secondes.",
+    startSec: round(s, 2),
+    endSec: round(e, 2),
+    durationSec: round(e - s, 2),
+    score: sc,
+    scores: { hook, clarity: 7, emotion: clamp(hook - 1, 3, 9), share: hook, overall: sc },
+    _rawScore: sc,
+  };
+}
+
+/** Dernier filet extractif : un clip sur la première phrase complète, accroche sur phrase entière. */
+function fallbackClip(ctx: AnalyzeContext, sentences: Sentence[], total: number): WorkingClip | null {
+  if (!sentences.length || total < 5) return null;
+  const start = sentences.find((x) => x.kind !== "fragment") || sentences[0];
+  const s = round(clamp(start.s, 0, Math.max(0, total - 5)), 2);
+  const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
+  let e = Math.min(total, s + dur);
+  const endAt = sentences.filter((x) => x.e - s >= 5 && x.e - s <= Math.min(ctx.maxDur, total - s)).pop();
+  if (endAt) e = endAt.e;
+  e = round(e, 2);
+  if (e - s < 5) return null;
+  const slice = sentences.filter((x) => x.e > s + 0.05 && x.s < e - 0.05);
+  const text = slice.map((x) => x.text).join(" ").trim();
+  if (!text) return null;
+  const formatted = formatSentence(text);
+  const labels = extractLabels(slice, s) || {
+    title: shortClause(formatted, 88),
+    hook: shortClause(formatted, 60),
+    description: clipSentence(formatted, 180),
+    quote: clipSentence(formatted, 180),
+  };
+  const opening = openingText(ctx.utterances, s);
+  return makeWorkingClip(labels, s, e, text, opening, ctx, 60 + hookAdjustment(opening) * 2);
+}
+
+function heuristicCandidates(ctx: AnalyzeContext, sentences: Sentence[]): WorkingClip[] {
   const utts = ctx.utterances;
   const out: WorkingClip[] = [];
   if (!utts.length) return out;
   const target = (ctx.minDur + ctx.maxDur) / 2;
-  for (let i = 0; i < utts.length && out.length < 400; i++) {
-    const s = utts[i].s;
-    // Cherche la fin de phrase la plus proche de la durée cible.
-    let bestJ = i;
+  const minOk = ctx.minDur * 0.8;
+  // Débuts de clip uniquement sur des débuts de phrase autonomes : jamais « la permettait… ».
+  const starts = sentences.filter((x) => x.kind !== "fragment");
+  if (!starts.length) return out;
+  for (let i = 0; i < starts.length && out.length < 400; i++) {
+    const s = starts[i].s;
+    // Fin : fin de phrase la plus proche de la durée cible, dans les bornes de durée.
+    let bestEnd: number | null = null;
     let bestDiff = Infinity;
-    for (let j = i; j < utts.length; j++) {
-      const d = utts[j].e - s;
-      if (d < ctx.minDur) continue;
+    let lastE = starts[i].e;
+    for (let j = i; j < starts.length; j++) {
+      const sj = starts[j];
+      if (sj.s - s > ctx.maxDur + 8) break;
+      lastE = sj.e;
+      const d = sj.e - s;
+      if (d < minOk) continue;
       if (d > ctx.maxDur + 8) break;
       const diff = Math.abs(d - target);
       if (diff < bestDiff) {
         bestDiff = diff;
-        bestJ = j;
+        bestEnd = sj.e;
       }
       if (d >= target) break;
     }
-    const e = utts[bestJ].e;
-    if (e - s < ctx.minDur * 0.8) continue;
-    const text = utts.slice(i, bestJ + 1).map((u) => u.text).join(" ").trim();
-    const opening = openingText(utts, s);
+    let e = bestEnd ?? lastE;
+    if (e - s > ctx.maxDur) {
+      const ok = starts.slice(i).filter((x) => x.e - s <= ctx.maxDur && x.e - s >= minOk).pop();
+      e = ok ? ok.e : Math.min(ctx.duration || e, s + ctx.maxDur);
+    }
+    if (e - s < minOk) continue;
+    const slice = sentences.filter((x) => x.e > s + 0.05 && x.s < e - 0.05);
+    if (!slice.length) continue;
+    const text = slice.map((x) => x.text).join(" ").trim();
     if (text.split(/\s+/).length < 12) continue;
+    const opening = openingText(utts, s);
     let score = 62 + hookAdjustment(opening) * 2;
     if (/[!?…]/.test(opening)) score += 2;
     if (/\b(tip|astuce|method|méthode|secret|erreur|mistake|argent|money|client|view|vue)\b/i.test(text)) score += 4;
-    const first = firstSentence(opening, 58);
-    const title = first.length >= 18 ? first : firstSentence(text, 58);
-    const description = firstSentence(text.slice(opening.length).trim() || text, 170);
-    const hashtags = hashFromText(`${title} ${text}`, ctx.platform);
-    const sc = clamp(Math.round(score), 40, 90);
-    const hook = clamp(Math.round(sc / 10), 3, 9);
-    out.push({
-      idx: 0,
-      title,
-      hook: firstSentence(opening, 55),
-      caption: `${firstSentence(opening, 90)}\n\n${description}\n\n${hashtags.join(" ")}`,
-      description,
-      hashtags,
-      quote: firstSentence(text, 150),
-      reason: "Sélection automatique : accroche, chiffres ou question forte dans les premières secondes.",
-      startSec: round(s, 2),
-      endSec: round(e, 2),
-      durationSec: round(e - s, 2),
-      score: sc,
-      scores: { hook, clarity: 7, emotion: clamp(hook - 1, 3, 9), share: hook, overall: sc },
-      _rawScore: sc,
-    });
+    const labels = extractLabels(slice, s);
+    if (!labels) continue;
+    out.push(makeWorkingClip(labels, s, e, text, opening, ctx, score));
     // Avance d'environ 60 % de la fenêtre pour proposer des moments variés.
-    while (i + 1 < utts.length && utts[i + 1].s < s + target * 0.6) i++;
+    while (i + 1 < starts.length && starts[i + 1].s < s + target * 0.6) i++;
   }
   return out;
+}
+
+/** Recale un timing (chemin LLM) sur des débuts et fins de phrases complètes. */
+function alignTimingToSentences(
+  timing: { s: number; e: number },
+  sentences: Sentence[],
+  total: number,
+  minDur: number,
+  maxDur: number,
+): { s: number; e: number } {
+  if (!sentences.length) return timing;
+  let { s, e } = timing;
+  const idx = sentences.findIndex((x) => s >= x.s - 0.05 && s < x.e - 0.05);
+  if (idx >= 0) {
+    const cur = sentences[idx];
+    if (cur.kind === "fragment") {
+      const next = sentences.slice(idx + 1).find((x) => x.kind !== "fragment");
+      if (next && e - next.s >= Math.min(minDur, 8)) s = next.s;
+      else if (cur.s > 0 && s - cur.s < 1.5 && e - cur.s <= maxDur) s = cur.s;
+    } else if (s - cur.s <= 3.2 && e - cur.s <= maxDur + 2) {
+      s = cur.s;
+    }
+  }
+  const endIdx = sentences.findIndex((x) => e > x.s + 0.05 && e <= x.e + 0.3);
+  if (endIdx >= 0) e = Math.max(e, sentences[endIdx].e);
+  if (e - s < minDur) {
+    const nextEnd = sentences.find((x) => x.e > e && x.e - s >= minDur && x.e - s <= maxDur);
+    if (nextEnd) e = nextEnd.e;
+  }
+  e = Math.min(total, e, s + maxDur);
+  s = Math.max(0, Math.min(total, s));
+  return { s: round(s, 2), e: round(e, 2) };
 }
 
 function overlapRatio(a: WorkingClip, b: WorkingClip): number {
@@ -711,23 +836,18 @@ function toAnalyzedClips(selected: WorkingClip[]): AnalyzedClip[] {
  * Titre, accroche, citation et texte de légende sont des phrases mot pour mot de la transcription ;
  * seuls les hashtags sont complétés (brief, mots du texte, plateforme).
  */
-function extractStrictClips(utts: Utterance[], ctx: AnalyzeContext, total: number): AnalyzedClip[] {
+function extractStrictClips(utts: Utterance[], ctx: AnalyzeContext, total: number, sentences: Sentence[]): AnalyzedClip[] {
   const forbidden = forbiddenTerms(ctx);
-  const heur = heuristicCandidates(ctx);
+  const heur = heuristicCandidates(ctx, sentences);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
   // Tous les passages viraux (score ≥ seuil), sans chevauchement : aucun nombre imposé.
   const selected = pickDistinct(heur, ctx, forbidden, [], 0.02);
   // Filet de sécurité : aucun passage au-dessus du seuil → on garde le meilleur moment.
   if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.02, 35);
-  // Dernier filet : une fenêtre extractive si aucun candidat n'est exploitable.
+  // Dernier filet : une fenêtre extractive sur phrase complète si aucun candidat n'est exploitable.
   if (selected.length === 0) {
-    const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
-    const s = 0;
-    const e = round(Math.min(total, s + dur), 2);
-    if (e - s >= 5) {
-      const c = materialize({}, { s, e }, utts, ctx);
-      if (c) selected.push(c);
-    }
+    const fb = fallbackClip(ctx, sentences, total);
+    if (fb) selected.push(fb);
   }
   attachBriefTags(selected, ctx);
   return toAnalyzedClips(selected);
@@ -740,14 +860,16 @@ export async function analyzeClips(
   const utts = ctx.utterances.filter((u) => u.e > u.s).sort((a, b) => a.s - b.s);
   if (!utts.length) throw new Error("Transcription vide : aucun texte exploitable.");
   const total = ctx.duration || utts[utts.length - 1].e;
+  // Phrases complètes reconstruites à partir des mots horodatés Whisper (ou des utterances à défaut).
+  const sentences = ctx.words?.length ? buildSentencesFromWords(ctx.words) : buildSentencesFromUtterances(utts);
   // Campagne stricte : chemin dédié 100 % extractif, sans aucun appel LLM.
   const strict = ctx.strict === true || ctx.campaign?.strict === true;
   if (strict) {
-    return { clips: extractStrictClips(utts, ctx, total), source: "heuristique", strict: true };
+    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true };
   }
   // Aucun modèle cloud configuré (production Vercel sans carte bancaire) : analyse 100 % extractive.
   if (!env.AI) {
-    return { clips: extractStrictClips(utts, ctx, total), source: "heuristique", strict: true };
+    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true };
   }
 
   const windows = windowUtterances(utts, 5);
@@ -785,6 +907,8 @@ export async function analyzeClips(
       const wEnd = w.utts[w.utts.length - 1].e;
       if (timing.s < wStart - 1) timing = fitClipTiming(wStart, timing.e, w.utts, total, ctx.minDur, ctx.maxDur) || timing;
       if (timing.e > wEnd + 1) timing = fitClipTiming(timing.s, wEnd, w.utts, total, ctx.minDur, ctx.maxDur) || timing;
+      // Accroche : le clip démarre et finit sur des phrases complètes.
+      timing = alignTimingToSentences(timing, sentences, total, ctx.minDur, ctx.maxDur);
       const clip = materialize(raw, timing, utts, ctx);
       if (clip) {
         pool.push(clip);
@@ -800,18 +924,14 @@ export async function analyzeClips(
 
   // Tous les passages viraux, complétés par l'heuristique si besoin (aucun nombre imposé).
   const selected = pickDistinct(allowedPool, ctx, forbidden);
-  const heur = heuristicCandidates(ctx);
+  const heur = heuristicCandidates(ctx, sentences);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
   pickDistinct(heur, ctx, forbidden, selected);
   if (!selected.length && allowedPool.length) selected.push(allowedPool[0]);
   if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.25, 35);
   if (!selected.length) {
-    const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
-    const e = round(Math.min(total, dur), 2);
-    if (e >= 5) {
-      const c = materialize({}, { s: 0, e }, utts, ctx);
-      if (c) selected.push(c);
-    }
+    const fb = fallbackClip(ctx, sentences, total);
+    if (fb) selected.push(fb);
   }
 
   attachBriefTags(selected, ctx);

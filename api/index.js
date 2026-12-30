@@ -241,6 +241,606 @@ function extractJson(text) {
   }
 }
 
+// src/worker/sentences.ts
+var APOS = /[’‘`]/g;
+function normalizeFrSpacing(text) {
+  let s = String(text || "").replace(APOS, "'").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  s = s.replace(
+    /\b(c|d|j|l|m|n|s|t|qu|jusqu|lorsqu|puisqu|quoiqu) ['’]\s*/gi,
+    (_m, p1) => `${p1}'`
+  );
+  s = s.replace(new RegExp("(\\p{L}) -(?=\\p{L})", "gu"), "$1-");
+  s = s.replace(new RegExp("(\\p{L})- (\\p{L})", "gu"), "$1-$2");
+  s = s.replace(/\s+([,.!?;:])/g, "$1");
+  s = s.replace(/([.!?…])\s*([.!?…]+)/g, "$1");
+  s = s.replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
+  return s.trim();
+}
+function lc(v) {
+  return String(v || "").replace(APOS, "'").toLowerCase();
+}
+function bare(tok) {
+  return lc(tok).replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, "");
+}
+function headOf(tok) {
+  const b = bare(tok);
+  const i = b.indexOf("'");
+  return i > 0 ? b.slice(0, i) : b;
+}
+function restOf(tok) {
+  const b = bare(tok);
+  const i = b.indexOf("'");
+  return i > 0 ? b.slice(i + 1) : "";
+}
+var FRAGMENT_HEADS = /* @__PURE__ */ new Set([
+  "que",
+  "qu",
+  "qui",
+  "dont",
+  "ou",
+  "o\xF9",
+  "lequel",
+  "laquelle",
+  "lesquels",
+  "lesquelles"
+]);
+var NON_CONTENT_BEFORE = /* @__PURE__ */ new Set([
+  "et",
+  "ou",
+  "mais",
+  "donc",
+  "or",
+  "ni",
+  "car",
+  "que",
+  "qu",
+  "qui",
+  "quand",
+  "si",
+  "lorsque",
+  "comme",
+  "parce",
+  "puisque",
+  "o\xF9",
+  "dont",
+  "pour",
+  "afin",
+  "puis",
+  "alors",
+  "apr\xE8s",
+  "avant",
+  "sans",
+  "avec",
+  "sur",
+  "dans",
+  "sous",
+  "chez",
+  "vers",
+  "\xE0",
+  "au",
+  "aux",
+  "de",
+  "du",
+  "des",
+  "d",
+  "en",
+  "le",
+  "la",
+  "les",
+  "l",
+  "un",
+  "une",
+  "ce",
+  "cet",
+  "cette",
+  "ces",
+  "mon",
+  "ma",
+  "mes",
+  "ton",
+  "ta",
+  "tes",
+  "son",
+  "sa",
+  "ses",
+  "notre",
+  "nos",
+  "votre",
+  "vos",
+  "leur",
+  "leurs",
+  "tout",
+  "tous",
+  "toute",
+  "toutes",
+  "chaque",
+  "aucun",
+  "aucune",
+  "plusieurs",
+  "tr\xE8s",
+  "trop",
+  "plus",
+  "moins",
+  "bien",
+  "mal",
+  "aussi",
+  "juste",
+  "vraiment",
+  "surtout",
+  "m\xEAme",
+  "meme",
+  "toujours",
+  "jamais",
+  "pas",
+  "ne",
+  "n",
+  "y",
+  "c",
+  "si",
+  "oui",
+  "non",
+  "ok",
+  "okay",
+  "bref",
+  "genre",
+  "voil\xE0",
+  "voila",
+  "du",
+  "coup"
+]);
+var OBJECT_CLITICS = /* @__PURE__ */ new Set(["le", "la", "les", "l", "me", "m", "te", "t", "se", "s", "lui", "leur", "y", "en", "d"]);
+var NP_BARRIER = /* @__PURE__ */ new Set([
+  "surtout",
+  "quand",
+  "lorsque",
+  "si",
+  "parce",
+  "m\xEAme",
+  "meme",
+  "aussi",
+  "toujours",
+  "jamais",
+  "car",
+  "mais",
+  "et",
+  "puis",
+  "apr\xE8s",
+  "apres",
+  "alors",
+  "donc",
+  "ensuite",
+  "comme"
+]);
+var WEAK_STARTS = [
+  ["et"],
+  ["ou"],
+  ["mais"],
+  ["donc"],
+  ["or"],
+  ["ni"],
+  ["alors"],
+  ["du", "coup"],
+  ["apr\xE8s"],
+  ["puis"],
+  ["ensuite"],
+  ["sinon"],
+  ["voil\xE0"],
+  ["bon"],
+  ["ben"],
+  ["bah"],
+  ["euh"],
+  ["hum"],
+  ["heu"],
+  ["genre"],
+  ["enfin"],
+  ["bref"],
+  ["quoi"],
+  ["hein"],
+  ["en", "fait"],
+  ["parce", "que"],
+  ["car"],
+  ["comme"]
+];
+var SUBJECT_OR_DET = /* @__PURE__ */ new Set([
+  "je",
+  "j",
+  "tu",
+  "il",
+  "elle",
+  "on",
+  "nous",
+  "vous",
+  "ils",
+  "elles",
+  "\xE7a",
+  "ca",
+  "c",
+  "un",
+  "une",
+  "le",
+  "la",
+  "les",
+  "l",
+  "des",
+  "mon",
+  "ma",
+  "mes",
+  "ton",
+  "ta",
+  "tes",
+  "son",
+  "sa",
+  "ses",
+  "ce",
+  "cette",
+  "ces",
+  "du",
+  "personne",
+  "tout",
+  "tous"
+]);
+var IMPERATIVES = /* @__PURE__ */ new Set([
+  "supprime",
+  "supprimes",
+  "arr\xEAte",
+  "arr\xEAtes",
+  "regarde",
+  "\xE9coute",
+  "ecoute",
+  "essaie",
+  "teste",
+  "comprends",
+  "retiens",
+  "imagine",
+  "accepte",
+  "l\xE8ve",
+  "leve",
+  "choisis",
+  "\xE9vite",
+  "evite",
+  "souviens",
+  "enl\xE8ve",
+  "enleve",
+  "adopte",
+  "construis",
+  "apprends",
+  "travaille",
+  "t\xE9l\xE9phone",
+  "telephone",
+  "publie",
+  "appelle",
+  "\xE9cris",
+  "ecris",
+  "r\xE9p\xE8te",
+  "repete",
+  "recommence"
+]);
+var DISCOURSE_THEN_STRONG = /* @__PURE__ */ new Set(["donc", "alors", "mais", "apr\xE8s", "apres", "ensuite", "du", "sinon"]);
+var SUBJECT_PRONOUN = /* @__PURE__ */ new Set(["je", "j", "tu", "il", "elle", "on", "nous", "vous", "ils", "elles", "\xE7a", "ca", "c"]);
+var CLITIC_BEFORE_FAUT = /* @__PURE__ */ new Set([...SUBJECT_PRONOUN, "n", "ne", "lui", "y", "qui", "qu", "que", "le", "la", "les", "l", "me", "te", "se", "m", "t", "s", "vous"]);
+var VERBISH_ENDINGS = /(?:ait|aient|ais|ions|iez|era|erai|eras|eront|erez|erons|er|ée|ées|és|é|ir|issons|issez|issent|ons|ez|ent|ra|ras|ront|rez|rons|it|is)$/;
+var COMMON_VERBS = /* @__PURE__ */ new Set([
+  "est",
+  "sont",
+  "\xE9tais",
+  "etais",
+  "\xE9tait",
+  "etait",
+  "\xE9taient",
+  "etaient",
+  "faut",
+  "peut",
+  "veut",
+  "doit",
+  "fait",
+  "font",
+  "vais",
+  "va",
+  "vas",
+  "suis",
+  "es",
+  "as",
+  "ai",
+  "avons",
+  "avez",
+  "ont",
+  "sait",
+  "voit",
+  "prend",
+  "met",
+  "dit",
+  "vit",
+  "vient",
+  "tient",
+  "reste",
+  "pense",
+  "crois",
+  "trouve",
+  "donne",
+  "parle",
+  "regarde",
+  "essaie",
+  "arr\xEAte",
+  "arrete",
+  "supprime",
+  "travaille",
+  "gagne",
+  "perd",
+  "change",
+  "garde",
+  "cr\xE9e",
+  "cree",
+  "ach\xE8te",
+  "achete",
+  "vend",
+  "choisit",
+  "r\xE9ussit",
+  "reussit",
+  "agit",
+  "comprend",
+  "apprend",
+  "r\xE9p\xE8te",
+  "repete",
+  "\xE9vite",
+  "evite",
+  "accepte",
+  "refuse",
+  "ose",
+  "m\xE9rite",
+  "merite",
+  "d\xE9pend",
+  "depend",
+  "compte",
+  "co\xFBte",
+  "coute",
+  "vaut",
+  "sert",
+  "suffit",
+  "manque",
+  "marche",
+  "avance",
+  "recule",
+  "monte",
+  "descend",
+  "entre",
+  "sort",
+  "part",
+  "arrive",
+  "passe",
+  "revient",
+  "devient",
+  "semble",
+  "para\xEEt",
+  "parait",
+  "existe",
+  "importe",
+  "emp\xEAche",
+  "empeche",
+  "capte",
+  "enl\xE8ve",
+  "enleve",
+  "retire",
+  "adopte",
+  "enferme",
+  "enfermes",
+  "ferme",
+  "ouvre",
+  "bois",
+  "mange",
+  "dors",
+  "sors",
+  "rentre",
+  "appelle",
+  "t\xE9l\xE9phone",
+  "telephone",
+  "poste",
+  "publie",
+  "\xE9cris",
+  "ecris",
+  "lis",
+  "joue",
+  "perds",
+  "gagnes",
+  "gagne",
+  "attire",
+  "repousse",
+  "aide",
+  "nuis",
+  "comptes"
+]);
+function looksVerbish(tok) {
+  const t = bare(tok);
+  if (!t || t.length < 3) return false;
+  if (COMMON_VERBS.has(t)) return true;
+  if (t.length < 4) return false;
+  return VERBISH_ENDINGS.test(t);
+}
+function countVerbs(words, from, to) {
+  let n = 0;
+  for (let k = from; k <= to; k++) {
+    if (looksVerbish(words[k].w)) n++;
+  }
+  return n;
+}
+function classifyOpening(raw) {
+  const text = normalizeFrSpacing(raw);
+  const toks = text.split(/\s+/).filter(Boolean);
+  if (!toks.length) return "fragment";
+  const firstRaw = bare(toks[0]);
+  if (!firstRaw) return "fragment";
+  const bareToks = toks.slice(0, 3).map((t) => bare(t));
+  for (const phrase of WEAK_STARTS) {
+    if (phrase.length > bareToks.length) continue;
+    if (phrase.every((p, k) => bareToks[k] === p)) return "weak";
+  }
+  const head = headOf(toks[0]);
+  const rest = restOf(toks[0]);
+  const elided = rest.length > 0;
+  if (FRAGMENT_HEADS.has(head)) return "fragment";
+  if (OBJECT_CLITICS.has(head)) {
+    if (elided) {
+      if (head === "l") {
+        const second2 = bare(toks[1] || "");
+        if (second2 && looksVerbish(second2)) return "fragment";
+        if (second2 && NP_BARRIER.has(bare(toks[2] || ""))) return "fragment";
+        return "clean";
+      }
+      if (rest === "as" || rest === "es" || rest === "est" || rest === "a" || rest === "ai") return "clean";
+      if (looksVerbish(rest)) return "fragment";
+      return head === "d" ? "fragment" : "clean";
+    }
+    const second = toks[1] ? bare(toks[1]) : "";
+    const third = toks[2] ? bare(toks[2]) : "";
+    if (second && looksVerbish(toks[1])) return "fragment";
+    if (!second) return "fragment";
+    if (third && NP_BARRIER.has(third)) return "fragment";
+    return "clean";
+  }
+  return "clean";
+}
+function stripLeadingWeak(text) {
+  let toks = normalizeFrSpacing(text).split(/\s+/).filter(Boolean);
+  for (let pass = 0; pass < 2; pass++) {
+    let removed = false;
+    for (const phrase of WEAK_STARTS) {
+      if (phrase.length >= toks.length) continue;
+      if (phrase.every((p, k) => bare(toks[k]) === p)) {
+        toks = toks.slice(phrase.length);
+        removed = true;
+        break;
+      }
+    }
+    if (!removed) break;
+  }
+  return toks.join(" ");
+}
+function formatSentence(raw) {
+  let s = normalizeFrSpacing(raw);
+  s = stripLeadingWeak(s);
+  s = s.replace(/^[\s"'«»“”\-–—•,;:]+/, "").trim();
+  if (!s) return "";
+  s = s.charAt(0).toUpperCase() + s.slice(1);
+  s = s.replace(/[\s,;:–—-]+$/, "");
+  s = s.replace(/\s*[;:]\s*/g, ", ");
+  if (!/[.!?…]$/.test(s)) s += ".";
+  return s;
+}
+var PAUSE_BREAK = 0.75;
+function cleanWords(rawWords) {
+  const out = [];
+  const sorted = (rawWords || []).map((w) => ({ w: String(w?.w ?? "").trim(), s: Number(w?.s), e: Number(w?.e) })).filter((w) => w.w && Number.isFinite(w.s) && Number.isFinite(w.e)).sort((a, b) => a.s - b.s || a.e - b.e);
+  for (const w of sorted) {
+    if (/^[.?!…,;:]+$/.test(w.w) && out.length) {
+      const prev = out[out.length - 1];
+      prev.w = `${prev.w}${w.w}`.replace(/\s+/g, "");
+      prev.e = Math.max(prev.e, w.e);
+    } else {
+      out.push({ ...w });
+    }
+  }
+  return out;
+}
+function hasStrongEnd(tok) {
+  return /[.!?…]["»”')]*$/.test(tok.trim());
+}
+function isContentBefore(prev) {
+  return prev.length > 0 && !NON_CONTENT_BEFORE.has(prev);
+}
+function heuristicBoundary(words, start, i) {
+  const curLen = i - start + 1;
+  if (curLen < 3) return false;
+  const prevTok = words[i].w.trim();
+  if (/[,;:]$/.test(prevTok)) return false;
+  const prevBare = bare(prevTok);
+  if (!isContentBefore(prevBare)) return false;
+  const next = words[i + 1];
+  if (!next) return false;
+  const nextHead = headOf(next.w);
+  const after = words[i + 2] ? headOf(words[i + 2].w) : "";
+  const twoAfter = words[i + 2] ? words[i + 2].w.trim().toLowerCase() : "";
+  const hasVerb = countVerbs(words, start, i) > 0;
+  const isSi = nextHead === "si" && (SUBJECT_OR_DET.has(after) || after === "") && !looksVerbish(prevTok);
+  const isQuand = (nextHead === "quand" || nextHead === "lorsque") && SUBJECT_OR_DET.has(after) && !looksVerbish(prevTok);
+  if ((isSi || isQuand) && curLen >= 4 && hasVerb) return true;
+  const two = `${nextHead} ${after}`.trim();
+  const startsStrong = two === "les gens" || two === "tout le monde" || two === "il faut" || two === "est ce" || two === "qu est" || nextHead === "personne" || nextHead === "quelqu'un" || nextHead === "quelquun" || nextHead === "pourquoi" || nextHead === "comment" || nextHead === "faut" && !CLITIC_BEFORE_FAUT.has(prevBare);
+  if (startsStrong && curLen >= 5 && hasVerb) return true;
+  if (IMPERATIVES.has(nextHead) && !SUBJECT_PRONOUN.has(prevBare) && curLen >= 4 && hasVerb && twoAfter !== "") return true;
+  if (DISCOURSE_THEN_STRONG.has(nextHead) && curLen >= 5 && hasVerb) {
+    const afterAfter = words[i + 3] ? headOf(words[i + 3].w) : "";
+    if (after === "si" || after === "quand" || after === "lorsque") return true;
+    if (nextHead === "donc" || nextHead === "alors" || nextHead === "mais") {
+      if (after === "il" && afterAfter === "faut" || after === "faut" || after === "personne" || after === "tout" || after === "les" && afterAfter === "gens") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+function buildSentencesFromWords(rawWords) {
+  const words = cleanWords(rawWords);
+  if (!words.length) return [];
+  const out = [];
+  let start = 0;
+  const flush = (end) => {
+    if (end < start) return;
+    const slice = words.slice(start, end + 1);
+    const text = normalizeFrSpacing(slice.map((w) => w.w).join(" "));
+    if (text) {
+      out.push({
+        s: slice[0].s,
+        e: slice[slice.length - 1].e,
+        text,
+        kind: classifyOpening(text)
+      });
+    }
+    start = end + 1;
+  };
+  for (let i = 0; i < words.length; i++) {
+    const cur = words[i];
+    const next = words[i + 1];
+    if (!next) {
+      flush(i);
+      break;
+    }
+    const gap = next.s - cur.e;
+    const boundary = hasStrongEnd(cur.w) || gap > PAUSE_BREAK || heuristicBoundary(words, start, i);
+    if (boundary) flush(i);
+  }
+  return out;
+}
+function utterancesToWords(utts) {
+  const out = [];
+  for (const u of utts || []) {
+    const s = Number(u?.s);
+    const e = Number(u?.e);
+    const text = String(u?.text ?? "").trim();
+    if (!text || !Number.isFinite(s) || !Number.isFinite(e) || e <= s) continue;
+    const parts = text.split(/\s+/).filter(Boolean);
+    const total = parts.reduce((n, p) => n + p.length + 1, 0) || 1;
+    let acc = 0;
+    for (const p of parts) {
+      const ws = s + (e - s) * acc / total;
+      acc += p.length + 1;
+      const we = s + (e - s) * acc / total;
+      out.push({ w: p, s: Math.round(ws * 1e3) / 1e3, e: Math.round(we * 1e3) / 1e3 });
+    }
+  }
+  return out;
+}
+function buildSentencesFromUtterances(utts) {
+  return buildSentencesFromWords(utterancesToWords(utts));
+}
+function clipSentence(text, max) {
+  const clean2 = normalizeFrSpacing(text);
+  if (clean2.length <= max) return clean2;
+  const cut = clean2.slice(0, max - 1);
+  const sp = cut.lastIndexOf(" ");
+  const base = (sp > max * 0.55 ? cut.slice(0, sp) : cut).replace(/[\s,.;:!?–—-]+$/g, "");
+  return `${base}\u2026`;
+}
+
 // src/worker/ai.ts
 var WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo";
 var LLM_PRIMARY = "@cf/openai/gpt-oss-120b";
@@ -577,7 +1177,7 @@ function cleanHashtags(input, fallbackSeed, platform) {
   return out.slice(0, 6);
 }
 function cleanLine(v, maxLen) {
-  let s = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+  let s = typeof v === "string" ? normalizeFrSpacing(v) : "";
   s = s.replace(/^["'«»“”]+|["'«»“”]+$/g, "").trim();
   if (s.length > maxLen) {
     const cut = s.slice(0, maxLen - 1);
@@ -594,7 +1194,7 @@ function utteranceText(utts, s, e) {
   return utts.filter((u) => u.e > s + 0.05 && u.s < e - 0.05).map((u) => u.text).join(" ").replace(/\s+/g, " ").trim();
 }
 function firstSentence(text, maxLen) {
-  const clean2 = text.replace(/^[\s\-–—]+/, "").trim();
+  const clean2 = normalizeFrSpacing(text).replace(/^[\s\-–—]+/, "").trim();
   const m = clean2.match(/^.+?[.!?…](\s|$)/);
   let s = m ? m[0].trim() : clean2;
   if (s.length > maxLen) {
@@ -731,63 +1331,155 @@ ${hashtags.join(" ")}`.trim();
   };
 }
 var VIRAL_MIN_SCORE = 66;
-function heuristicCandidates(ctx) {
+function extractLabels(slice, startSec) {
+  const complete = slice.filter((x) => x.kind !== "fragment");
+  const near = complete.filter((x) => x.s >= startSec - 0.05 && x.s < startSec + 16);
+  const pool = (near.length ? near : complete).map((x) => formatSentence(x.text)).filter((t) => t.length >= 8);
+  if (!pool.length) return null;
+  const words = (t) => t.split(/\s+/).filter(Boolean).length;
+  const short = pool.find((t) => t.length <= 60 && t.length >= 12 && words(t) >= 3);
+  const medium = pool.find((t) => t.length <= 88 && t.length >= 12 && words(t) >= 3);
+  const hookSrc = short || medium || pool[0];
+  const titleSrc = medium || short || pool[0];
+  const hook = hookSrc.length <= 60 ? hookSrc : shortClause(hookSrc, 60);
+  const title = titleSrc.length <= 88 ? titleSrc : shortClause(titleSrc, 88);
+  const others = pool.filter((t) => t !== titleSrc && t !== hookSrc);
+  const description = clipSentence(others.length ? others.slice(0, 2).join(" ") : pool[0], 180);
+  const quoteSrc = hookSrc.length <= 180 ? hookSrc : titleSrc.length <= 180 ? titleSrc : title;
+  return { title, hook, description, quote: clipSentence(quoteSrc, 180) };
+}
+function shortClause(sentence, max) {
+  const body = sentence.replace(/[.!?…]+$/, "").trim();
+  if (body.length <= max) return formatSentence(body);
+  const re = /,\s+|\s+(?:qui|que|qu'|dont|où|parce que|car|mais|donc|alors|et|puis|si|quand|lorsque)\s+/gi;
+  const cuts = [];
+  let m;
+  while (m = re.exec(body)) cuts.push(m.index);
+  for (const cut of cuts) {
+    const head = body.slice(0, cut).replace(/[\s,;:]+$/, "").trim();
+    if (head.length >= 18 && head.length <= max && head.split(/\s+/).length >= 3) return formatSentence(head);
+  }
+  return clipSentence(sentence, max);
+}
+function makeWorkingClip(labels, s, e, text, opening, ctx, baseScore) {
+  const hashtags = hashFromText(`${labels.title} ${text}`, ctx.platform);
+  const sc = clamp(Math.round(baseScore), 40, 90);
+  const hook = clamp(Math.round(sc / 10), 3, 9);
+  return {
+    idx: 0,
+    title: labels.title,
+    hook: labels.hook,
+    caption: `${labels.hook}
+
+${labels.description}
+
+${hashtags.join(" ")}`,
+    description: labels.description,
+    hashtags,
+    quote: labels.quote,
+    reason: "S\xE9lection automatique : accroche, chiffres ou question forte dans les premi\xE8res secondes.",
+    startSec: round(s, 2),
+    endSec: round(e, 2),
+    durationSec: round(e - s, 2),
+    score: sc,
+    scores: { hook, clarity: 7, emotion: clamp(hook - 1, 3, 9), share: hook, overall: sc },
+    _rawScore: sc
+  };
+}
+function fallbackClip(ctx, sentences, total) {
+  if (!sentences.length || total < 5) return null;
+  const start = sentences.find((x) => x.kind !== "fragment") || sentences[0];
+  const s = round(clamp(start.s, 0, Math.max(0, total - 5)), 2);
+  const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
+  let e = Math.min(total, s + dur);
+  const endAt = sentences.filter((x) => x.e - s >= 5 && x.e - s <= Math.min(ctx.maxDur, total - s)).pop();
+  if (endAt) e = endAt.e;
+  e = round(e, 2);
+  if (e - s < 5) return null;
+  const slice = sentences.filter((x) => x.e > s + 0.05 && x.s < e - 0.05);
+  const text = slice.map((x) => x.text).join(" ").trim();
+  if (!text) return null;
+  const formatted = formatSentence(text);
+  const labels = extractLabels(slice, s) || {
+    title: shortClause(formatted, 88),
+    hook: shortClause(formatted, 60),
+    description: clipSentence(formatted, 180),
+    quote: clipSentence(formatted, 180)
+  };
+  const opening = openingText(ctx.utterances, s);
+  return makeWorkingClip(labels, s, e, text, opening, ctx, 60 + hookAdjustment(opening) * 2);
+}
+function heuristicCandidates(ctx, sentences) {
   const utts = ctx.utterances;
   const out = [];
   if (!utts.length) return out;
   const target = (ctx.minDur + ctx.maxDur) / 2;
-  for (let i = 0; i < utts.length && out.length < 400; i++) {
-    const s = utts[i].s;
-    let bestJ = i;
+  const minOk = ctx.minDur * 0.8;
+  const starts = sentences.filter((x) => x.kind !== "fragment");
+  if (!starts.length) return out;
+  for (let i = 0; i < starts.length && out.length < 400; i++) {
+    const s = starts[i].s;
+    let bestEnd = null;
     let bestDiff = Infinity;
-    for (let j = i; j < utts.length; j++) {
-      const d = utts[j].e - s;
-      if (d < ctx.minDur) continue;
+    let lastE = starts[i].e;
+    for (let j = i; j < starts.length; j++) {
+      const sj = starts[j];
+      if (sj.s - s > ctx.maxDur + 8) break;
+      lastE = sj.e;
+      const d = sj.e - s;
+      if (d < minOk) continue;
       if (d > ctx.maxDur + 8) break;
       const diff = Math.abs(d - target);
       if (diff < bestDiff) {
         bestDiff = diff;
-        bestJ = j;
+        bestEnd = sj.e;
       }
       if (d >= target) break;
     }
-    const e = utts[bestJ].e;
-    if (e - s < ctx.minDur * 0.8) continue;
-    const text = utts.slice(i, bestJ + 1).map((u) => u.text).join(" ").trim();
-    const opening = openingText(utts, s);
+    let e = bestEnd ?? lastE;
+    if (e - s > ctx.maxDur) {
+      const ok = starts.slice(i).filter((x) => x.e - s <= ctx.maxDur && x.e - s >= minOk).pop();
+      e = ok ? ok.e : Math.min(ctx.duration || e, s + ctx.maxDur);
+    }
+    if (e - s < minOk) continue;
+    const slice = sentences.filter((x) => x.e > s + 0.05 && x.s < e - 0.05);
+    if (!slice.length) continue;
+    const text = slice.map((x) => x.text).join(" ").trim();
     if (text.split(/\s+/).length < 12) continue;
+    const opening = openingText(utts, s);
     let score = 62 + hookAdjustment(opening) * 2;
     if (/[!?…]/.test(opening)) score += 2;
     if (/\b(tip|astuce|method|méthode|secret|erreur|mistake|argent|money|client|view|vue)\b/i.test(text)) score += 4;
-    const first = firstSentence(opening, 58);
-    const title = first.length >= 18 ? first : firstSentence(text, 58);
-    const description = firstSentence(text.slice(opening.length).trim() || text, 170);
-    const hashtags = hashFromText(`${title} ${text}`, ctx.platform);
-    const sc = clamp(Math.round(score), 40, 90);
-    const hook = clamp(Math.round(sc / 10), 3, 9);
-    out.push({
-      idx: 0,
-      title,
-      hook: firstSentence(opening, 55),
-      caption: `${firstSentence(opening, 90)}
-
-${description}
-
-${hashtags.join(" ")}`,
-      description,
-      hashtags,
-      quote: firstSentence(text, 150),
-      reason: "S\xE9lection automatique : accroche, chiffres ou question forte dans les premi\xE8res secondes.",
-      startSec: round(s, 2),
-      endSec: round(e, 2),
-      durationSec: round(e - s, 2),
-      score: sc,
-      scores: { hook, clarity: 7, emotion: clamp(hook - 1, 3, 9), share: hook, overall: sc },
-      _rawScore: sc
-    });
-    while (i + 1 < utts.length && utts[i + 1].s < s + target * 0.6) i++;
+    const labels = extractLabels(slice, s);
+    if (!labels) continue;
+    out.push(makeWorkingClip(labels, s, e, text, opening, ctx, score));
+    while (i + 1 < starts.length && starts[i + 1].s < s + target * 0.6) i++;
   }
   return out;
+}
+function alignTimingToSentences(timing, sentences, total, minDur, maxDur) {
+  if (!sentences.length) return timing;
+  let { s, e } = timing;
+  const idx = sentences.findIndex((x) => s >= x.s - 0.05 && s < x.e - 0.05);
+  if (idx >= 0) {
+    const cur = sentences[idx];
+    if (cur.kind === "fragment") {
+      const next = sentences.slice(idx + 1).find((x) => x.kind !== "fragment");
+      if (next && e - next.s >= Math.min(minDur, 8)) s = next.s;
+      else if (cur.s > 0 && s - cur.s < 1.5 && e - cur.s <= maxDur) s = cur.s;
+    } else if (s - cur.s <= 3.2 && e - cur.s <= maxDur + 2) {
+      s = cur.s;
+    }
+  }
+  const endIdx = sentences.findIndex((x) => e > x.s + 0.05 && e <= x.e + 0.3);
+  if (endIdx >= 0) e = Math.max(e, sentences[endIdx].e);
+  if (e - s < minDur) {
+    const nextEnd = sentences.find((x) => x.e > e && x.e - s >= minDur && x.e - s <= maxDur);
+    if (nextEnd) e = nextEnd.e;
+  }
+  e = Math.min(total, e, s + maxDur);
+  s = Math.max(0, Math.min(total, s));
+  return { s: round(s, 2), e: round(e, 2) };
 }
 function overlapRatio(a, b) {
   const inter = Math.max(0, Math.min(a.endSec, b.endSec) - Math.max(a.startSec, b.startSec));
@@ -843,20 +1535,15 @@ function toAnalyzedClips(selected) {
     scores: c.scores
   }));
 }
-function extractStrictClips(utts, ctx, total) {
+function extractStrictClips(utts, ctx, total, sentences) {
   const forbidden = forbiddenTerms(ctx);
-  const heur = heuristicCandidates(ctx);
+  const heur = heuristicCandidates(ctx, sentences);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
   const selected = pickDistinct(heur, ctx, forbidden, [], 0.02);
   if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.02, 35);
   if (selected.length === 0) {
-    const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
-    const s = 0;
-    const e = round(Math.min(total, s + dur), 2);
-    if (e - s >= 5) {
-      const c = materialize({}, { s, e }, utts, ctx);
-      if (c) selected.push(c);
-    }
+    const fb = fallbackClip(ctx, sentences, total);
+    if (fb) selected.push(fb);
   }
   attachBriefTags(selected, ctx);
   return toAnalyzedClips(selected);
@@ -865,12 +1552,13 @@ async function analyzeClips(env, ctx) {
   const utts = ctx.utterances.filter((u) => u.e > u.s).sort((a, b) => a.s - b.s);
   if (!utts.length) throw new Error("Transcription vide : aucun texte exploitable.");
   const total = ctx.duration || utts[utts.length - 1].e;
+  const sentences = ctx.words?.length ? buildSentencesFromWords(ctx.words) : buildSentencesFromUtterances(utts);
   const strict = ctx.strict === true || ctx.campaign?.strict === true;
   if (strict) {
-    return { clips: extractStrictClips(utts, ctx, total), source: "heuristique", strict: true };
+    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true };
   }
   if (!env.AI) {
-    return { clips: extractStrictClips(utts, ctx, total), source: "heuristique", strict: true };
+    return { clips: extractStrictClips(utts, ctx, total, sentences), source: "heuristique", strict: true };
   }
   const windows = windowUtterances(utts, 5);
   let llmUsed = 0;
@@ -903,6 +1591,7 @@ async function analyzeClips(env, ctx) {
       const wEnd = w.utts[w.utts.length - 1].e;
       if (timing.s < wStart - 1) timing = fitClipTiming(wStart, timing.e, w.utts, total, ctx.minDur, ctx.maxDur) || timing;
       if (timing.e > wEnd + 1) timing = fitClipTiming(timing.s, wEnd, w.utts, total, ctx.minDur, ctx.maxDur) || timing;
+      timing = alignTimingToSentences(timing, sentences, total, ctx.minDur, ctx.maxDur);
       const clip = materialize(raw, timing, utts, ctx);
       if (clip) {
         pool.push(clip);
@@ -914,18 +1603,14 @@ async function analyzeClips(env, ctx) {
   const allowedPool = pool.filter((c) => !violatesForbidden(c, forbidden));
   allowedPool.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
   const selected = pickDistinct(allowedPool, ctx, forbidden);
-  const heur = heuristicCandidates(ctx);
+  const heur = heuristicCandidates(ctx, sentences);
   heur.sort((a, b) => b.score - a.score || a.startSec - b.startSec);
   pickDistinct(heur, ctx, forbidden, selected);
   if (!selected.length && allowedPool.length) selected.push(allowedPool[0]);
   if (!selected.length && heur.length) pickDistinct([heur[0]], ctx, forbidden, selected, 0.25, 35);
   if (!selected.length) {
-    const dur = Math.min(ctx.maxDur, Math.max(ctx.minDur, total * 0.3));
-    const e = round(Math.min(total, dur), 2);
-    if (e >= 5) {
-      const c = materialize({}, { s: 0, e }, utts, ctx);
-      if (c) selected.push(c);
-    }
+    const fb = fallbackClip(ctx, sentences, total);
+    if (fb) selected.push(fb);
   }
   attachBriefTags(selected, ctx);
   const clips = toAnalyzedClips(selected);
@@ -4541,7 +5226,7 @@ function norm3(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 function cleanText2(s) {
-  return String(s || "").replace(/\s+/g, " ").replace(/^[\s\-–—•»"“']+/g, "").trim();
+  return normalizeFrSpacing(String(s || "").replace(/^[\s\-–—•»"“']+/g, ""));
 }
 function splitSentences(text) {
   return cleanText2(text).split(/(?<=[.!?…])\s+|\n+/).map((s) => s.trim()).filter((s) => s.length >= 12);
@@ -4619,9 +5304,11 @@ function pickDifferent(candidates, current, str2, seed) {
   return candidates[start];
 }
 function recopyClip({ clip, project, round: round3 }) {
-  const sentences = splitSentences(clip.quote || clip.description || clip.hook || clip.title);
-  const base = sentences[0] || cleanText2(clip.quote || clip.title) || "Le moment fort de la vid\xE9o.";
-  const second = sentences[1] || "";
+  const all = splitSentences(clip.quote || clip.description || clip.hook || clip.title);
+  const complete = all.filter((s) => classifyOpening(s) !== "fragment");
+  const sentences = complete.length ? complete : all;
+  const base = formatSentence(sentences[0] || cleanText2(clip.quote || clip.title) || "Le moment fort de la vid\xE9o.");
+  const second = sentences[1] ? formatSentence(sentences[1]) : "";
   const keywords = extractKeywords(`${clip.quote || ""} ${clip.title || ""} ${clip.description || ""}`);
   const topKw = keywords[0] || "";
   const rawHooks = HOOK_TEMPLATES.map((fn) => capitalize(fn(truncateSmart(base, 110))));
@@ -7678,6 +8365,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const duration = Number(body.duration || 0);
   const utterances = Array.isArray(body.utterances) ? body.utterances : [];
+  const words = (Array.isArray(body.words) ? body.words : []).filter((w) => w && typeof w.w === "string" && w.w.trim() && Number.isFinite(Number(w.s)) && Number.isFinite(Number(w.e)) && Number(w.e) > Number(w.s)).map((w) => ({ w: String(w.w).trim().slice(0, 80), s: Math.max(0, Number(w.s)), e: Math.max(0, Number(w.e)) })).slice(0, 4e4);
   const append = body.append === true;
   const idxOffset = int(body.idxOffset, 0, 0, 1e5);
   const briefRaw = body.brief && typeof body.brief === "object" ? body.brief : null;
@@ -7702,6 +8390,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   try {
     const { clips, source, strict: strictApplied } = await analyzeClips(env, {
       utterances: clean2,
+      words: words.length ? words : void 0,
       duration: duration || clean2[clean2.length - 1].e,
       minDur: project.minDur,
       maxDur: project.maxDur,
