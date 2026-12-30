@@ -133,13 +133,18 @@ export async function buildProjectAssembly(
   }
 
   const byClipRaw = Array.isArray(mixing.byClip) ? (mixing.byClip as Record<string, unknown>[]) : [];
-  const byClip = new Map<number, { cta: string | null; music: string | null }>();
+  const byClip = new Map<
+    number,
+    { cta: string | null; music: string | null; brollShift: number; brollOff: boolean }
+  >();
   for (const entry of byClipRaw) {
     const idx = Number(entry?.idx);
     if (!Number.isFinite(idx)) continue;
     byClip.set(Math.trunc(idx), {
       cta: entry?.cta ? String(entry.cta) : null,
       music: entry?.music ? String(entry.music) : null,
+      brollShift: Math.trunc(Number(entry?.brollShift) || 0),
+      brollOff: entry?.brollOff === true,
     });
   }
 
@@ -178,7 +183,9 @@ export async function buildProjectAssembly(
       totalSec,
       ctaName,
       musicName,
-      brolls: brollWindowsFor(baseSec, idx, pools.brolls),
+      brolls: manifestClip?.brollOff
+        ? []
+        : brollWindowsFor(baseSec, idx + (manifestClip?.brollShift || 0), pools.brolls),
       titleSec: titleSecondsFor(baseSec),
       quote: String(row.quote ?? ""),
     };

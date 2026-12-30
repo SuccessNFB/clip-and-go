@@ -33,6 +33,18 @@ import { getAgentInsights, recordAgentFeedback, recordAgentLaunch } from "./lear
 import { recopyClip } from "./copy";
 import { buildProjectAssembly } from "./assembly";
 import { planClipAssist } from "./assist";
+import { sendClipToTelegram } from "./telegram";
+import {
+  attachClipEdit,
+  claimNextClipJob,
+  completeClipJob,
+  describeClipEdit,
+  failClipJob,
+  normalizeClipEditInput,
+  queueClipEdit,
+  readClipSourceInfo,
+  updateClipJobProgress,
+} from "./clipEdits";
 import type { Bindings, Row } from "./env";
 import { withNeon } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
@@ -119,6 +131,16 @@ function mapProject(r: Row, withTranscript = false): Project {
     p.transcript = safeJsonParse<Utterance[] | null>(r.transcript, null);
   }
   return p;
+}
+
+/** Ajoute les réglages de montage + l'état de re-rendu (table settings) à une liste de clips. */
+async function withClipEdits(env: Bindings, clips: Clip[]): Promise<Clip[]> {
+  const settings = await getSettings(env);
+  return clips.map((clip) => attachClipEdit(clip, settings));
+}
+
+async function clipWithEdit(env: Bindings, row: Row): Promise<Clip> {
+  return attachClipEdit(mapClip(row, env), await getSettings(env));
 }
 
 function mapClip(r: Row, env?: Bindings): Clip {
@@ -333,7 +355,8 @@ app.get("/api/projects/:id", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Projet introuvable.", 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
-  return json({ project: mapProject(row, true), clips: (results || []).map((r) => mapClip(r, c.env)) });
+  const clips = await withClipEdits(c.env, (results || []).map((r) => mapClip(r, c.env)));
+  return json({ project: mapProject(row, true), clips });
 });
 
 // Bande de montage d'un projet : découpage réel de chaque clip (rush, titre, B-rolls, CTA, musique).
@@ -491,7 +514,7 @@ app.post("/api/projects/:id/recopy", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { clipId?: string; seed?: number | string };
   const project = mapProject(row);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
-  const clips = (results || []).map((r) => mapClip(r, c.env));
+  const clips = await withClipEdits(c.env, (results || []).map((r) => mapClip(r, c.env)));
   if (!clips.length) return error("Aucun clip à réécrire pour ce projet.", 409);
   const seedNum = Number(body.seed);
   const seed = Number.isFinite(seedNum) ? Math.floor(seedNum) : Math.floor(nowMs() / 1000);
@@ -652,12 +675,72 @@ app.get("/api/clips", async (c) => {
      FROM clips c JOIN projects p ON p.id = c.project_id
      WHERE c.video_url IS NOT NULL ORDER BY c.created_at DESC, c.idx ASC LIMIT 200`,
   ).all<Row>();
+  const settings = await getSettings(c.env);
   const clips: ClipWithProject[] = (results || []).map((r) => ({
-    ...mapClip(r, c.env),
+    ...attachClipEdit(mapClip(r, c.env), settings),
     projectTitle: String(r.project_title ?? ""),
     projectPlatform: r.project_platform as PlatformId,
   }));
   return json({ clips });
+});
+
+// Fiche d'un clip (rafraîchie pendant un re-rendu lancé par Clipio).
+app.get("/api/clips/:id", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
+  if (!row) return error("Clip introuvable.", 404);
+  return json({ clip: await clipWithEdit(c.env, row) });
+});
+
+// Action sur le montage du clip (musique, CTA, B-roll, silences) : réglages + relance du rendu.
+app.post("/api/clips/:id/edit", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const norm = normalizeClipEditInput(body);
+  if (norm.error || !norm.input) return error(norm.error || "Modification invalide.", 400);
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
+  if (!row) return error("Clip introuvable.", 404);
+  if (!row.video_url) return error("Ce clip n'a pas encore de rendu à modifier.", 409);
+  const projectRow = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?")
+    .bind(String(row.project_id ?? ""))
+    .first<Row>();
+  if (!projectRow) return error("Projet introuvable.", 404);
+  const clip = mapClip(row, c.env);
+  const settings = await getSettings(c.env);
+  const res = await queueClipEdit(c.env, {
+    clip: attachClipEdit(clip, settings),
+    projectRow,
+    edits: norm.input,
+  });
+  if (!res.ok || !res.clip) return error(res.error || "Relance du rendu impossible.", 409);
+  return json({
+    ok: true,
+    queued: true,
+    reply: `C'est parti : ${describeClipEdit(norm.input, clip.edit)}. Je relance le rendu du clip.`,
+    clip: res.clip,
+  });
+});
+
+// Envoi direct d'un clip sur Telegram avec le bot assistant (sans toucher à l'email Resend).
+app.post("/api/clips/:id/telegram", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
+  if (!row) return error("Clip introuvable.", 404);
+  const clip = mapClip(row, c.env);
+  if (!row.video_url) return error("Ce clip n'a pas encore de fichier vidéo.", 409);
+  const projectRow = await c.env.DB.prepare("SELECT title FROM projects WHERE id = ?")
+    .bind(String(row.project_id ?? ""))
+    .first<Row>();
+  const settings = await getSettings(c.env);
+  const res = await sendClipToTelegram(
+    c.env,
+    settings,
+    clip,
+    String(row.video_url),
+    projectRow?.title ? String(projectRow.title) : undefined,
+  );
+  if (!res.ok) return error(res.error || "Envoi Telegram impossible.", res.configured ? 502 : 400);
+  return json({ ok: true, mode: res.mode || "video", warning: res.warning || null });
 });
 
 app.patch("/api/clips/:id", async (c) => {
@@ -683,7 +766,7 @@ app.patch("/api/clips/:id", async (c) => {
     .bind(title, hook, caption, description, JSON.stringify(hashtags), id)
     .run();
   const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
-  return json({ clip: mapClip(updated || row, c.env) });
+  return json({ clip: await clipWithEdit(c.env, updated || row) });
 });
 
 // Agent Clipio sur un clip : comprend la demande, modifie les champs ou renvoie l'action à lancer.
@@ -694,12 +777,21 @@ app.post("/api/clips/:id/assist", async (c) => {
   if (!message) return error("Écris à Clipio ce que tu veux changer.");
   const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Clip introuvable.", 404);
-  const projectRow = await c.env.DB.prepare("SELECT platform FROM projects WHERE id = ?")
+  const projectRow = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?")
     .bind(String(row.project_id ?? ""))
     .first<Row>();
   const platform = (PLATFORMS.includes(projectRow?.platform as PlatformId) ? projectRow?.platform : "tiktok") as PlatformId;
-  const clip = mapClip(row, c.env);
+  const clip = await clipWithEdit(c.env, row);
   const plan = planClipAssist(message, clip, platform);
+  if (plan.action?.type === "edit") {
+    if (!row.video_url) return json({ reply: "Ce clip n'est pas encore rendu : le montage ne peut pas être relancé.", changed: false, clip });
+    if (!projectRow) return json({ reply: "Projet introuvable : impossible de relancer le montage.", changed: false, clip });
+    const res = await queueClipEdit(c.env, { clip, projectRow, edits: plan.action.edits });
+    if (!res.ok || !res.clip) {
+      return json({ reply: res.error || "Impossible de relancer le rendu de ce clip.", changed: false, clip });
+    }
+    return json({ reply: plan.reply, changed: false, clip: res.clip, action: plan.action });
+  }
   if (plan.action) {
     return json({ reply: plan.reply, changed: false, clip, action: plan.action });
   }
@@ -716,7 +808,7 @@ app.post("/api/clips/:id/assist", async (c) => {
     .bind(title, hook, caption, description, JSON.stringify(hashtags), id)
     .run();
   const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
-  return json({ reply: plan.reply, changed: true, clip: mapClip(updated || row, c.env) });
+  return json({ reply: plan.reply, changed: true, clip: await clipWithEdit(c.env, updated || row) });
 });
 
 app.delete("/api/clips/:id", async (c) => {
@@ -841,8 +933,38 @@ app.post("/api/runner/claim", async (c) => {
   const now = nowMs();
   const lease = now + 30 * 60 * 1000;
   // Projets bloqués (runner mort) : remis en file, ou en erreur après 3 interruptions.
-  const engine = engineState(await getSettings(env), now);
+  const settings = await getSettings(env);
+  const engine = engineState(settings, now);
   await requeueStaleProjects(env, now, engine.runnerOnline);
+  // Retouche d'un clip (action Clipio) : prioritaire sur les gros projets en file.
+  const clipJob = await claimNextClipJob(env, settings);
+  if (clipJob) {
+    const projRow = await env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(clipJob.projectId).first<Row>();
+    const clipRow = await env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(clipJob.clipId).first<Row>();
+    if (projRow && clipRow) {
+      const project = mapProject(projRow, true);
+      let campaign: { id: string; slug: string; name: string } | null = null;
+      if (projRow.campaign_id) {
+        const camp = await env.DB.prepare("SELECT id, slug, name FROM campaigns WHERE id = ?")
+          .bind(String(projRow.campaign_id))
+          .first<Row>();
+        if (camp) campaign = { id: String(camp.id), slug: String(camp.slug), name: String(camp.name) };
+      }
+      const sourceInfo = await readClipSourceInfo(env, clipJob.projectId);
+      return json({
+        project: {
+          ...project,
+          campaign,
+          clipEditJob: { ...clipJob, clip: mapClip(clipRow, env), sourceInfo },
+        },
+      });
+    }
+    await failClipJob(
+      env,
+      clipJob.id,
+      !clipRow ? "Clip introuvable pour la retouche." : "Projet introuvable pour la retouche.",
+    );
+  }
   const res = await env.DB.prepare(
     `UPDATE projects SET status='claimed', stage='Moteur connecté', progress=3, lease_until=?, attempts=attempts+1, updated_at=?
      WHERE id = (SELECT id FROM projects WHERE status='queued' ORDER BY created_at ASC LIMIT 1) AND status='queued'
@@ -866,6 +988,43 @@ app.post("/api/runner/claim", async (c) => {
       campaign,
     },
   });
+});
+
+// Retouche d'un clip (musique, CTA, B-roll, silences) : progression, succès et échec ciblés.
+app.post("/api/runner/clip-jobs/:jobId/progress", async (c) => {
+  const jobId = c.req.param("jobId");
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const ok = await updateClipJobProgress(c.env, jobId, {
+    status: str(body.status),
+    progress: Number(body.progress) || 0,
+    stage: str(body.stage),
+  });
+  if (!ok) return error("Tâche de rendu introuvable.", 404);
+  return json({ ok: true });
+});
+
+app.post("/api/runner/clip-jobs/:jobId/complete", async (c) => {
+  const jobId = c.req.param("jobId");
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const res = await completeClipJob(c.env, jobId, {
+    videoUrl: body.videoUrl ? str(body.videoUrl) : undefined,
+    coverUrl: body.coverUrl ? str(body.coverUrl) : undefined,
+    renderEngine: body.renderEngine ? str(body.renderEngine) : undefined,
+    width: body.width != null ? Number(body.width) : undefined,
+    height: body.height != null ? Number(body.height) : undefined,
+    durationSec: body.durationSec != null ? Number(body.durationSec) : undefined,
+    sizeBytes: body.sizeBytes != null ? Number(body.sizeBytes) : undefined,
+    meta: body.meta && typeof body.meta === "object" ? (body.meta as Record<string, unknown>) : {},
+  });
+  if (!res.ok) return error(res.error || "Finalisation impossible.", 404);
+  return json({ ok: true });
+});
+
+app.post("/api/runner/clip-jobs/:jobId/fail", async (c) => {
+  const jobId = c.req.param("jobId");
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  await failClipJob(c.env, jobId, str(body.error) || "Le moteur de rendu a échoué.");
+  return json({ ok: true });
 });
 
 app.post("/api/runner/projects/:id/progress", async (c) => {
@@ -992,12 +1151,16 @@ app.post("/api/runner/projects/:id/transcribe", async (c) => {
   if (!row) return error("Projet introuvable.", 404);
   const project = mapProject(row);
   const offset = Math.max(0, parseFloat(c.req.query("offset") || "0") || 0);
+  // Transcription éphémère (retouche d'un clip) : ne touche pas au statut du projet d'origine.
+  const ephemeral = c.req.query("ephemeral") === "1";
   const buf = await c.req.arrayBuffer();
   if (buf.byteLength < 200) return error("Audio vide.", 400);
   const now = nowMs();
-  await env.DB.prepare("UPDATE projects SET status='transcribing', lease_until=?, updated_at=? WHERE id=?")
-    .bind(now + 20 * 60 * 1000, now, id)
-    .run();
+  if (!ephemeral) {
+    await env.DB.prepare("UPDATE projects SET status='transcribing', lease_until=?, updated_at=? WHERE id=?")
+      .bind(now + 20 * 60 * 1000, now, id)
+      .run();
+  }
   try {
     const t = await transcribeAudio(env, buf, project.language);
     const words = t.words.map((w) => ({ w: w.w, s: round(w.s + offset, 3), e: round(w.e + offset, 3) }));

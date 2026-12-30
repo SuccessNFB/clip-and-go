@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { engineLabel, type Clip, type ClipWithProject, type Project, type ProjectAssembly } from "../shared/types";
+import { Film, Megaphone, Music, Scissors, Send, VolumeX } from "lucide-react";
+import {
+  engineLabel,
+  type Clip,
+  type ClipEditInput,
+  type ClipWithProject,
+  type Project,
+  type ProjectAssembly,
+} from "../shared/types";
 import { api, ApiError } from "../lib/api";
 import { Icon, Modal, ScoreBadge, Spinner, copyText, formatDate, formatDuration, useToast } from "../lib/ui";
 import { capitalizeCopy } from "../lib/copyText";
@@ -52,6 +60,8 @@ export default function ClipModal({
   const [deleting, setDeleting] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [error, setError] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+  const [telegramBusy, setTelegramBusy] = useState(false);
   // Dernier clip affiché : garde le contenu pendant la sortie animée de la modale.
   const [shown, setShown] = useState<ClipWithProject | null>(clip);
   // Bande de montage + workflow du projet : chargés une fois par projet, puis gardés en cache.
@@ -113,7 +123,7 @@ export default function ClipModal({
     setError("");
     setConfirmDel(false);
     setDeleting(false);
-  }, [clip]);
+  }, [clip?.id, clip?.title, clip?.hook, clip?.caption, clip?.description, (clip?.hashtags || []).join(" ")]);
 
   const fullCaption = useMemo(() => {
     const tags = hashtags
@@ -131,6 +141,30 @@ export default function ClipModal({
     [assembly, data],
   );
   const workflowClips = projectDetail?.clips?.length ? projectDetail.clips : data ? [data] : [];
+  const editState = data?.edit || {};
+  const rerender = data?.rerender || null;
+  const rendering = rerender?.status === "queued" || rerender?.status === "running";
+  const doneStamp = rerender?.status === "done" ? rerender.finishedAt || 0 : 0;
+
+  // Nouveau montage en ligne : la bande de montage se recharge avec le découpage à jour.
+  useEffect(() => {
+    if (!openProjectId || !doneStamp) return;
+    let dead = false;
+    (async () => {
+      try {
+        const a = await api.projects.assembly(openProjectId);
+        if (dead) return;
+        setAssembly(a.assembly);
+        const cached = cacheRef.current.get(openProjectId);
+        if (cached) cacheRef.current.set(openProjectId, { ...cached, assembly: a.assembly });
+      } catch {
+        // Bande de montage conservée si le rechargement échoue.
+      }
+    })();
+    return () => {
+      dead = true;
+    };
+  }, [openProjectId, doneStamp]);
 
   // Clipio a modifié un champ, refait le copy… : on met à jour la bibliothèque et le workflow.
   function handleClipUpdated(updated: Clip) {
@@ -197,6 +231,38 @@ export default function ClipModal({
     toast(ok ? "Légende copiée dans le presse-papiers." : "Copie impossible sur ce navigateur.", ok ? "success" : "error");
   }
 
+  async function applyMontage(edits: ClipEditInput) {
+    if (!clip || editBusy || rendering) return;
+    setEditBusy(true);
+    try {
+      const res = await api.clips.edit(clip.id, edits);
+      handleClipUpdated(res.clip);
+      toast(res.reply || "Nouveau montage lancé : le rendu du clip est relancé.", "success");
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : "Relance du rendu impossible.", "error");
+    } finally {
+      setEditBusy(false);
+    }
+  }
+
+  async function sendTelegram() {
+    if (!clip || telegramBusy) return;
+    setTelegramBusy(true);
+    try {
+      const res = await api.clips.telegram(clip.id);
+      toast(
+        res.mode === "message"
+          ? "Clip envoyé sur Telegram avec son lien (vidéo trop lourde pour l'envoi direct)."
+          : "Clip envoyé sur Telegram.",
+        "success",
+      );
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : "Envoi Telegram impossible.", "error");
+    } finally {
+      setTelegramBusy(false);
+    }
+  }
+
   return (
     <Modal open={!!clip} onClose={onClose} wide>
       {data && (
@@ -231,7 +297,7 @@ export default function ClipModal({
                 <div className="ce-preview">
                   {data.videoUrl ? (
                     <VideoPlayer
-                      key={data.id}
+                      key={`${data.id}:${data.videoUrl || ""}`}
                       src={data.videoUrl}
                       poster={data.coverUrl || undefined}
                       compact
@@ -251,11 +317,24 @@ export default function ClipModal({
                     {data.renderEngine ? <span>Moteur : {engineLabel(data.renderEngine)}</span> : null}
                     {data.sizeBytes ? <span>{(data.sizeBytes / 1048576).toFixed(1)} Mo</span> : null}
                   </div>
-                  {data.videoUrl && (
-                    <a className="btn btn-primary btn-sm" href={data.videoUrl} download target="_blank" rel="noreferrer">
-                      <Icon name="download" size={16} /> Télécharger le MP4
-                    </a>
-                  )}
+                  <div className="ce-stage-actions">
+                    {data.videoUrl && (
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        onClick={sendTelegram}
+                        disabled={telegramBusy}
+                        title="Envoyer ce clip sur Telegram avec le bot assistant"
+                      >
+                        {telegramBusy ? <Spinner size={15} /> : <Send size={15} />} Telegram
+                      </button>
+                    )}
+                    {data.videoUrl && (
+                      <a className="btn btn-primary btn-sm" href={data.videoUrl} download target="_blank" rel="noreferrer">
+                        <Icon name="download" size={16} /> Télécharger le MP4
+                      </a>
+                    )}
+                  </div>
                 </div>
               </section>
 
@@ -267,6 +346,82 @@ export default function ClipModal({
                 playhead={data.videoUrl ? playhead : null}
                 onSeek={data.videoUrl ? seekFraction : undefined}
               />
+
+              <section className="ce-montage" aria-label="Montage du clip">
+                <header className="ce-section-head">
+                  <h3>Montage</h3>
+                  <p>Clipio modifie le montage et relance le rendu : la nouvelle version remplace l'ancienne.</p>
+                </header>
+                <div className="ce-montage-chips">
+                  {editState.music === "off" ? (
+                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ music: "original" })}>
+                      <Music size={13} /> Remettre la musique
+                    </button>
+                  ) : (
+                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ music: "off" })}>
+                      <VolumeX size={13} /> Enlever la musique
+                    </button>
+                  )}
+                  <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ music: "next" })}>
+                    <Music size={13} /> Changer la musique
+                  </button>
+                  {editState.cta === "off" ? (
+                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ cta: "original" })}>
+                      <Megaphone size={13} /> Remettre le CTA
+                    </button>
+                  ) : (
+                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ cta: "off" })}>
+                      <Megaphone size={13} /> Retirer le CTA
+                    </button>
+                  )}
+                  {editState.brollOff ? (
+                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ broll: "original" })}>
+                      <Film size={13} /> Remettre le B-roll
+                    </button>
+                  ) : (
+                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ broll: "next" })}>
+                      <Film size={13} /> Changer un B-roll
+                    </button>
+                  )}
+                  {editState.cutSilences === true ? (
+                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ cutSilences: false })}>
+                      <Scissors size={13} /> Ne plus couper les silences
+                    </button>
+                  ) : (
+                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ cutSilences: true })}>
+                      <Scissors size={13} /> Couper les silences
+                    </button>
+                  )}
+                </div>
+                {rerender && (
+                  <div className={`ce-render ce-render-${rerender.status}`} role="status" aria-live="polite">
+                    {rendering ? <Spinner size={16} /> : <Icon name={rerender.status === "error" ? "alert" : "check"} size={16} />}
+                    <div className="ce-render-body">
+                      <b>
+                        {rerender.status === "queued"
+                          ? "Nouveau montage en attente du moteur…"
+                          : rerender.status === "running"
+                            ? `Nouveau montage en cours… ${rerender.progress != null ? `${rerender.progress} %` : ""}`
+                            : rerender.status === "error"
+                              ? "Rendu impossible"
+                              : "Nouveau montage en ligne"}
+                      </b>
+                      <small>
+                        {rerender.status === "error"
+                          ? rerender.error || "Le moteur de rendu a échoué."
+                          : rerender.status === "done"
+                            ? "La nouvelle vidéo du clip est prête."
+                            : rerender.stage || "Préparation du nouveau montage"}
+                      </small>
+                      {rendering && (
+                        <div className="ce-render-bar" aria-hidden="true">
+                          <i style={{ width: `${Math.max(4, Math.min(100, Number(rerender.progress) || 4))}%` }} />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
 
               <section className="ce-copy" aria-label="Textes du clip">
                 <header className="ce-section-head">

@@ -319,6 +319,19 @@ export function remapTime(t, plan) {
   return base;
 }
 
+/** Temps du montage compacté → temps d'origine du rush (pour retrouver la plage d'un clip). */
+export function unmapTime(t, plan) {
+  if (!plan || !plan.applied) return t;
+  let base = 0;
+  for (const seg of plan.segments) {
+    const len = Math.max(0, seg.end - seg.start);
+    if (t <= base + len) return seg.start + Math.max(0, t - base);
+    base += len;
+  }
+  const last = plan.segments[plan.segments.length - 1];
+  return last ? last.end : t;
+}
+
 /** Décale les mots (horodatages WhisperX/Whisper) sur la timeline compactée. */
 export function remapWords(words, plan) {
   if (!plan || !plan.applied) return words || [];

@@ -132,6 +132,45 @@ export interface Word {
   e: number;
 }
 
+/** Réglages de montage cumulés demandés à Clipio pour un clip (relance du rendu). */
+export interface ClipEditState {
+  /** "off" = musique retirée ; "original" = musique du brief (éventuellement décalée). */
+  music?: "original" | "off";
+  /** Décalage dans le pool de musiques ("changer la musique" = +1). */
+  musicShift?: number;
+  /** "off" = CTA retiré ; "original" = CTA du pool. */
+  cta?: "original" | "off";
+  /** Décalage appliqué au pool de B-rolls. */
+  brollShift?: number;
+  /** B-rolls désactivés pour ce clip. */
+  brollOff?: boolean;
+  /** Coupe des silences forcée (true) ou désactivée (false) ; absent = montage d'origine. */
+  cutSilences?: boolean | null;
+  updatedAt?: number;
+}
+
+/** Modification de montage demandée depuis la fiche clip ou le chat Clipio. */
+export interface ClipEditInput {
+  music?: "off" | "original" | "next";
+  cta?: "off" | "original";
+  broll?: "off" | "original" | "next";
+  cutSilences?: boolean;
+  /** Remet tous les réglages de montage d'origine. */
+  reset?: boolean;
+}
+
+/** État du dernier re-rendu d'un clip lancé par une action Clipio. */
+export interface ClipRerenderState {
+  status: "queued" | "running" | "done" | "error";
+  jobId?: string;
+  progress?: number;
+  stage?: string;
+  error?: string | null;
+  at?: number;
+  startedAt?: number;
+  finishedAt?: number | null;
+}
+
 export interface Clip {
   id: string;
   projectId: string;
@@ -155,6 +194,10 @@ export interface Clip {
   durationSec?: number | null;
   sizeBytes?: number | null;
   createdAt: number;
+  /** Réglages de montage demandés à Clipio (null = montage d'origine). */
+  edit?: ClipEditState | null;
+  /** Dernier re-rendu lancé par Clipio (null = aucun). */
+  rerender?: ClipRerenderState | null;
 }
 
 export type ClipWithProject = Clip & { projectTitle?: string; projectPlatform?: PlatformId };
@@ -204,7 +247,10 @@ export interface ProjectAssembly {
 }
 
 /** Action demandée à Clipio depuis la fiche d'un clip (relance ou réécriture du copy). */
-export type ClipAssistAction = { type: "restyle"; style: StyleId } | { type: "recopy" };
+export type ClipAssistAction =
+  | { type: "restyle"; style: StyleId }
+  | { type: "recopy" }
+  | { type: "edit"; edits: ClipEditInput };
 
 /** Réponse de POST /api/clips/:id/assist : ce que Clipio a dit et changé. */
 export interface ClipAssistResult {
@@ -502,6 +548,7 @@ export interface AutomationNotification {
   body: string;
   campaigns?: AutomationNotificationCampaign[];
   email?: { status: "sent" | "skipped" | "failed"; to?: string; error?: string };
+  telegram?: { status: "sent" | "skipped" | "failed"; to?: string; error?: string };
 }
 
 export interface AutomationRunLaunch {
@@ -544,6 +591,11 @@ export interface AutomationState {
   notifyEmail: string;
   emailConfigured: boolean;
   emailFrom: string;
+  /** Chat Telegram qui reçoit les messages du bot assistant (vide = non configuré). */
+  notifyTelegramChatId: string;
+  telegramConfigured: boolean;
+  /** Jeton du bot Telegram présent dans l'environnement (valeur jamais exposée). */
+  telegramBotConfigured: boolean;
   scheduleHourUtc: number;
   campaigns: AutomationCampaignState[];
   activeCampaigns: number;
@@ -556,6 +608,7 @@ export interface AutomationConfigInput {
   enabled?: boolean;
   qualityMin?: number;
   notifyEmail?: string;
+  notifyTelegramChatId?: string;
 }
 
 export interface StatusInfo {

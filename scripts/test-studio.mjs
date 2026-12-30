@@ -116,6 +116,19 @@ try {
     assert.deepEqual(planClipAssist("change le titre", baseClip).action, { type: "recopy" });
   });
 
+  // --- Actions sur le montage : musique, CTA, B-roll, silences ---
+  await check("assist : actions montage (musique, CTA, B-roll, silences) → relance du rendu", () => {
+    assert.deepEqual(planClipAssist("enlève la musique", baseClip).action, { type: "edit", edits: { music: "off" } });
+    assert.deepEqual(planClipAssist("Change la musique", baseClip).action, { type: "edit", edits: { music: "next" } });
+    assert.deepEqual(planClipAssist("remets la musique", baseClip).action, { type: "edit", edits: { music: "original" } });
+    assert.deepEqual(planClipAssist("retire le CTA", baseClip).action, { type: "edit", edits: { cta: "off" } });
+    assert.deepEqual(planClipAssist("remets le CTA", baseClip).action, { type: "edit", edits: { cta: "original" } });
+    assert.deepEqual(planClipAssist("change le B-roll", baseClip).action, { type: "edit", edits: { broll: "next" } });
+    assert.deepEqual(planClipAssist("coupe les silences", baseClip).action, { type: "edit", edits: { cutSilences: true } });
+    assert.deepEqual(planClipAssist("ne coupe pas les silences", baseClip).action, { type: "edit", edits: { cutSilences: false } });
+    assert.deepEqual(planClipAssist("remets le montage d'origine", baseClip).action, { type: "edit", edits: { reset: true } });
+  });
+
   // --- Demandes sans action ---
   await check("assist : filigrane / barre verte → réponse « déjà retirés », aucun changement", () => {
     const plan = planClipAssist("retire le filigrane et la barre verte", baseClip);

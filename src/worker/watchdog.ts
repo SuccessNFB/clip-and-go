@@ -25,6 +25,7 @@ import {
   triggerRunner,
 } from "./sandboxRunner";
 import { getSettings, setSetting } from "./settings";
+import { clipJobQueue } from "./clipEdits";
 import { nowMs } from "./util";
 
 export const MAX_AUTO_ATTEMPTS = 3;
@@ -126,7 +127,15 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
   let { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
 
   const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first<{ n: number }>();
-  const queued = Number(countRow?.n ?? 0);
+  const queuedProjects = Number(countRow?.n ?? 0);
+  // Retouches de clips en attente (actions Clipio) : comptées comme du travail en file.
+  const clipJobs = clipJobQueue(settings);
+  const clipQueued = clipJobs.filter((j) => j.status === "queued");
+  const clipStale = clipJobs.some(
+    (j) => j.status === "running" && now - Number(j.heartbeatAt || j.claimedAt || j.createdAt || now) > 20 * 60 * 1000,
+  );
+  const clipPending = clipQueued.length + (clipStale ? 1 : 0);
+  const queued = queuedProjects + clipPending;
   // Projets encore tenus par un verrou vivant : un runner travaille réellement dessus.
   const placeholders = RUNNER_STATUSES.map(() => "?").join(", ");
   const liveRow = await env.DB.prepare(
@@ -139,7 +148,12 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
   const oldestRow = await env.DB.prepare("SELECT MIN(updated_at) AS oldest FROM projects WHERE status='queued'").first<{
     oldest: number | null;
   }>();
-  const queuedWaitingMs = queued > 0 ? now - Number(oldestRow?.oldest ?? now) : 0;
+  const queuedWaitingMs =
+    queuedProjects > 0
+      ? now - Number(oldestRow?.oldest ?? now)
+      : clipPending > 0
+        ? now - Math.min(...clipQueued.map((j) => Number(j.createdAt) || now), now)
+        : 0;
   const runnerStalled = requeued > 0 || queuedWaitingMs >= QUEUED_STALL_MS;
 
   let stopped = false;

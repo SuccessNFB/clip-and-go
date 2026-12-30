@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Hash, Loader2, Palette, RefreshCw, Scissors, Send, Type } from "lucide-react";
+import { Film, Hash, Loader2, Megaphone, Music, Palette, RefreshCw, Scissors, Send, Type, VolumeX } from "lucide-react";
 import type { Clip, StyleId } from "../shared/types";
 import { STYLES } from "../shared/types";
 import { api, ApiError } from "../lib/api";
@@ -15,9 +15,11 @@ interface Msg {
 }
 
 const GREETING =
-  "Salut, je suis Clipio 👋 Dis-moi ce que tu veux changer sur ce clip : titre, accroche, légende, hashtags, description, style ou copy. Je m'occupe du reste.";
+  "Salut, je suis Clipio 👋 Dis-moi ce que tu veux changer sur ce clip : titre, accroche, légende, hashtags, description, style, copy ou montage (musique, CTA, B-roll, silences). Je m'occupe du reste.";
 
-const QUICK: { label: string; icon: React.ReactNode; send?: string; picker?: boolean }[] = [
+type QuickItem = { label: string; icon: React.ReactNode; send?: string; picker?: boolean };
+
+const QUICK: QuickItem[] = [
   { label: "Titre plus court", icon: <Type size={13} />, send: "Titre plus court" },
   { label: "Accroche plus courte", icon: <Scissors size={13} />, send: "Accroche plus courte" },
   { label: "Ajoute des hashtags", icon: <Hash size={13} />, send: "Ajoute des hashtags" },
@@ -51,6 +53,7 @@ export default function ClipioPanel({
   const idRef = useRef(1);
   const listRef = useRef<HTMLDivElement | null>(null);
   const lastClipId = useRef(clip.id);
+  const lastRerenderStatus = useRef<string>(clip.rerender?.status || "");
 
   // Nouveau clip affiché → nouvelle conversation.
   useEffect(() => {
@@ -62,7 +65,44 @@ export default function ClipioPanel({
     setBusy(false);
     setPickerOpen(false);
     setRestyling(null);
+    lastRerenderStatus.current = clip.rerender?.status || "";
   }, [clip.id]);
+
+  const rendering = clip.rerender?.status === "queued" || clip.rerender?.status === "running";
+  const activeJobId = rendering ? clip.rerender?.jobId || "pending" : "";
+
+  // Re-rendu en cours : rafraîchit le clip jusqu'à la nouvelle version (ou l'échec).
+  useEffect(() => {
+    if (!activeJobId) return;
+    let dead = false;
+    const tick = async () => {
+      try {
+        const res = await api.clips.get(clip.id);
+        if (!dead && res.clip) onUpdated(res.clip);
+      } catch {
+        // Réessaie au prochain tick.
+      }
+    };
+    const boot = window.setTimeout(tick, 900);
+    const timer = window.setInterval(tick, 2500);
+    return () => {
+      dead = true;
+      window.clearTimeout(boot);
+      window.clearInterval(timer);
+    };
+  }, [activeJobId, clip.id]);
+
+  // Annonce la fin du rendu dans la conversation.
+  useEffect(() => {
+    const st = clip.rerender?.status || "";
+    if (!st || st === lastRerenderStatus.current) return;
+    if (st === "done") {
+      push("assistant", "C'est en ligne : le clip a été re-rendu avec ta modification.", "ok");
+    } else if (st === "error") {
+      push("assistant", `Rendu impossible : ${clip.rerender?.error || "raison inconnue"}.`, "err");
+    }
+    lastRerenderStatus.current = st;
+  }, [clip.id, clip.rerender?.status]);
 
   useEffect(() => {
     const el = listRef.current;
@@ -83,7 +123,7 @@ export default function ClipioPanel({
     setBusy(true);
     try {
       const res = await api.clips.assist(clip.id, message);
-      push("assistant", res.reply, res.changed ? "ok" : "info");
+      push("assistant", res.reply, res.changed || res.action?.type === "edit" ? "ok" : "info");
       if (res.clip) onUpdated({ ...clip, ...res.clip });
       const action = res.action;
       if (action?.type === "restyle") {
@@ -129,6 +169,24 @@ export default function ClipioPanel({
     }
   }
 
+  const edit = clip.edit || {};
+  const montageChips: QuickItem[] = [
+    edit.music === "off"
+      ? { label: "Remettre la musique", icon: <Music size={13} />, send: "Remets la musique" }
+      : { label: "Enlever la musique", icon: <VolumeX size={13} />, send: "Enlève la musique" },
+    { label: "Changer la musique", icon: <Music size={13} />, send: "Change la musique" },
+    edit.cta === "off"
+      ? { label: "Remettre le CTA", icon: <Megaphone size={13} />, send: "Remets le CTA" }
+      : { label: "Retirer le CTA", icon: <Megaphone size={13} />, send: "Retire le CTA" },
+    edit.brollOff
+      ? { label: "Remettre le B-roll", icon: <Film size={13} />, send: "Remets les B-rolls" }
+      : { label: "Changer un B-roll", icon: <Film size={13} />, send: "Change le B-roll" },
+    edit.cutSilences === true
+      ? { label: "Ne plus couper les silences", icon: <Scissors size={13} />, send: "Ne coupe pas les silences" }
+      : { label: "Couper les silences", icon: <Scissors size={13} />, send: "Coupe les silences" },
+  ];
+  const chips = [...QUICK, ...montageChips];
+
   return (
     <section className={`cp${className ? ` ${className}` : ""}`} aria-label="Clipio, assistant du clip">
       <header className="cp-head">
@@ -170,20 +228,26 @@ export default function ClipioPanel({
       </div>
 
       <div className="cp-chips">
-        {QUICK.map((q) =>
+        {chips.map((q) =>
           q.picker ? (
             <button
               key={q.label}
               type="button"
               className={`cp-chip${pickerOpen ? " on" : ""}`}
               onClick={() => setPickerOpen((v) => !v)}
-              disabled={busy}
+              disabled={busy || rendering}
               aria-expanded={pickerOpen}
             >
               {q.icon} {q.label}
             </button>
           ) : (
-            <button key={q.label} type="button" className="cp-chip" onClick={() => void send(q.send || q.label)} disabled={busy}>
+            <button
+              key={q.label}
+              type="button"
+              className="cp-chip"
+              onClick={() => void send(q.send || q.label)}
+              disabled={busy || rendering}
+            >
               {q.icon} {q.label}
             </button>
           ),
@@ -232,12 +296,12 @@ export default function ClipioPanel({
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ex. : titre plus court, ajoute des hashtags, passe en style clean…"
+          placeholder={rendering ? "Nouveau montage en cours…" : "Ex. : enlève la musique, retire le CTA, coupe les silences…"}
           maxLength={600}
-          disabled={busy}
+          disabled={busy || rendering}
           aria-label="Message à Clipio"
         />
-        <button type="submit" disabled={busy || !input.trim()} aria-label="Envoyer à Clipio">
+        <button type="submit" disabled={busy || rendering || !input.trim()} aria-label="Envoyer à Clipio">
           {busy ? <Loader2 size={15} className="spin" /> : <Send size={15} />}
         </button>
       </form>

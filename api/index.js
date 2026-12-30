@@ -5476,7 +5476,9 @@ async function buildProjectAssembly(env, projectRow, clipRows) {
     if (!Number.isFinite(idx)) continue;
     byClip.set(Math.trunc(idx), {
       cta: entry?.cta ? String(entry.cta) : null,
-      music: entry?.music ? String(entry.music) : null
+      music: entry?.music ? String(entry.music) : null,
+      brollShift: Math.trunc(Number(entry?.brollShift) || 0),
+      brollOff: entry?.brollOff === true
     });
   }
   const inventory = Array.isArray(render.inventory) ? render.inventory.map((it) => ({
@@ -5509,7 +5511,7 @@ async function buildProjectAssembly(env, projectRow, clipRows) {
       totalSec,
       ctaName,
       musicName,
-      brolls: brollWindowsFor(baseSec, idx, pools.brolls),
+      brolls: manifestClip?.brollOff ? [] : brollWindowsFor(baseSec, idx + (manifestClip?.brollShift || 0), pools.brolls),
       titleSec: titleSecondsFor(baseSec),
       quote: String(row.quote ?? "")
     };
@@ -5636,7 +5638,56 @@ function buildHashtags(message, clip, platform) {
   add("#viral");
   return tags.slice(0, 10);
 }
-var EMPTY_REPLY = "Je peux modifier ce clip pour toi : \xAB titre : \u2026 \xBB, \xAB accroche plus courte \xBB, \xAB ajoute des hashtags \xBB, \xAB description : \u2026 \xBB, \xAB passe en style clean \xBB ou \xAB refais le copy \xBB. Tout part de la transcription, rien n'est invent\xE9.";
+var EMPTY_REPLY = "Je peux modifier ce clip pour toi : \xAB titre : \u2026 \xBB, \xAB accroche plus courte \xBB, \xAB ajoute des hashtags \xBB, \xAB description : \u2026 \xBB, \xAB passe en style clean \xBB, \xAB refais le copy \xBB ou le montage : \xAB enl\xE8ve la musique \xBB, \xAB change la musique \xBB, \xAB retire le CTA \xBB, \xAB change le B-roll \xBB, \xAB coupe les silences \xBB. Tout part de la transcription, rien n'est invent\xE9.";
+function planMontageEdit(n) {
+  const remove = /\b(enleve[rz]?|retire[rz]?|supprime[rz]?|vire[rz]?|ote[rz]?|sans|plus de|off|desactive[rz]?|coupe[rz]?|pas de)\b/.test(n);
+  const restore = /\b(remets?|remettre|rajoute[rz]?|ajoute[rz]?|active[rz]?|avec|garde[rz]?|laisse[rz]?|originale?|d'origine)\b/.test(n);
+  const change = /\b(change[rz]?|modifie[rz]?|remplace[rz]?|autre|differente?|suivante?|passe[rz]?|tourne[rz]?|varie[rz]?|nouvelle?)\b/.test(n);
+  if (/\b(remets?|remettre|annule[rz]?|enleve[rz]?|retire[rz]?)\b.*\b(montage|modifications?|retouches?)\b/.test(n) || /\bmontage (d'origine|original|initial)\b/.test(n)) {
+    return { edits: { reset: true }, reply: "Je remets le montage d'origine de ce clip et je relance son rendu." };
+  }
+  if (/\b(musique|music|son d'ambiance|bip ?bip)\b/.test(n)) {
+    if (remove && !restore) {
+      return { edits: { music: "off" }, reply: "C'est parti : j'enl\xE8ve la musique et je relance le rendu de ce clip." };
+    }
+    if (change) {
+      return { edits: { music: "next" }, reply: "Je change la musique et je relance le rendu de ce clip." };
+    }
+    if (restore || /\b(remets?|remettre|garde[rz]?)\b/.test(n)) {
+      return { edits: { music: "original" }, reply: "Je remets la musique d'origine et je relance le rendu de ce clip." };
+    }
+    if (/\b(sans|enleve|retire|supprime|vire|off)\b/.test(n)) {
+      return { edits: { music: "off" }, reply: "C'est parti : j'enl\xE8ve la musique et je relance le rendu de ce clip." };
+    }
+  }
+  if (/\b(cta|call to action|appel a l'action|outro)\b/.test(n)) {
+    if (remove && !restore) {
+      return { edits: { cta: "off" }, reply: "Je retire le CTA et je relance le rendu de ce clip." };
+    }
+    if (restore || /\b(remets?|remettre|rajoute[rz]?|garde[rz]?)\b/.test(n)) {
+      return { edits: { cta: "original" }, reply: "Je remets le CTA et je relance le rendu de ce clip." };
+    }
+  }
+  if (/\b(b[- ]?rolls?|broll|illustrations?|plans? de coupe|inserts?)\b/.test(n)) {
+    if (remove && !restore && !change) {
+      return { edits: { broll: "off" }, reply: "Je retire les B-rolls de ce clip et je relance son rendu." };
+    }
+    if (change) {
+      return { edits: { broll: "next" }, reply: "Je change le B-roll et je relance le rendu de ce clip." };
+    }
+    if (restore || /\b(remets?|remettre|originale?)\b/.test(n)) {
+      return { edits: { broll: "original" }, reply: "Je remets les B-rolls d'origine et je relance le rendu de ce clip." };
+    }
+  }
+  if (/\b(silences?|blancs?|passages? vides?|pauses?|temps?vides?)\b/.test(n) || /\b(coupe[rz]?|couper|supprime[rz]?|enleve[rz]?|retire[rz]?)\b.*\b(vides?|blancs?)\b/.test(n)) {
+    const noCut = /\b(ne coupe pas|ne pas couper|sans coupe|sans couper|sans les couper|enleve[rz]? la coupe|retire[rz]? la coupe|supprime[rz]? la coupe|desactive[rz]? la coupe|garde[rz]? les silences|laisse[rz]? les silences|pas couper|remets? la coupe|remettre la coupe)\b/.test(n);
+    if (noCut) {
+      return { edits: { cutSilences: false }, reply: "Je retire la coupe des silences et je relance le rendu de ce clip." };
+    }
+    return { edits: { cutSilences: true }, reply: "Je coupe les silences et je relance le rendu de ce clip." };
+  }
+  return null;
+}
 function planClipAssist(rawMessage, clip, platform = "tiktok") {
   const message = String(rawMessage || "").trim();
   const n = norm4(message);
@@ -5701,6 +5752,10 @@ function planClipAssist(rawMessage, clip, platform = "tiktok") {
     if (!Object.keys(patch).length) return { reply: "Le titre et l'accroche sont d\xE9j\xE0 courts.", patch: {} };
     return { patch, reply: `J'ai raccourci le titre et l'accroche : \xAB ${patch.title || clip.title} \xBB` };
   }
+  const montage = planMontageEdit(n);
+  if (montage) {
+    return { action: { type: "edit", edits: montage.edits }, patch: {}, reply: montage.reply };
+  }
   const styleHit = STYLE_HINTS2.find((s) => s.re.test(n));
   const wantsStyle = /\b(style|passe|relance|change|mets|met|veux|fais|montage|version|look|restyle|essaie|teste)\b/.test(n);
   if (styleHit && (wantsStyle || n.length <= 20)) {
@@ -5726,6 +5781,666 @@ function planClipAssist(rawMessage, clip, platform = "tiktok") {
     };
   }
   return { reply: EMPTY_REPLY, patch: {} };
+}
+
+// src/worker/telegram.ts
+function telegramConfig(env, settings) {
+  const token = str(env.TELEGRAM_BOT_TOKEN).trim();
+  if (!token) return null;
+  const chatId = str(settings.automation_telegram_chat_id).trim() || str(env.TELEGRAM_CHAT_ID).trim();
+  if (!chatId) return null;
+  return { token, chatId };
+}
+function telegramBotConfigured(env) {
+  return Boolean(str(env.TELEGRAM_BOT_TOKEN).trim());
+}
+function telegramChatId(env, settings) {
+  return str(settings.automation_telegram_chat_id).trim() || str(env.TELEGRAM_CHAT_ID).trim();
+}
+async function telegramCall(cfg, method, payload) {
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${cfg.token}/${method}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ chat_id: cfg.chatId, ...payload })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      const detail = data?.description ? ` : ${String(data.description).slice(0, 200)}` : "";
+      return { ok: false, error: `Telegram ${res.status}${detail}` };
+    }
+    return { ok: true, result: data.result };
+  } catch (e) {
+    return { ok: false, error: e?.message || "envoi Telegram impossible" };
+  }
+}
+async function sendTelegramMessage(env, settings, text) {
+  const token = str(env.TELEGRAM_BOT_TOKEN).trim();
+  if (!token) return { status: "skipped", error: "TELEGRAM_BOT_TOKEN manquant" };
+  const cfg = telegramConfig(env, settings);
+  if (!cfg) return { status: "skipped", error: "chat Telegram non configur\xE9" };
+  const res = await telegramCall(cfg, "sendMessage", {
+    text: String(text || "").slice(0, 4096),
+    disable_web_page_preview: true
+  });
+  return res.ok ? { status: "sent", to: cfg.chatId } : { status: "failed", to: cfg.chatId, error: res.error };
+}
+async function sendClipToTelegram(env, settings, clip, videoUrl, projectTitle) {
+  const url = str(videoUrl).trim();
+  if (!url) return { ok: false, configured: false, error: "Ce clip n'a pas encore de fichier vid\xE9o." };
+  if (!str(env.TELEGRAM_BOT_TOKEN).trim()) {
+    return {
+      ok: false,
+      configured: false,
+      error: "Bot Telegram non configur\xE9 : ajoutez TELEGRAM_BOT_TOKEN dans les variables d'environnement Vercel."
+    };
+  }
+  const cfg = telegramConfig(env, settings);
+  if (!cfg) {
+    return {
+      ok: false,
+      configured: false,
+      error: "Chat Telegram non configur\xE9 : indiquez le chat ID dans l'agent automatique."
+    };
+  }
+  const title = str(clip.title).trim() || "Clip";
+  const hook = str(clip.hook).trim();
+  const caption = str(clip.caption).trim();
+  const tags = (clip.hashtags || []).map((t) => String(t).startsWith("#") ? String(t) : `#${t}`).join(" ");
+  const header = projectTitle ? `${title}
+${projectTitle}` : title;
+  const videoCaption = [header, hook && hook !== title ? hook : "", tags].filter(Boolean).join("\n").slice(0, 1024);
+  const video = await telegramCall(cfg, "sendVideo", {
+    video: url,
+    caption: videoCaption,
+    supports_streaming: true
+  });
+  if (video.ok) return { ok: true, configured: true, mode: "video" };
+  const fullText = [header, hook && hook !== title ? hook : "", caption, tags, url].filter(Boolean).join("\n\n").slice(0, 4096);
+  const msg = await telegramCall(cfg, "sendMessage", { text: fullText, disable_web_page_preview: false });
+  if (msg.ok) {
+    return { ok: true, configured: true, mode: "message", warning: video.error || "vid\xE9o non envoy\xE9e directement" };
+  }
+  return { ok: false, configured: true, error: msg.error || video.error || "envoi Telegram impossible" };
+}
+
+// src/worker/constants.ts
+var RUNNER_STATUSES = ["claimed", "downloading", "transcribing", "analyzing", "rendering"];
+var ACTIVE_STATUSES = ["queued", ...RUNNER_STATUSES];
+var RUNNER_OFFLINE_MS = 3 * 60 * 1e3;
+var MAX_ACTIVE_PROJECTS = 6;
+var DEFAULT_QUALITY_MIN = 90;
+var AUTOMATION_CRON_HOUR_UTC = 6;
+
+// src/worker/settings.ts
+async function getSettings(env) {
+  const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
+  const out = {};
+  for (const row of results || []) out[String(row.key)] = String(row.value);
+  return out;
+}
+async function setSetting(env, key, value) {
+  await env.DB.prepare(
+    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+  ).bind(key, value, nowMs()).run();
+}
+async function deleteSetting(env, key) {
+  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
+}
+function automationQualityMin(settings) {
+  const n = Math.round(Number(settings.automation_quality_min));
+  if (!Number.isFinite(n)) return DEFAULT_QUALITY_MIN;
+  return Math.max(0, Math.min(100, n));
+}
+
+// src/worker/sandboxRunner.ts
+import { Sandbox } from "@vercel/sandbox";
+
+// src/worker/engine.ts
+function engineState(settings, now = Date.now()) {
+  const raw = settings.cloud_runner_last_seen;
+  const n = raw ? Number(raw) : NaN;
+  const lastSeen = Number.isFinite(n) && n > 0 ? n : null;
+  const cloudOnline = lastSeen != null && now - lastSeen < RUNNER_OFFLINE_MS;
+  return {
+    mode: "cloud",
+    runnerOnline: cloudOnline,
+    cloudOnline,
+    lastSeen
+  };
+}
+
+// src/worker/github.ts
+function githubRepo(env) {
+  return env.GITHUB_REPO || "SuccessNFB/clip-and-go";
+}
+function ghHeaders(env, extra = {}) {
+  return {
+    authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN || ""}`,
+    accept: "application/vnd.github+json",
+    "x-github-api-version": "2022-11-28",
+    "user-agent": "clip-and-go-worker",
+    ...extra
+  };
+}
+
+// src/worker/sandboxRunner.ts
+var SANDBOX_NAME = "clipio-render";
+var SANDBOX_TIMEOUT_MS = 40 * 60 * 1e3;
+var TRIGGER_COOLDOWN_MS = 15e3;
+var BOOTSTRAP_GRACE_MS = 22 * 60 * 1e3;
+var ROOT = "/home/ubuntu";
+var MAX_SANDBOX_NAME = 32;
+function sandboxBaseName(env) {
+  const raw = (env.RENDER_SANDBOX_NAME || SANDBOX_NAME).toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+  return /^[a-z_]/.test(raw) ? raw : `s-${raw}`;
+}
+function activeSandboxName(env, settings = {}) {
+  const saved = String(settings.sandbox_name || "").trim();
+  return saved || sandboxBaseName(env);
+}
+function freshSandboxName(base) {
+  const suffix = `-f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 4)}`;
+  const room = Math.max(1, MAX_SANDBOX_NAME - suffix.length);
+  const prefix = base.slice(0, room).replace(/-+$/, "") || "clipio";
+  return `${prefix}${suffix}`.slice(0, MAX_SANDBOX_NAME);
+}
+function bootstrapScript(env) {
+  const repo = githubRepo(env);
+  return [
+    "set -e",
+    "export DEBIAN_FRONTEND=noninteractive",
+    `rm -f ${ROOT}/BOOTSTRAP_OK ${ROOT}/BOOTSTRAP_FAILED`,
+    `trap 'touch ${ROOT}/BOOTSTRAP_FAILED' ERR`,
+    "apt-get update -qq",
+    "apt-get install -y -qq ffmpeg gh fonts-dejavu-core libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libatspi2.0-0 libxshmfence1 || true",
+    `mkdir -p ${ROOT} && chown ubuntu:ubuntu ${ROOT}`,
+    `runuser -u ubuntu -- env HOME=${ROOT} bash -lc 'set -e
+      cd ${ROOT}
+      rm -rf clip-and-go
+      git clone --depth 1 https://github.com/${repo}.git clip-and-go
+      cd clip-and-go/runner && npm ci --no-audit --no-fund && npx remotion browser ensure
+      uv venv --python 3.12 ${ROOT}/whisper-env
+      uv pip install --python ${ROOT}/whisper-env/bin/python faster-whisper
+      ${ROOT}/whisper-env/bin/python -c "from faster_whisper import WhisperModel; WhisperModel(\\"small\\", device=\\"cpu\\", compute_type=\\"int8\\", download_root=\\"${ROOT}/whisper-models\\")"
+      if [ -f ../scripts/sandbox-ytdlp-setup.sh ]; then bash ../scripts/sandbox-ytdlp-setup.sh; else uv tool install yt-dlp; fi
+      curl -fsSL https://deno.land/install.sh | sh -s -- -y
+    '`,
+    `touch ${ROOT}/BOOTSTRAP_OK`
+  ].join("\n");
+}
+function workerLaunchScript(env) {
+  const gating = [
+    `for i in $(seq 1 240); do`,
+    `  [ -f ${ROOT}/BOOTSTRAP_OK ] && break`,
+    `  [ -f ${ROOT}/BOOTSTRAP_FAILED ] && { echo "bootstrap en \xE9chec" >> ${ROOT}/worker.log; exit 1; }`,
+    "  sleep 5",
+    "done",
+    `[ -f ${ROOT}/BOOTSTRAP_OK ] || { echo "bootstrap non termin\xE9" >> ${ROOT}/worker.log; exit 1; }`
+  ].join("\n");
+  return [
+    "set -e",
+    gating,
+    `cd ${ROOT}/clip-and-go`,
+    "git fetch --depth 1 origin main >/dev/null 2>&1 && git reset --hard origin/main >/dev/null 2>&1 || true",
+    // Sandbox déjà créée avant la mise à niveau yt-dlp + PO tokens (sans cookies) : installation unique.
+    `if [ -f scripts/sandbox-ytdlp-setup.sh ] && [ ! -f ${ROOT}/YTDLP_SETUP_OK ]; then`,
+    `  if [ "$(id -u)" = "0" ]; then runuser -u ubuntu -- env HOME=${ROOT} PATH="$PATH" bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; else HOME=${ROOT} bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; fi`,
+    `fi`,
+    `echo "=== run $(date -u +%FT%TZ) ===" >> ${ROOT}/worker.log`,
+    // Un seul worker par sandbox : un déclenchement concurrent (watchdog, double clic) sort sans effet.
+    `if command -v flock >/dev/null 2>&1; then`,
+    `  exec flock -n ${ROOT}/worker.lock node runner/worker.mjs >> ${ROOT}/worker.log 2>&1`,
+    `else`,
+    `  exec node runner/worker.mjs >> ${ROOT}/worker.log 2>&1`,
+    `fi`
+  ].join("\n");
+}
+function runnerEnv(env, sandboxName) {
+  const token = env.GITHUB_DISPATCH_TOKEN || "";
+  return {
+    APP_URL: env.APP_URL || "https://clip-and-go.vercel.app",
+    RUNNER_SANDBOX_NAME: sandboxName,
+    RUNNER_SECRET: env.RUNNER_SECRET || "",
+    GITHUB_REPO: githubRepo(env),
+    GITHUB_DISPATCH_TOKEN: token,
+    GH_TOKEN: token,
+    GITHUB_TOKEN: token,
+    WHISPER_LOCAL_ONLY: "1",
+    STOP_ON_EXIT: "1",
+    WHISPER_PY: `${ROOT}/whisper-env/bin/python`,
+    WHISPER_MODEL: "small",
+    WHISPER_CACHE: `${ROOT}/whisper-models`,
+    MAX_RUN_SECONDS: "2100",
+    IDLE_EXIT_SECONDS: "30",
+    REMOTION_CONCURRENCY: "4",
+    HOME: ROOT,
+    PATH: `${ROOT}/.local/bin:${ROOT}/.deno/bin:/vercel/.local/bin:/vercel/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
+  };
+}
+async function triggerRunner(env, opts = {}) {
+  try {
+    const settings = await getSettings(env);
+    const now = nowMs();
+    const engine = engineState(settings, now);
+    if (!opts.force && !opts.fresh && engine.runnerOnline) {
+      return { ok: true, mode: "cloud", detail: "Rendu cloud d\xE9j\xE0 en cours." };
+    }
+    const last = Number(settings.sandbox_last_trigger || 0);
+    if (!opts.force && !opts.fresh && last > 0 && now - last < TRIGGER_COOLDOWN_MS) {
+      return { ok: true, mode: "cloud", detail: "Rendu cloud d\xE9j\xE0 lanc\xE9." };
+    }
+    const targetName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
+    await setSetting(env, "sandbox_last_trigger", String(now));
+    const sandbox = await Sandbox.getOrCreate({
+      name: targetName,
+      timeout: SANDBOX_TIMEOUT_MS,
+      resources: { vcpus: 4 },
+      onCreate: async (sb) => {
+        await sb.runCommand({ cmd: "bash", args: ["-c", bootstrapScript(env)], detached: true, sudo: true }).catch((e) => console.error("sandbox bootstrap", e));
+      }
+    });
+    await sandbox.runCommand({
+      cmd: "bash",
+      args: ["-c", workerLaunchScript(env)],
+      cwd: ROOT,
+      env: runnerEnv(env, targetName),
+      detached: true
+    });
+    try {
+      await sandbox.extendTimeout(10 * 60 * 1e3);
+    } catch {
+    }
+    await setSetting(env, "sandbox_name", targetName);
+    return {
+      ok: true,
+      mode: "cloud",
+      detail: opts.fresh ? "Rendu relanc\xE9 dans une sandbox fra\xEEche." : "Rendu lanc\xE9 dans le cloud Vercel.",
+      sandboxName: targetName,
+      fresh: Boolean(opts.fresh)
+    };
+  } catch (e) {
+    return { ok: false, mode: "cloud", detail: `Sandbox Vercel : ${e.message || "erreur inconnue"}` };
+  }
+}
+async function stopSandbox(env, name) {
+  try {
+    const target = name || activeSandboxName(env, await getSettings(env));
+    const sandbox = await Sandbox.get({ name: target });
+    await sandbox.stop();
+    return true;
+  } catch (e) {
+    console.warn("stopSandbox", e.message);
+    return false;
+  }
+}
+async function deleteSandbox(env, name) {
+  try {
+    const target = name || activeSandboxName(env, await getSettings(env));
+    const sandbox = await Sandbox.get({ name: target });
+    await sandbox.delete({ deleteOrphanSnapshots: true });
+    return true;
+  } catch (e) {
+    const status = e.response?.status;
+    if (status === 404) return true;
+    console.warn("deleteSandbox", name || "", e.message);
+    return false;
+  }
+}
+async function restartInFreshSandbox(env) {
+  let previousName = sandboxBaseName(env);
+  try {
+    const settings = await getSettings(env);
+    previousName = activeSandboxName(env, settings);
+    const res = await triggerRunner(env, { force: true, fresh: true });
+    if (!res.ok) return { ...res, previousName };
+    await setSetting(env, "cloud_runner_last_seen", "0").catch(() => void 0);
+    await setSetting(env, "sandbox_boot_until", String(nowMs() + BOOTSTRAP_GRACE_MS)).catch(() => void 0);
+    let deletedOld = false;
+    if (previousName && previousName !== res.sandboxName) {
+      deletedOld = await deleteSandbox(env, previousName);
+    }
+    return { ...res, previousName, deletedOld };
+  } catch (e) {
+    return {
+      ok: false,
+      mode: "cloud",
+      detail: `Sandbox Vercel : ${e.message || "erreur inconnue"}`,
+      previousName
+    };
+  }
+}
+
+// src/worker/clipEdits.ts
+var EDIT_PREFIX = "clip_edit_";
+var RERENDER_PREFIX = "clip_rerender_";
+var QUEUE_KEY = "clip_rerender_queue";
+var JOB_STALE_MS = 20 * 60 * 1e3;
+var editKey = (clipId) => `${EDIT_PREFIX}${clipId}`;
+var rerenderKey = (clipId) => `${RERENDER_PREFIX}${clipId}`;
+function parseJson(raw, fallback) {
+  if (raw == null) return fallback;
+  if (typeof raw === "object") return raw;
+  return safeJsonParse(raw, fallback);
+}
+function clipJobQueue(settings) {
+  const parsed = parseJson(settings[QUEUE_KEY], []);
+  return Array.isArray(parsed) ? parsed.filter((j) => j && typeof j === "object" && j.id) : [];
+}
+function editActive(edit) {
+  if (!edit) return false;
+  return edit.music === "off" || Number(edit.musicShift || 0) !== 0 || edit.cta === "off" || edit.brollOff === true || Number(edit.brollShift || 0) !== 0 || edit.cutSilences === true || edit.cutSilences === false;
+}
+function readClipEditState(settings, clipId) {
+  const raw = settings[editKey(clipId)];
+  if (!raw) return null;
+  const edit = parseJson(raw, null);
+  return edit && typeof edit === "object" && editActive(edit) ? edit : null;
+}
+function readClipRerenderState(settings, clipId) {
+  const raw = settings[rerenderKey(clipId)];
+  if (!raw) return null;
+  const st = parseJson(raw, null);
+  return st && typeof st === "object" ? st : null;
+}
+function attachClipEdit(clip, settings) {
+  const edit = readClipEditState(settings, clip.id);
+  const rerender = readClipRerenderState(settings, clip.id);
+  const out = { ...clip, edit: edit || null, rerender: rerender || null };
+  if (rerender?.status === "done" && rerender.finishedAt) {
+    const stamp = `v=${rerender.finishedAt}`;
+    if (out.videoUrl) out.videoUrl = `${out.videoUrl}${out.videoUrl.includes("?") ? "&" : "?"}${stamp}`;
+    if (out.coverUrl) out.coverUrl = `${out.coverUrl}${out.coverUrl.includes("?") ? "&" : "?"}${stamp}`;
+  }
+  return out;
+}
+function normalizeClipEditInput(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "Modification invalide." };
+  const src = raw;
+  const input = {};
+  if (src.reset === true) input.reset = true;
+  if (src.music !== void 0) {
+    const v = str(src.music).trim().toLowerCase();
+    if (!["off", "original", "next"].includes(v)) return { error: "R\xE9glage musique invalide." };
+    input.music = v;
+  }
+  if (src.cta !== void 0) {
+    const v = str(src.cta).trim().toLowerCase();
+    if (!["off", "original"].includes(v)) return { error: "R\xE9glage CTA invalide." };
+    input.cta = v;
+  }
+  if (src.broll !== void 0) {
+    const v = str(src.broll).trim().toLowerCase();
+    if (!["off", "original", "next"].includes(v)) return { error: "R\xE9glage B-roll invalide." };
+    input.broll = v;
+  }
+  if (src.cutSilences !== void 0) {
+    if (typeof src.cutSilences !== "boolean") return { error: "R\xE9glage silences invalide." };
+    input.cutSilences = src.cutSilences;
+  }
+  if (!Object.keys(input).length) return { error: "Aucune modification du montage demand\xE9e." };
+  return { input };
+}
+function mergeClipEdits(prev, input, now = nowMs()) {
+  const next = input.reset ? {} : { ...prev || {} };
+  if (input.music === "off") {
+    next.music = "off";
+  } else if (input.music === "original") {
+    next.music = "original";
+    next.musicShift = 0;
+  } else if (input.music === "next") {
+    const base = input.reset || prev?.music === "off" ? 0 : Math.trunc(Number(prev?.musicShift) || 0);
+    next.music = "original";
+    next.musicShift = base + 1;
+  }
+  if (input.cta === "off" || input.cta === "original") next.cta = input.cta;
+  if (input.broll === "next") {
+    next.brollOff = false;
+    next.brollShift = (input.reset ? 0 : Math.trunc(Number(prev?.brollShift) || 0)) + 1;
+  } else if (input.broll === "off") {
+    next.brollOff = true;
+  } else if (input.broll === "original") {
+    next.brollOff = false;
+    next.brollShift = 0;
+  }
+  if (typeof input.cutSilences === "boolean") next.cutSilences = input.cutSilences;
+  next.updatedAt = now;
+  return next;
+}
+function describeClipEdit(input, prev) {
+  const parts = [];
+  if (input.reset) return "montage d'origine remis";
+  if (input.music === "off") parts.push("musique retir\xE9e");
+  else if (input.music === "next") parts.push("musique chang\xE9e");
+  else if (input.music === "original") parts.push(prev?.music === "off" ? "musique remise" : "musique d'origine");
+  if (input.cta === "off") parts.push("CTA retir\xE9");
+  else if (input.cta === "original") parts.push("CTA remis");
+  if (input.broll === "next") parts.push("B-roll chang\xE9");
+  else if (input.broll === "off") parts.push("B-roll retir\xE9");
+  else if (input.broll === "original") parts.push("B-roll d'origine");
+  if (input.cutSilences === true) parts.push("silences coup\xE9s");
+  else if (input.cutSilences === false) parts.push("coupe des silences retir\xE9e");
+  return parts.join(", ") || "montage modifi\xE9";
+}
+async function queueClipEdit(env, params) {
+  const { clip, projectRow, edits } = params;
+  if (!str(projectRow.campaign_id).trim() && !/^https?:\/\//i.test(str(projectRow.source_url))) {
+    return { ok: false, error: "Ce clip ne provient pas d'une campagne : le montage ne peut pas \xEAtre relanc\xE9." };
+  }
+  const settings = await getSettings(env);
+  const current = readClipRerenderState(settings, clip.id);
+  if (current && (current.status === "queued" || current.status === "running")) {
+    return { ok: false, error: "Un nouveau montage est d\xE9j\xE0 en cours pour ce clip. Patiente quelques instants." };
+  }
+  const now = nowMs();
+  const prev = readClipEditState(settings, clip.id);
+  const merged = mergeClipEdits(prev, edits, now);
+  await setSetting(env, editKey(clip.id), JSON.stringify(merged));
+  const job = {
+    id: newId("cjb"),
+    clipId: clip.id,
+    projectId: clip.projectId,
+    edits: merged,
+    createdAt: now,
+    status: "queued"
+  };
+  const fresh = await getSettings(env);
+  const queue = clipJobQueue(fresh);
+  queue.push(job);
+  await setSetting(env, QUEUE_KEY, JSON.stringify(queue));
+  const st = {
+    status: "queued",
+    jobId: job.id,
+    progress: 2,
+    stage: "En attente du moteur de rendu",
+    at: now,
+    finishedAt: null
+  };
+  await setSetting(env, rerenderKey(clip.id), JSON.stringify(st));
+  try {
+    await triggerRunner(env);
+  } catch {
+  }
+  return { ok: true, job, clip: attachClipEdit(clip, await getSettings(env)) };
+}
+async function claimNextClipJob(env, settings) {
+  const queue = clipJobQueue(settings);
+  if (!queue.length) return null;
+  const now = nowMs();
+  let idx = queue.findIndex((j) => j.status === "queued");
+  if (idx < 0) {
+    idx = queue.findIndex(
+      (j) => j.status === "running" && now - Number(j.heartbeatAt || j.claimedAt || j.createdAt || now) > JOB_STALE_MS
+    );
+    if (idx >= 0) queue[idx].status = "queued";
+  }
+  if (idx < 0) return null;
+  const job = queue[idx];
+  job.status = "running";
+  job.claimedAt = now;
+  job.heartbeatAt = now;
+  await setSetting(env, QUEUE_KEY, JSON.stringify(queue));
+  const st = {
+    status: "running",
+    jobId: job.id,
+    progress: 4,
+    stage: "Pr\xE9paration du nouveau montage",
+    at: now,
+    startedAt: now,
+    finishedAt: null
+  };
+  await setSetting(env, rerenderKey(job.clipId), JSON.stringify(st));
+  return job;
+}
+function findJob(queue, jobId) {
+  const index = queue.findIndex((j) => j.id === jobId);
+  return index >= 0 ? { job: queue[index], index } : null;
+}
+async function updateClipJobProgress(env, jobId, body) {
+  const settings = await getSettings(env);
+  const queue = clipJobQueue(settings);
+  const found = findJob(queue, jobId);
+  if (!found) return false;
+  const now = nowMs();
+  found.job.status = "running";
+  found.job.heartbeatAt = now;
+  await setSetting(env, QUEUE_KEY, JSON.stringify(queue));
+  const progress = Math.max(0, Math.min(99, Math.round(Number(body.progress) || 0)));
+  const st = {
+    status: "running",
+    jobId,
+    progress,
+    stage: str(body.stage).slice(0, 160) || "Nouveau montage en cours",
+    at: now,
+    startedAt: found.job.claimedAt || now,
+    finishedAt: null
+  };
+  await setSetting(env, rerenderKey(found.job.clipId), JSON.stringify(st));
+  return true;
+}
+async function updateManifestAfterEdit(env, job, clipIdx, meta) {
+  try {
+    const key = `manifest/${job.projectId}`;
+    const raw = await env.UPLOADS.get(key, "text");
+    const manifest = parseJson(raw, null);
+    if (!manifest || typeof manifest !== "object") return;
+    const render = manifest.render && typeof manifest.render === "object" ? manifest.render : {};
+    const mixing = render.mixing && typeof render.mixing === "object" ? render.mixing : {};
+    const byClip = Array.isArray(mixing.byClip) ? mixing.byClip : [];
+    const idx = byClip.findIndex((e) => Number(e?.idx) === clipIdx);
+    const prev = idx >= 0 ? byClip[idx] : { idx: clipIdx };
+    const nextEntry = {
+      ...prev,
+      idx: clipIdx,
+      music: meta.music ? String(meta.music) : null,
+      cta: meta.cta ? String(meta.cta) : null,
+      sourceFile: prev?.sourceFile ?? (meta.sourceFile || null),
+      rawStart: prev?.rawStart ?? (meta.rawStart ?? null),
+      rawEnd: prev?.rawEnd ?? (meta.rawEnd ?? null),
+      cut: meta.cutSilences ?? prev?.cut ?? null,
+      brollShift: Number(meta.brollShift || 0),
+      brollOff: Boolean(meta.brollDisabled),
+      editedAt: nowMs()
+    };
+    if (idx >= 0) byClip[idx] = nextEntry;
+    else byClip.push(nextEntry);
+    mixing.byClip = byClip;
+    render.mixing = mixing;
+    manifest.render = render;
+    manifest.clipEdits = {
+      ...manifest.clipEdits && typeof manifest.clipEdits === "object" ? manifest.clipEdits : {},
+      [String(clipIdx)]: { edits: job.edits, meta, at: nowMs() }
+    };
+    await env.UPLOADS.put(key, `${JSON.stringify(manifest, null, 2)}
+`);
+  } catch (e) {
+    console.error(`manifeste priv\xE9 non mis \xE0 jour apr\xE8s retouche clip : ${e?.message || e}`);
+  }
+}
+async function completeClipJob(env, jobId, body) {
+  const settings = await getSettings(env);
+  const queue = clipJobQueue(settings);
+  const found = findJob(queue, jobId);
+  if (!found) return { ok: false, error: "T\xE2che de rendu introuvable." };
+  const job = found.job;
+  const clipRow = await env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(job.clipId).first();
+  if (!clipRow) {
+    queue.splice(found.index, 1);
+    await setSetting(env, QUEUE_KEY, JSON.stringify(queue));
+    return { ok: false, error: "Clip introuvable." };
+  }
+  const now = nowMs();
+  await env.DB.prepare(
+    `UPDATE clips SET video_url = COALESCE(?, video_url), cover_url = COALESCE(?, cover_url),
+       render_engine = COALESCE(?, render_engine), width = COALESCE(?, width), height = COALESCE(?, height),
+       duration_sec = COALESCE(?, duration_sec), size_bytes = COALESCE(?, size_bytes) WHERE id = ?`
+  ).bind(
+    body.videoUrl ? String(body.videoUrl) : null,
+    body.coverUrl ? String(body.coverUrl) : null,
+    body.renderEngine ? String(body.renderEngine) : null,
+    body.width != null && Number.isFinite(Number(body.width)) ? Number(body.width) : null,
+    body.height != null && Number.isFinite(Number(body.height)) ? Number(body.height) : null,
+    body.durationSec != null && Number.isFinite(Number(body.durationSec)) ? Number(body.durationSec) : null,
+    body.sizeBytes != null && Number.isFinite(Number(body.sizeBytes)) ? Number(body.sizeBytes) : null,
+    job.clipId
+  ).run();
+  queue.splice(found.index, 1);
+  await setSetting(env, QUEUE_KEY, JSON.stringify(queue));
+  const st = {
+    status: "done",
+    jobId,
+    progress: 100,
+    stage: "Nouveau montage en ligne",
+    error: null,
+    at: now,
+    startedAt: job.claimedAt || now,
+    finishedAt: now
+  };
+  await setSetting(env, rerenderKey(job.clipId), JSON.stringify(st));
+  await updateManifestAfterEdit(env, job, Math.trunc(Number(clipRow.idx) || 0), body.meta || {});
+  return { ok: true, clipId: job.clipId };
+}
+async function failClipJob(env, jobId, errorMessage) {
+  const settings = await getSettings(env);
+  const queue = clipJobQueue(settings);
+  const found = findJob(queue, jobId);
+  if (!found) return { ok: false };
+  const job = found.job;
+  const now = nowMs();
+  queue.splice(found.index, 1);
+  await setSetting(env, QUEUE_KEY, JSON.stringify(queue));
+  const st = {
+    status: "error",
+    jobId,
+    progress: 0,
+    stage: "Rendu impossible",
+    error: str(errorMessage).slice(0, 400) || "Le moteur de rendu a \xE9chou\xE9.",
+    at: now,
+    startedAt: job.claimedAt || now,
+    finishedAt: now
+  };
+  await setSetting(env, rerenderKey(job.clipId), JSON.stringify(st));
+  return { ok: true, clipId: job.clipId };
+}
+async function readClipSourceInfo(env, projectId) {
+  try {
+    const raw = await env.UPLOADS.get(`manifest/${projectId}`, "text");
+    const manifest = parseJson(raw, null);
+    if (!manifest || typeof manifest !== "object") return null;
+    const render = manifest.render && typeof manifest.render === "object" ? manifest.render : {};
+    return {
+      transcript: Array.isArray(render.transcript) ? render.transcript : [],
+      mixing: render.mixing && typeof render.mixing === "object" ? render.mixing : {},
+      inventory: Array.isArray(render.inventory) ? render.inventory : [],
+      cutSilences: render.cutSilences && typeof render.cutSilences === "object" ? render.cutSilences : null,
+      music: render.music ?? null,
+      musics: Array.isArray(render.musics) ? render.musics : [],
+      drive: render.drive ?? null,
+      sourceUrl: render.sourceUrl ?? null
+    };
+  } catch {
+    return null;
+  }
 }
 
 // src/worker/neon.ts
@@ -5862,49 +6577,6 @@ function neonKV(connectionString) {
 async function purgeExpiredNeonKV(env, now = Date.now()) {
   if (!env.NEON_DATABASE_URL) return;
   await env.DB.prepare("DELETE FROM kv_store WHERE expires_at IS NOT NULL AND expires_at < ?").bind(now).run();
-}
-
-// src/worker/github.ts
-function githubRepo(env) {
-  return env.GITHUB_REPO || "SuccessNFB/clip-and-go";
-}
-function ghHeaders(env, extra = {}) {
-  return {
-    authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN || ""}`,
-    accept: "application/vnd.github+json",
-    "x-github-api-version": "2022-11-28",
-    "user-agent": "clip-and-go-worker",
-    ...extra
-  };
-}
-
-// src/worker/constants.ts
-var RUNNER_STATUSES = ["claimed", "downloading", "transcribing", "analyzing", "rendering"];
-var ACTIVE_STATUSES = ["queued", ...RUNNER_STATUSES];
-var RUNNER_OFFLINE_MS = 3 * 60 * 1e3;
-var MAX_ACTIVE_PROJECTS = 6;
-var DEFAULT_QUALITY_MIN = 90;
-var AUTOMATION_CRON_HOUR_UTC = 6;
-
-// src/worker/settings.ts
-async function getSettings(env) {
-  const { results } = await env.DB.prepare("SELECT key, value FROM settings").all();
-  const out = {};
-  for (const row of results || []) out[String(row.key)] = String(row.value);
-  return out;
-}
-async function setSetting(env, key, value) {
-  await env.DB.prepare(
-    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
-  ).bind(key, value, nowMs()).run();
-}
-async function deleteSetting(env, key) {
-  await env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
-}
-function automationQualityMin(settings) {
-  const n = Math.round(Number(settings.automation_quality_min));
-  if (!Number.isFinite(n)) return DEFAULT_QUALITY_MIN;
-  return Math.max(0, Math.min(100, n));
 }
 
 // src/worker/checkpoint.ts
@@ -7432,210 +8104,6 @@ function capitalizeCopy(text) {
   );
 }
 
-// src/worker/sandboxRunner.ts
-import { Sandbox } from "@vercel/sandbox";
-
-// src/worker/engine.ts
-function engineState(settings, now = Date.now()) {
-  const raw = settings.cloud_runner_last_seen;
-  const n = raw ? Number(raw) : NaN;
-  const lastSeen = Number.isFinite(n) && n > 0 ? n : null;
-  const cloudOnline = lastSeen != null && now - lastSeen < RUNNER_OFFLINE_MS;
-  return {
-    mode: "cloud",
-    runnerOnline: cloudOnline,
-    cloudOnline,
-    lastSeen
-  };
-}
-
-// src/worker/sandboxRunner.ts
-var SANDBOX_NAME = "clipio-render";
-var SANDBOX_TIMEOUT_MS = 40 * 60 * 1e3;
-var TRIGGER_COOLDOWN_MS = 15e3;
-var BOOTSTRAP_GRACE_MS = 22 * 60 * 1e3;
-var ROOT = "/home/ubuntu";
-var MAX_SANDBOX_NAME = 32;
-function sandboxBaseName(env) {
-  const raw = (env.RENDER_SANDBOX_NAME || SANDBOX_NAME).toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-  return /^[a-z_]/.test(raw) ? raw : `s-${raw}`;
-}
-function activeSandboxName(env, settings = {}) {
-  const saved = String(settings.sandbox_name || "").trim();
-  return saved || sandboxBaseName(env);
-}
-function freshSandboxName(base) {
-  const suffix = `-f${Date.now().toString(36)}${Math.random().toString(36).slice(2, 4)}`;
-  const room = Math.max(1, MAX_SANDBOX_NAME - suffix.length);
-  const prefix = base.slice(0, room).replace(/-+$/, "") || "clipio";
-  return `${prefix}${suffix}`.slice(0, MAX_SANDBOX_NAME);
-}
-function bootstrapScript(env) {
-  const repo = githubRepo(env);
-  return [
-    "set -e",
-    "export DEBIAN_FRONTEND=noninteractive",
-    `rm -f ${ROOT}/BOOTSTRAP_OK ${ROOT}/BOOTSTRAP_FAILED`,
-    `trap 'touch ${ROOT}/BOOTSTRAP_FAILED' ERR`,
-    "apt-get update -qq",
-    "apt-get install -y -qq ffmpeg gh fonts-dejavu-core libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libatspi2.0-0 libxshmfence1 || true",
-    `mkdir -p ${ROOT} && chown ubuntu:ubuntu ${ROOT}`,
-    `runuser -u ubuntu -- env HOME=${ROOT} bash -lc 'set -e
-      cd ${ROOT}
-      rm -rf clip-and-go
-      git clone --depth 1 https://github.com/${repo}.git clip-and-go
-      cd clip-and-go/runner && npm ci --no-audit --no-fund && npx remotion browser ensure
-      uv venv --python 3.12 ${ROOT}/whisper-env
-      uv pip install --python ${ROOT}/whisper-env/bin/python faster-whisper
-      ${ROOT}/whisper-env/bin/python -c "from faster_whisper import WhisperModel; WhisperModel(\\"small\\", device=\\"cpu\\", compute_type=\\"int8\\", download_root=\\"${ROOT}/whisper-models\\")"
-      if [ -f ../scripts/sandbox-ytdlp-setup.sh ]; then bash ../scripts/sandbox-ytdlp-setup.sh; else uv tool install yt-dlp; fi
-      curl -fsSL https://deno.land/install.sh | sh -s -- -y
-    '`,
-    `touch ${ROOT}/BOOTSTRAP_OK`
-  ].join("\n");
-}
-function workerLaunchScript(env) {
-  const gating = [
-    `for i in $(seq 1 240); do`,
-    `  [ -f ${ROOT}/BOOTSTRAP_OK ] && break`,
-    `  [ -f ${ROOT}/BOOTSTRAP_FAILED ] && { echo "bootstrap en \xE9chec" >> ${ROOT}/worker.log; exit 1; }`,
-    "  sleep 5",
-    "done",
-    `[ -f ${ROOT}/BOOTSTRAP_OK ] || { echo "bootstrap non termin\xE9" >> ${ROOT}/worker.log; exit 1; }`
-  ].join("\n");
-  return [
-    "set -e",
-    gating,
-    `cd ${ROOT}/clip-and-go`,
-    "git fetch --depth 1 origin main >/dev/null 2>&1 && git reset --hard origin/main >/dev/null 2>&1 || true",
-    // Sandbox déjà créée avant la mise à niveau yt-dlp + PO tokens (sans cookies) : installation unique.
-    `if [ -f scripts/sandbox-ytdlp-setup.sh ] && [ ! -f ${ROOT}/YTDLP_SETUP_OK ]; then`,
-    `  if [ "$(id -u)" = "0" ]; then runuser -u ubuntu -- env HOME=${ROOT} PATH="$PATH" bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; else HOME=${ROOT} bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; fi`,
-    `fi`,
-    `echo "=== run $(date -u +%FT%TZ) ===" >> ${ROOT}/worker.log`,
-    // Un seul worker par sandbox : un déclenchement concurrent (watchdog, double clic) sort sans effet.
-    `if command -v flock >/dev/null 2>&1; then`,
-    `  exec flock -n ${ROOT}/worker.lock node runner/worker.mjs >> ${ROOT}/worker.log 2>&1`,
-    `else`,
-    `  exec node runner/worker.mjs >> ${ROOT}/worker.log 2>&1`,
-    `fi`
-  ].join("\n");
-}
-function runnerEnv(env, sandboxName) {
-  const token = env.GITHUB_DISPATCH_TOKEN || "";
-  return {
-    APP_URL: env.APP_URL || "https://clip-and-go.vercel.app",
-    RUNNER_SANDBOX_NAME: sandboxName,
-    RUNNER_SECRET: env.RUNNER_SECRET || "",
-    GITHUB_REPO: githubRepo(env),
-    GITHUB_DISPATCH_TOKEN: token,
-    GH_TOKEN: token,
-    GITHUB_TOKEN: token,
-    WHISPER_LOCAL_ONLY: "1",
-    STOP_ON_EXIT: "1",
-    WHISPER_PY: `${ROOT}/whisper-env/bin/python`,
-    WHISPER_MODEL: "small",
-    WHISPER_CACHE: `${ROOT}/whisper-models`,
-    MAX_RUN_SECONDS: "2100",
-    IDLE_EXIT_SECONDS: "30",
-    REMOTION_CONCURRENCY: "4",
-    HOME: ROOT,
-    PATH: `${ROOT}/.local/bin:${ROOT}/.deno/bin:/vercel/.local/bin:/vercel/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
-  };
-}
-async function triggerRunner(env, opts = {}) {
-  try {
-    const settings = await getSettings(env);
-    const now = nowMs();
-    const engine = engineState(settings, now);
-    if (!opts.force && !opts.fresh && engine.runnerOnline) {
-      return { ok: true, mode: "cloud", detail: "Rendu cloud d\xE9j\xE0 en cours." };
-    }
-    const last = Number(settings.sandbox_last_trigger || 0);
-    if (!opts.force && !opts.fresh && last > 0 && now - last < TRIGGER_COOLDOWN_MS) {
-      return { ok: true, mode: "cloud", detail: "Rendu cloud d\xE9j\xE0 lanc\xE9." };
-    }
-    const targetName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
-    await setSetting(env, "sandbox_last_trigger", String(now));
-    const sandbox = await Sandbox.getOrCreate({
-      name: targetName,
-      timeout: SANDBOX_TIMEOUT_MS,
-      resources: { vcpus: 4 },
-      onCreate: async (sb) => {
-        await sb.runCommand({ cmd: "bash", args: ["-c", bootstrapScript(env)], detached: true, sudo: true }).catch((e) => console.error("sandbox bootstrap", e));
-      }
-    });
-    await sandbox.runCommand({
-      cmd: "bash",
-      args: ["-c", workerLaunchScript(env)],
-      cwd: ROOT,
-      env: runnerEnv(env, targetName),
-      detached: true
-    });
-    try {
-      await sandbox.extendTimeout(10 * 60 * 1e3);
-    } catch {
-    }
-    await setSetting(env, "sandbox_name", targetName);
-    return {
-      ok: true,
-      mode: "cloud",
-      detail: opts.fresh ? "Rendu relanc\xE9 dans une sandbox fra\xEEche." : "Rendu lanc\xE9 dans le cloud Vercel.",
-      sandboxName: targetName,
-      fresh: Boolean(opts.fresh)
-    };
-  } catch (e) {
-    return { ok: false, mode: "cloud", detail: `Sandbox Vercel : ${e.message || "erreur inconnue"}` };
-  }
-}
-async function stopSandbox(env, name) {
-  try {
-    const target = name || activeSandboxName(env, await getSettings(env));
-    const sandbox = await Sandbox.get({ name: target });
-    await sandbox.stop();
-    return true;
-  } catch (e) {
-    console.warn("stopSandbox", e.message);
-    return false;
-  }
-}
-async function deleteSandbox(env, name) {
-  try {
-    const target = name || activeSandboxName(env, await getSettings(env));
-    const sandbox = await Sandbox.get({ name: target });
-    await sandbox.delete({ deleteOrphanSnapshots: true });
-    return true;
-  } catch (e) {
-    const status = e.response?.status;
-    if (status === 404) return true;
-    console.warn("deleteSandbox", name || "", e.message);
-    return false;
-  }
-}
-async function restartInFreshSandbox(env) {
-  let previousName = sandboxBaseName(env);
-  try {
-    const settings = await getSettings(env);
-    previousName = activeSandboxName(env, settings);
-    const res = await triggerRunner(env, { force: true, fresh: true });
-    if (!res.ok) return { ...res, previousName };
-    await setSetting(env, "cloud_runner_last_seen", "0").catch(() => void 0);
-    await setSetting(env, "sandbox_boot_until", String(nowMs() + BOOTSTRAP_GRACE_MS)).catch(() => void 0);
-    let deletedOld = false;
-    if (previousName && previousName !== res.sandboxName) {
-      deletedOld = await deleteSandbox(env, previousName);
-    }
-    return { ...res, previousName, deletedOld };
-  } catch (e) {
-    return {
-      ok: false,
-      mode: "cloud",
-      detail: `Sandbox Vercel : ${e.message || "erreur inconnue"}`,
-      previousName
-    };
-  }
-}
-
 // src/worker/automation.ts
 var DEFAULT_NOTIFY_FROM = "CLIP & GO <notifications@icekey.shop>";
 var MAX_NOTIFICATIONS = 30;
@@ -7715,6 +8183,9 @@ async function getAutomationState(env) {
     notifyEmail: str(settings.automation_notify_email).trim() || str(env.NOTIFICATION_EMAIL).trim(),
     emailConfigured: Boolean(str(env.RESEND_API_KEY).trim()),
     emailFrom: str(env.NOTIFICATION_FROM, DEFAULT_NOTIFY_FROM),
+    notifyTelegramChatId: telegramChatId(env, settings),
+    telegramConfigured: telegramBotConfigured(env) && Boolean(telegramChatId(env, settings)),
+    telegramBotConfigured: telegramBotConfigured(env),
     scheduleHourUtc: AUTOMATION_CRON_HOUR_UTC,
     campaigns,
     activeCampaigns: campaigns.filter((c) => c.active).length,
@@ -7732,6 +8203,9 @@ async function updateAutomationConfig(env, input) {
   }
   if (input.notifyEmail !== void 0) {
     await setSetting(env, "automation_notify_email", str(input.notifyEmail).trim().slice(0, 140));
+  }
+  if (input.notifyTelegramChatId !== void 0) {
+    await setSetting(env, "automation_telegram_chat_id", str(input.notifyTelegramChatId).trim().slice(0, 80));
   }
   return getAutomationState(env);
 }
@@ -7778,6 +8252,13 @@ async function deliverNotification(env, settings, note, email) {
     const sent = await sendNotificationEmail(env, settings, email.subject, email.text, email.html);
     final = { ...note, email: sent };
   }
+  const tgText = email?.text || `${note.title}
+
+${note.body}
+
+\u2014 CLIP & GO`;
+  const tg = await sendTelegramMessage(env, settings, tgText);
+  final = { ...final, telegram: tg };
   const fresh = await getSettings(env);
   const log = parseList(fresh.automation_notifications);
   log.unshift(final);
@@ -7805,7 +8286,7 @@ async function sendTestNotification(env) {
   return pushNotification(env, {
     kind: "test",
     title: "Message de test \u2014 CLIP & GO",
-    body: `L'agent automatique fonctionne : tu recevras un message ici et par email d\xE8s que les clips d'une campagne sont pr\xEAts.
+    body: `L'agent automatique fonctionne : tu recevras un message ici, par email et sur Telegram (si le bot est configur\xE9) d\xE8s que les clips d'une campagne sont pr\xEAts.
 Seuil qualit\xE9 : seuls les clips \xE0 ${min}/100 minimum sont gard\xE9s.`
   });
 }
@@ -8099,7 +8580,7 @@ function registerAutomationRoutes(app2, deps, hooks = {}) {
   app2.post("/api/automation/test-email", async (c) => {
     const notification = await sendTestNotification(c.env);
     return json({
-      ok: notification.email?.status !== "failed",
+      ok: notification.email?.status !== "failed" && notification.telegram?.status !== "failed",
       notification,
       state: await getAutomationState(c.env)
     });
@@ -8174,14 +8655,21 @@ async function runWatchdog(env, opts = {}) {
   const bootExpired = bootUntil > 0 && bootUntil <= now;
   let { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
   const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first();
-  const queued = Number(countRow?.n ?? 0);
+  const queuedProjects = Number(countRow?.n ?? 0);
+  const clipJobs = clipJobQueue(settings);
+  const clipQueued = clipJobs.filter((j) => j.status === "queued");
+  const clipStale = clipJobs.some(
+    (j) => j.status === "running" && now - Number(j.heartbeatAt || j.claimedAt || j.createdAt || now) > 20 * 60 * 1e3
+  );
+  const clipPending = clipQueued.length + (clipStale ? 1 : 0);
+  const queued = queuedProjects + clipPending;
   const placeholders = RUNNER_STATUSES.map(() => "?").join(", ");
   const liveRow = await env.DB.prepare(
     `SELECT COUNT(*) AS n FROM projects WHERE status IN (${placeholders}) AND lease_until IS NOT NULL AND lease_until > ?`
   ).bind(...RUNNER_STATUSES, now).first();
   const activeLive = Number(liveRow?.n ?? 0);
   const oldestRow = await env.DB.prepare("SELECT MIN(updated_at) AS oldest FROM projects WHERE status='queued'").first();
-  const queuedWaitingMs = queued > 0 ? now - Number(oldestRow?.oldest ?? now) : 0;
+  const queuedWaitingMs = queuedProjects > 0 ? now - Number(oldestRow?.oldest ?? now) : clipPending > 0 ? now - Math.min(...clipQueued.map((j) => Number(j.createdAt) || now), now) : 0;
   const runnerStalled = requeued > 0 || queuedWaitingMs >= QUEUED_STALL_MS;
   let stopped = false;
   let dispatched = false;
@@ -8369,6 +8857,13 @@ function mapProject(r, withTranscript = false) {
   }
   return p;
 }
+async function withClipEdits(env, clips) {
+  const settings = await getSettings(env);
+  return clips.map((clip) => attachClipEdit(clip, settings));
+}
+async function clipWithEdit(env, row) {
+  return attachClipEdit(mapClip(row, env), await getSettings(env));
+}
 function mapClip(r, env) {
   const scores = safeJsonParse(r.scores, {});
   return {
@@ -8547,7 +9042,8 @@ app.get("/api/projects/:id", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
   if (!row) return error("Projet introuvable.", 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all();
-  return json({ project: mapProject(row, true), clips: (results || []).map((r) => mapClip(r, c.env)) });
+  const clips = await withClipEdits(c.env, (results || []).map((r) => mapClip(r, c.env)));
+  return json({ project: mapProject(row, true), clips });
 });
 app.get("/api/projects/:id/assembly", async (c) => {
   const id = c.req.param("id");
@@ -8688,7 +9184,7 @@ app.post("/api/projects/:id/recopy", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const project = mapProject(row);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all();
-  const clips = (results || []).map((r) => mapClip(r, c.env));
+  const clips = await withClipEdits(c.env, (results || []).map((r) => mapClip(r, c.env)));
   if (!clips.length) return error("Aucun clip \xE0 r\xE9\xE9crire pour ce projet.", 409);
   const seedNum = Number(body.seed);
   const seed = Number.isFinite(seedNum) ? Math.floor(seedNum) : Math.floor(nowMs() / 1e3);
@@ -8830,12 +9326,62 @@ app.get("/api/clips", async (c) => {
      FROM clips c JOIN projects p ON p.id = c.project_id
      WHERE c.video_url IS NOT NULL ORDER BY c.created_at DESC, c.idx ASC LIMIT 200`
   ).all();
+  const settings = await getSettings(c.env);
   const clips = (results || []).map((r) => ({
-    ...mapClip(r, c.env),
+    ...attachClipEdit(mapClip(r, c.env), settings),
     projectTitle: String(r.project_title ?? ""),
     projectPlatform: r.project_platform
   }));
   return json({ clips });
+});
+app.get("/api/clips/:id", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
+  if (!row) return error("Clip introuvable.", 404);
+  return json({ clip: await clipWithEdit(c.env, row) });
+});
+app.post("/api/clips/:id/edit", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const norm5 = normalizeClipEditInput(body);
+  if (norm5.error || !norm5.input) return error(norm5.error || "Modification invalide.", 400);
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
+  if (!row) return error("Clip introuvable.", 404);
+  if (!row.video_url) return error("Ce clip n'a pas encore de rendu \xE0 modifier.", 409);
+  const projectRow = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(String(row.project_id ?? "")).first();
+  if (!projectRow) return error("Projet introuvable.", 404);
+  const clip = mapClip(row, c.env);
+  const settings = await getSettings(c.env);
+  const res = await queueClipEdit(c.env, {
+    clip: attachClipEdit(clip, settings),
+    projectRow,
+    edits: norm5.input
+  });
+  if (!res.ok || !res.clip) return error(res.error || "Relance du rendu impossible.", 409);
+  return json({
+    ok: true,
+    queued: true,
+    reply: `C'est parti : ${describeClipEdit(norm5.input, clip.edit)}. Je relance le rendu du clip.`,
+    clip: res.clip
+  });
+});
+app.post("/api/clips/:id/telegram", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
+  if (!row) return error("Clip introuvable.", 404);
+  const clip = mapClip(row, c.env);
+  if (!row.video_url) return error("Ce clip n'a pas encore de fichier vid\xE9o.", 409);
+  const projectRow = await c.env.DB.prepare("SELECT title FROM projects WHERE id = ?").bind(String(row.project_id ?? "")).first();
+  const settings = await getSettings(c.env);
+  const res = await sendClipToTelegram(
+    c.env,
+    settings,
+    clip,
+    String(row.video_url),
+    projectRow?.title ? String(projectRow.title) : void 0
+  );
+  if (!res.ok) return error(res.error || "Envoi Telegram impossible.", res.configured ? 502 : 400);
+  return json({ ok: true, mode: res.mode || "video", warning: res.warning || null });
 });
 app.patch("/api/clips/:id", async (c) => {
   const id = c.req.param("id");
@@ -8854,7 +9400,7 @@ app.patch("/api/clips/:id", async (c) => {
   if (!title) return error("Le titre ne peut pas \xEAtre vide.");
   await c.env.DB.prepare("UPDATE clips SET title=?, hook=?, caption=?, description=?, hashtags=? WHERE id=?").bind(title, hook, caption, description, JSON.stringify(hashtags), id).run();
   const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
-  return json({ clip: mapClip(updated || row, c.env) });
+  return json({ clip: await clipWithEdit(c.env, updated || row) });
 });
 app.post("/api/clips/:id/assist", async (c) => {
   const id = c.req.param("id");
@@ -8863,10 +9409,19 @@ app.post("/api/clips/:id/assist", async (c) => {
   if (!message) return error("\xC9cris \xE0 Clipio ce que tu veux changer.");
   const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
   if (!row) return error("Clip introuvable.", 404);
-  const projectRow = await c.env.DB.prepare("SELECT platform FROM projects WHERE id = ?").bind(String(row.project_id ?? "")).first();
+  const projectRow = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(String(row.project_id ?? "")).first();
   const platform = PLATFORMS3.includes(projectRow?.platform) ? projectRow?.platform : "tiktok";
-  const clip = mapClip(row, c.env);
+  const clip = await clipWithEdit(c.env, row);
   const plan = planClipAssist(message, clip, platform);
+  if (plan.action?.type === "edit") {
+    if (!row.video_url) return json({ reply: "Ce clip n'est pas encore rendu : le montage ne peut pas \xEAtre relanc\xE9.", changed: false, clip });
+    if (!projectRow) return json({ reply: "Projet introuvable : impossible de relancer le montage.", changed: false, clip });
+    const res = await queueClipEdit(c.env, { clip, projectRow, edits: plan.action.edits });
+    if (!res.ok || !res.clip) {
+      return json({ reply: res.error || "Impossible de relancer le rendu de ce clip.", changed: false, clip });
+    }
+    return json({ reply: plan.reply, changed: false, clip: res.clip, action: plan.action });
+  }
   if (plan.action) {
     return json({ reply: plan.reply, changed: false, clip, action: plan.action });
   }
@@ -8881,7 +9436,7 @@ app.post("/api/clips/:id/assist", async (c) => {
   const hashtags = patch.hashtags !== void 0 ? patch.hashtags.map((t) => String(t).trim()).filter(Boolean).slice(0, 10) : clip.hashtags;
   await c.env.DB.prepare("UPDATE clips SET title = ?, hook = ?, caption = ?, description = ?, hashtags = ? WHERE id = ?").bind(title, hook, caption, description, JSON.stringify(hashtags), id).run();
   const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
-  return json({ reply: plan.reply, changed: true, clip: mapClip(updated || row, c.env) });
+  return json({ reply: plan.reply, changed: true, clip: await clipWithEdit(c.env, updated || row) });
 });
 app.delete("/api/clips/:id", async (c) => {
   const id = c.req.param("id");
@@ -8980,8 +9535,35 @@ app.post("/api/runner/claim", async (c) => {
   const env = c.env;
   const now = nowMs();
   const lease = now + 30 * 60 * 1e3;
-  const engine = engineState(await getSettings(env), now);
+  const settings = await getSettings(env);
+  const engine = engineState(settings, now);
   await requeueStaleProjects(env, now, engine.runnerOnline);
+  const clipJob = await claimNextClipJob(env, settings);
+  if (clipJob) {
+    const projRow = await env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(clipJob.projectId).first();
+    const clipRow = await env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(clipJob.clipId).first();
+    if (projRow && clipRow) {
+      const project2 = mapProject(projRow, true);
+      let campaign2 = null;
+      if (projRow.campaign_id) {
+        const camp = await env.DB.prepare("SELECT id, slug, name FROM campaigns WHERE id = ?").bind(String(projRow.campaign_id)).first();
+        if (camp) campaign2 = { id: String(camp.id), slug: String(camp.slug), name: String(camp.name) };
+      }
+      const sourceInfo = await readClipSourceInfo(env, clipJob.projectId);
+      return json({
+        project: {
+          ...project2,
+          campaign: campaign2,
+          clipEditJob: { ...clipJob, clip: mapClip(clipRow, env), sourceInfo }
+        }
+      });
+    }
+    await failClipJob(
+      env,
+      clipJob.id,
+      !clipRow ? "Clip introuvable pour la retouche." : "Projet introuvable pour la retouche."
+    );
+  }
   const res = await env.DB.prepare(
     `UPDATE projects SET status='claimed', stage='Moteur connect\xE9', progress=3, lease_until=?, attempts=attempts+1, updated_at=?
      WHERE id = (SELECT id FROM projects WHERE status='queued' ORDER BY created_at ASC LIMIT 1) AND status='queued'
@@ -9001,6 +9583,39 @@ app.post("/api/runner/claim", async (c) => {
       campaign
     }
   });
+});
+app.post("/api/runner/clip-jobs/:jobId/progress", async (c) => {
+  const jobId = c.req.param("jobId");
+  const body = await c.req.json().catch(() => ({}));
+  const ok = await updateClipJobProgress(c.env, jobId, {
+    status: str(body.status),
+    progress: Number(body.progress) || 0,
+    stage: str(body.stage)
+  });
+  if (!ok) return error("T\xE2che de rendu introuvable.", 404);
+  return json({ ok: true });
+});
+app.post("/api/runner/clip-jobs/:jobId/complete", async (c) => {
+  const jobId = c.req.param("jobId");
+  const body = await c.req.json().catch(() => ({}));
+  const res = await completeClipJob(c.env, jobId, {
+    videoUrl: body.videoUrl ? str(body.videoUrl) : void 0,
+    coverUrl: body.coverUrl ? str(body.coverUrl) : void 0,
+    renderEngine: body.renderEngine ? str(body.renderEngine) : void 0,
+    width: body.width != null ? Number(body.width) : void 0,
+    height: body.height != null ? Number(body.height) : void 0,
+    durationSec: body.durationSec != null ? Number(body.durationSec) : void 0,
+    sizeBytes: body.sizeBytes != null ? Number(body.sizeBytes) : void 0,
+    meta: body.meta && typeof body.meta === "object" ? body.meta : {}
+  });
+  if (!res.ok) return error(res.error || "Finalisation impossible.", 404);
+  return json({ ok: true });
+});
+app.post("/api/runner/clip-jobs/:jobId/fail", async (c) => {
+  const jobId = c.req.param("jobId");
+  const body = await c.req.json().catch(() => ({}));
+  await failClipJob(c.env, jobId, str(body.error) || "Le moteur de rendu a \xE9chou\xE9.");
+  return json({ ok: true });
 });
 app.post("/api/runner/projects/:id/progress", async (c) => {
   const id = c.req.param("id");
@@ -9109,10 +9724,13 @@ app.post("/api/runner/projects/:id/transcribe", async (c) => {
   if (!row) return error("Projet introuvable.", 404);
   const project = mapProject(row);
   const offset = Math.max(0, parseFloat(c.req.query("offset") || "0") || 0);
+  const ephemeral = c.req.query("ephemeral") === "1";
   const buf = await c.req.arrayBuffer();
   if (buf.byteLength < 200) return error("Audio vide.", 400);
   const now = nowMs();
-  await env.DB.prepare("UPDATE projects SET status='transcribing', lease_until=?, updated_at=? WHERE id=?").bind(now + 20 * 60 * 1e3, now, id).run();
+  if (!ephemeral) {
+    await env.DB.prepare("UPDATE projects SET status='transcribing', lease_until=?, updated_at=? WHERE id=?").bind(now + 20 * 60 * 1e3, now, id).run();
+  }
   try {
     const t = await transcribeAudio(env, buf, project.language);
     const words = t.words.map((w) => ({ w: w.w, s: round(w.s + offset, 3), e: round(w.e + offset, 3) }));

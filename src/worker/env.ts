@@ -67,6 +67,9 @@ export interface Bindings {
   RESEND_API_KEY?: string;
   NOTIFICATION_EMAIL?: string;
   NOTIFICATION_FROM?: string;
+  /** Bot assistant Telegram (Bot API) : jeton du bot et chat destinataire par défaut. */
+  TELEGRAM_BOT_TOKEN?: string;
+  TELEGRAM_CHAT_ID?: string;
 }
 
 export type Row = Record<string, unknown>;

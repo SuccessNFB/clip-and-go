@@ -1,6 +1,6 @@
 // Agent automatique quotidien : lance les campagnes actives (même studio fermé), applique le
-// seuil qualité (90/100 par défaut), et envoie un message (studio + email Resend) dès que les
-// clips sont prêts. Interrupteur général ON/OFF et sélection des campagnes : table settings.
+// seuil qualité (90/100 par défaut), et envoie un message (studio + email Resend + bot Telegram)
+// dès que les clips sont prêts. Interrupteur général ON/OFF et sélection des campagnes : table settings.
 
 import type { Hono } from "hono";
 import type { Bindings, Row } from "./env";
@@ -22,6 +22,7 @@ import { automationQualityMin, getSettings, setSetting } from "./settings";
 import { createCampaignGeneration, type CampaignDeps } from "./campaigns";
 import { unclippedCampaignMainVideos } from "./checkpoint";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
+import { sendTelegramMessage, telegramBotConfigured, telegramChatId } from "./telegram";
 
 const DEFAULT_NOTIFY_FROM = "CLIP & GO <notifications@icekey.shop>";
 const MAX_NOTIFICATIONS = 30;
@@ -138,6 +139,9 @@ export async function getAutomationState(env: Bindings): Promise<AutomationState
     notifyEmail: str(settings.automation_notify_email).trim() || str(env.NOTIFICATION_EMAIL).trim(),
     emailConfigured: Boolean(str(env.RESEND_API_KEY).trim()),
     emailFrom: str(env.NOTIFICATION_FROM, DEFAULT_NOTIFY_FROM),
+    notifyTelegramChatId: telegramChatId(env, settings),
+    telegramConfigured: telegramBotConfigured(env) && Boolean(telegramChatId(env, settings)),
+    telegramBotConfigured: telegramBotConfigured(env),
     scheduleHourUtc: AUTOMATION_CRON_HOUR_UTC,
     campaigns,
     activeCampaigns: campaigns.filter((c) => c.active).length,
@@ -156,6 +160,9 @@ export async function updateAutomationConfig(env: Bindings, input: AutomationCon
   }
   if (input.notifyEmail !== undefined) {
     await setSetting(env, "automation_notify_email", str(input.notifyEmail).trim().slice(0, 140));
+  }
+  if (input.notifyTelegramChatId !== undefined) {
+    await setSetting(env, "automation_telegram_chat_id", str(input.notifyTelegramChatId).trim().slice(0, 80));
   }
   return getAutomationState(env);
 }
@@ -241,6 +248,10 @@ async function deliverNotification(
     const sent = await sendNotificationEmail(env, settings, email.subject, email.text, email.html);
     final = { ...note, email: sent };
   }
+  // Bot assistant Telegram : même message, envoyé à côté de l'email (Resend inchangé).
+  const tgText = email?.text || `${note.title}\n\n${note.body}\n\n— CLIP & GO`;
+  const tg = await sendTelegramMessage(env, settings, tgText);
+  final = { ...final, telegram: tg };
   // Relecture juste avant écriture pour ne pas écraser une notification ajoutée en parallèle.
   const fresh = await getSettings(env);
   const log = parseList<AutomationNotification>(fresh.automation_notifications);
@@ -272,7 +283,7 @@ export async function sendTestNotification(env: Bindings): Promise<AutomationNot
     kind: "test",
     title: "Message de test — CLIP & GO",
     body:
-      `L'agent automatique fonctionne : tu recevras un message ici et par email dès que les clips d'une campagne sont prêts.\n` +
+      `L'agent automatique fonctionne : tu recevras un message ici, par email et sur Telegram (si le bot est configuré) dès que les clips d'une campagne sont prêts.\n` +
       `Seuil qualité : seuls les clips à ${min}/100 minimum sont gardés.`,
   });
 }
@@ -657,7 +668,7 @@ export function registerAutomationRoutes(
   app.post("/api/automation/test-email", async (c) => {
     const notification = await sendTestNotification(c.env);
     return json({
-      ok: notification.email?.status !== "failed",
+      ok: notification.email?.status !== "failed" && notification.telegram?.status !== "failed",
       notification,
       state: await getAutomationState(c.env),
     });

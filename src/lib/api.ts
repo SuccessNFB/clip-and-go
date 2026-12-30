@@ -21,6 +21,7 @@ import type {
   CampaignGeneration,
   Clip,
   ClipAssistResult,
+  ClipEditInput,
   ClipWithProject,
   DriveImportResult,
   DriveScan,
@@ -164,11 +165,22 @@ export const api = {
 
   clips: {
     list: () => request<{ clips: ClipWithProject[] }>("/api/clips"),
+    get: (id: string) => request<{ clip: Clip }>(`/api/clips/${encodeURIComponent(id)}`),
     patch: (id: string, patch: Partial<Pick<Clip, "title" | "hook" | "caption" | "description" | "hashtags">>) =>
       request<{ clip: Clip }>(`/api/clips/${encodeURIComponent(id)}`, { method: "PATCH", json: patch }),
     remove: (id: string) => request<{ ok: boolean }>(`/api/clips/${encodeURIComponent(id)}`, { method: "DELETE" }),
     assist: (id: string, message: string) =>
       request<ClipAssistResult>(`/api/clips/${encodeURIComponent(id)}/assist`, { method: "POST", json: { message } }),
+    edit: (id: string, edits: ClipEditInput) =>
+      request<{ ok: boolean; queued: boolean; reply: string; clip: Clip }>(`/api/clips/${encodeURIComponent(id)}/edit`, {
+        method: "POST",
+        json: edits,
+      }),
+    telegram: (id: string) =>
+      request<{ ok: boolean; mode: "video" | "message"; warning?: string | null }>(
+        `/api/clips/${encodeURIComponent(id)}/telegram`,
+        { method: "POST", json: {} },
+      ),
   },
 
   automation: {

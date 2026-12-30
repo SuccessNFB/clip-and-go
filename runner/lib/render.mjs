@@ -1183,7 +1183,7 @@ async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => 
 // Orchestration d'un clip
 // ---------------------------------------------------------------------------
 
-export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null }) {
+export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0 }) {
   const safeStyleId = styleId in STYLE_TOKENS ? styleId : "neon";
   const tok = resolveBrandTokens(safeStyleId, brand);
   const idx = clip.idx;
@@ -1196,7 +1196,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
 
   // Coupes B-roll (par-dessus la vidéo, audio principal continu) : la timeline ne bouge pas,
   // les sous-titres et le titre restent donc synchronisés.
-  const brollWindows = buildBrollWindows(duration, idx, mix?.broll || []);
+  const brollWindows = buildBrollWindows(duration, idx + Math.trunc(Number(brollShift) || 0), mix?.broll || []);
   const { layout } = await prepareBaseClip({ source, meta, start, end, out: base, log, broll: brollWindows });
   // Mixage éventuel (musique d'ambiance, SFX) sur l'audio du clip.
   let baseUsed = base;

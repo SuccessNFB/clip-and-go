@@ -147,7 +147,64 @@ function buildHashtags(message: string, clip: Clip, platform: PlatformId): strin
 }
 
 const EMPTY_REPLY =
-  "Je peux modifier ce clip pour toi : « titre : … », « accroche plus courte », « ajoute des hashtags », « description : … », « passe en style clean » ou « refais le copy ». Tout part de la transcription, rien n'est inventé.";
+  "Je peux modifier ce clip pour toi : « titre : … », « accroche plus courte », « ajoute des hashtags », « description : … », « passe en style clean », « refais le copy » ou le montage : « enlève la musique », « change la musique », « retire le CTA », « change le B-roll », « coupe les silences ». Tout part de la transcription, rien n'est inventé.";
+
+/** Actions Clipio sur le montage (relance du rendu du clip avec les réglages demandés). */
+function planMontageEdit(n: string): { edits: import("../shared/types").ClipEditInput; reply: string } | null {
+  const remove = /\b(enleve[rz]?|retire[rz]?|supprime[rz]?|vire[rz]?|ote[rz]?|sans|plus de|off|desactive[rz]?|coupe[rz]?|pas de)\b/.test(n);
+  const restore = /\b(remets?|remettre|rajoute[rz]?|ajoute[rz]?|active[rz]?|avec|garde[rz]?|laisse[rz]?|originale?|d'origine)\b/.test(n);
+  const change = /\b(change[rz]?|modifie[rz]?|remplace[rz]?|autre|differente?|suivante?|passe[rz]?|tourne[rz]?|varie[rz]?|nouvelle?)\b/.test(n);
+
+  if (/\b(remets?|remettre|annule[rz]?|enleve[rz]?|retire[rz]?)\b.*\b(montage|modifications?|retouches?)\b/.test(n) || /\bmontage (d'origine|original|initial)\b/.test(n)) {
+    return { edits: { reset: true }, reply: "Je remets le montage d'origine de ce clip et je relance son rendu." };
+  }
+
+  if (/\b(musique|music|son d'ambiance|bip ?bip)\b/.test(n)) {
+    if (remove && !restore) {
+      return { edits: { music: "off" }, reply: "C'est parti : j'enlève la musique et je relance le rendu de ce clip." };
+    }
+    if (change) {
+      return { edits: { music: "next" }, reply: "Je change la musique et je relance le rendu de ce clip." };
+    }
+    if (restore || /\b(remets?|remettre|garde[rz]?)\b/.test(n)) {
+      return { edits: { music: "original" }, reply: "Je remets la musique d'origine et je relance le rendu de ce clip." };
+    }
+    if (/\b(sans|enleve|retire|supprime|vire|off)\b/.test(n)) {
+      return { edits: { music: "off" }, reply: "C'est parti : j'enlève la musique et je relance le rendu de ce clip." };
+    }
+  }
+
+  if (/\b(cta|call to action|appel a l'action|outro)\b/.test(n)) {
+    if (remove && !restore) {
+      return { edits: { cta: "off" }, reply: "Je retire le CTA et je relance le rendu de ce clip." };
+    }
+    if (restore || /\b(remets?|remettre|rajoute[rz]?|garde[rz]?)\b/.test(n)) {
+      return { edits: { cta: "original" }, reply: "Je remets le CTA et je relance le rendu de ce clip." };
+    }
+  }
+
+  if (/\b(b[- ]?rolls?|broll|illustrations?|plans? de coupe|inserts?)\b/.test(n)) {
+    if (remove && !restore && !change) {
+      return { edits: { broll: "off" }, reply: "Je retire les B-rolls de ce clip et je relance son rendu." };
+    }
+    if (change) {
+      return { edits: { broll: "next" }, reply: "Je change le B-roll et je relance le rendu de ce clip." };
+    }
+    if (restore || /\b(remets?|remettre|originale?)\b/.test(n)) {
+      return { edits: { broll: "original" }, reply: "Je remets les B-rolls d'origine et je relance le rendu de ce clip." };
+    }
+  }
+
+  if (/\b(silences?|blancs?|passages? vides?|pauses?|temps?vides?)\b/.test(n) || /\b(coupe[rz]?|couper|supprime[rz]?|enleve[rz]?|retire[rz]?)\b.*\b(vides?|blancs?)\b/.test(n)) {
+    const noCut = /\b(ne coupe pas|ne pas couper|sans coupe|sans couper|sans les couper|enleve[rz]? la coupe|retire[rz]? la coupe|supprime[rz]? la coupe|desactive[rz]? la coupe|garde[rz]? les silences|laisse[rz]? les silences|pas couper|remets? la coupe|remettre la coupe)\b/.test(n);
+    if (noCut) {
+      return { edits: { cutSilences: false }, reply: "Je retire la coupe des silences et je relance le rendu de ce clip." };
+    }
+    return { edits: { cutSilences: true }, reply: "Je coupe les silences et je relance le rendu de ce clip." };
+  }
+
+  return null;
+}
 
 export function planClipAssist(rawMessage: string, clip: Clip, platform: PlatformId = "tiktok"): ClipAssistPlan {
   const message = String(rawMessage || "").trim();
@@ -224,6 +281,12 @@ export function planClipAssist(rawMessage: string, clip: Clip, platform: Platfor
     if (nextHook && nextHook !== clip.hook) patch.hook = nextHook;
     if (!Object.keys(patch).length) return { reply: "Le titre et l'accroche sont déjà courts.", patch: {} };
     return { patch, reply: `J'ai raccourci le titre et l'accroche : « ${patch.title || clip.title} »` };
+  }
+
+  // 5 bis) Actions sur le montage lui-même : musique, CTA, B-roll, coupe des silences.
+  const montage = planMontageEdit(n);
+  if (montage) {
+    return { action: { type: "edit", edits: montage.edits }, patch: {}, reply: montage.reply };
   }
 
   // 6) Changer de style → relance un montage 4K.
