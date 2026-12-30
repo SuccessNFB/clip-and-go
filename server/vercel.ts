@@ -106,20 +106,39 @@ async function handleNode(req: IncomingMessage, res: ServerResponse): Promise<vo
     return;
   }
   const reader = response.body.getReader();
+  let aborted = false;
+  // Le client a coupé la requête (avance rapide, fermeture d'onglet, téléchargement annulé) :
+  // on libère le flux amont au lieu de laisser l'invocation bloquée jusqu'au timeout.
+  const onClientClose = () => {
+    aborted = true;
+    reader.cancel().catch(() => undefined);
+  };
+  res.once("close", onClientClose);
   try {
     for (;;) {
+      if (aborted || res.destroyed || res.writableEnded) break;
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done || aborted || res.destroyed || res.writableEnded) break;
       if (value && value.byteLength) {
         if (!res.write(Buffer.from(value))) {
-          await new Promise<void>((resolve) => res.once("drain", () => resolve()));
+          await new Promise<void>((resolve) => {
+            const wake = () => {
+              res.off("drain", wake);
+              res.off("close", wake);
+              resolve();
+            };
+            res.once("drain", wake);
+            res.once("close", wake);
+          });
         }
       }
     }
   } catch (e) {
-    console.error("api stream error", e);
+    if (!aborted && !res.destroyed) console.error("api stream error", e);
   } finally {
-    res.end();
+    res.off("close", onClientClose);
+    reader.cancel().catch(() => undefined);
+    if (!res.destroyed && !res.writableEnded) res.end();
   }
 }
 

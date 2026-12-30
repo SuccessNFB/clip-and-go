@@ -34,6 +34,7 @@ import { recopyClip } from "./copy";
 import type { Bindings, Row } from "./env";
 import { withNeon } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
+import { proxiedMediaUrl, registerMediaRoutes } from "./media";
 import { activeSandboxName, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
 import { ACTIVE_STATUSES } from "./constants";
 import { engineState } from "./engine";
@@ -102,7 +103,7 @@ function mapProject(r: Row, withTranscript = false): Project {
   return p;
 }
 
-function mapClip(r: Row): Clip {
+function mapClip(r: Row, env?: Bindings): Clip {
   const scores = safeJsonParse<ClipScores>(r.scores, {});
   return {
     id: String(r.id),
@@ -119,8 +120,8 @@ function mapClip(r: Row): Clip {
     endSec: Number(r.end_sec ?? 0),
     score: Number(r.score ?? 0),
     scores,
-    videoUrl: r.video_url ? String(r.video_url) : null,
-    coverUrl: r.cover_url ? String(r.cover_url) : null,
+    videoUrl: proxiedMediaUrl(env, r.video_url ? String(r.video_url) : null),
+    coverUrl: proxiedMediaUrl(env, r.cover_url ? String(r.cover_url) : null),
     renderEngine: r.render_engine ? String(r.render_engine) : null,
     width: r.width != null ? Number(r.width) : null,
     height: r.height != null ? Number(r.height) : null,
@@ -172,6 +173,7 @@ async function authed(c: { req: { raw: Request }; env: Bindings }): Promise<bool
 app.use("/api/*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
   if (
+    path === "/api/media" ||
     path.startsWith("/api/runner/") ||
     path.startsWith("/api/auth/") ||
     path.startsWith("/api/cron/")
@@ -304,7 +306,7 @@ app.get("/api/projects/:id", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Projet introuvable.", 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
-  return json({ project: mapProject(row, true), clips: (results || []).map(mapClip) });
+  return json({ project: mapProject(row, true), clips: (results || []).map((r) => mapClip(r, c.env)) });
 });
 
 // Agent Clipio : transforme le prompt de l'Accueil en plan d'exécution (campagne, style, format…).
@@ -452,7 +454,7 @@ app.post("/api/projects/:id/recopy", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { clipId?: string; seed?: number | string };
   const project = mapProject(row);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
-  const clips = (results || []).map(mapClip);
+  const clips = (results || []).map((r) => mapClip(r, c.env));
   if (!clips.length) return error("Aucun clip à réécrire pour ce projet.", 409);
   const seedNum = Number(body.seed);
   const seed = Number.isFinite(seedNum) ? Math.floor(seedNum) : Math.floor(nowMs() / 1000);
@@ -609,7 +611,7 @@ app.get("/api/clips", async (c) => {
      WHERE c.video_url IS NOT NULL ORDER BY c.created_at DESC, c.idx ASC LIMIT 200`,
   ).all<Row>();
   const clips: ClipWithProject[] = (results || []).map((r) => ({
-    ...mapClip(r),
+    ...mapClip(r, c.env),
     projectTitle: String(r.project_title ?? ""),
     projectPlatform: r.project_platform as PlatformId,
   }));
@@ -621,7 +623,7 @@ app.patch("/api/clips/:id", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Clip introuvable.", 404);
-  const clip = mapClip(row);
+  const clip = mapClip(row, c.env);
   const title = body.title !== undefined ? str(body.title).trim().slice(0, 90) : clip.title;
   const hook = body.hook !== undefined ? str(body.hook).trim().slice(0, 90) : clip.hook;
   const caption = body.caption !== undefined ? str(body.caption).trim().slice(0, 1200) : clip.caption;
@@ -639,7 +641,7 @@ app.patch("/api/clips/:id", async (c) => {
     .bind(title, hook, caption, description, JSON.stringify(hashtags), id)
     .run();
   const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
-  return json({ clip: mapClip(updated || row) });
+  return json({ clip: mapClip(updated || row, c.env) });
 });
 
 app.delete("/api/clips/:id", async (c) => {
@@ -696,7 +698,8 @@ app.use("/api/runner/*", async (c, next) => {
   await next();
 });
 
-// Campagnes (studio + routes runner /api/runner/campaigns/*), protégées par les middlewares ci-dessus.
+// Médias des clips (relais vidéo/images avec bon type MIME et Range) + campagnes (studio + routes runner).
+registerMediaRoutes(app);
 registerCampaignRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
 
 async function runnerProject(env: Bindings, id: string): Promise<Row | null> {

@@ -4129,6 +4129,35 @@ function ghHeaders(env, extra = {}) {
   };
 }
 
+// src/worker/range.ts
+function isSingleByteRange(header) {
+  if (!header) return false;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m) return false;
+  const [, a, b] = m;
+  if (!a && !b) return false;
+  if (a && b && Number(b) < Number(a)) return false;
+  if (!a && Number(b) <= 0) return false;
+  return true;
+}
+function parseByteRange(header, size) {
+  if (!header || size <= 0) return null;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!m) return null;
+  const [, a, b] = m;
+  if (!a && !b) return "invalid";
+  if (!a) {
+    const suffix = Number(b);
+    if (!Number.isFinite(suffix) || suffix <= 0) return "invalid";
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(a);
+  let end = b ? Number(b) : size - 1;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return "invalid";
+  if (end >= size) end = size - 1;
+  return { start, end };
+}
+
 // src/worker/campaigns.ts
 var PLATFORMS2 = ["tiktok", "reels", "shorts"];
 var STYLES2 = ["neon", "clean", "emerald", "street", "terracotta", "affiche", "sky", "cinema", "violet", "comic"];
@@ -4788,40 +4817,69 @@ function registerCampaignRoutes(app2, deps) {
     if (!file || file.status !== "ready") return error("Fichier introuvable.", 404);
     const chunks = Math.max(1, Number(file.chunk_count ?? 0));
     const name = String(file.name);
-    const first = await env.UPLOADS.get(`cup/${id}/${fileId}/0`, "arrayBuffer");
+    const size = Math.max(0, Number(file.size ?? 0));
+    if (!size) return error("Fichier introuvable dans le stockage priv\xE9.", 404);
+    const parsedRange = parseByteRange(c.req.header("range"), size);
+    if (parsedRange === "invalid") {
+      return new Response(null, {
+        status: 416,
+        headers: { "content-range": `bytes */${size}`, "accept-ranges": "bytes" }
+      });
+    }
+    const start = parsedRange ? parsedRange.start : 0;
+    const end = parsedRange ? parsedRange.end : size - 1;
+    let chunkSize = chunkBytes(env);
+    if (chunks > 1 && Math.max(1, Math.ceil(size / chunkSize)) !== chunks) {
+      const probe = await env.UPLOADS.get(`cup/${id}/${fileId}/0`, "arrayBuffer");
+      if (probe && probe.byteLength > 0) chunkSize = probe.byteLength;
+    }
+    const firstIndex = Math.floor(start / chunkSize);
+    const lastIndex = Math.floor(end / chunkSize);
+    const first = await env.UPLOADS.get(`cup/${id}/${fileId}/${firstIndex}`, "arrayBuffer");
     if (!first) return error("Fichier introuvable dans le stockage priv\xE9.", 404);
-    let pending = first;
-    let index = 1;
+    const sliceOf = (buf, index2) => {
+      const bytes = new Uint8Array(buf);
+      const base = index2 * chunkSize;
+      const lo = Math.max(0, start - base);
+      const hi = Math.min(bytes.length, end - base + 1);
+      return hi > lo ? bytes.subarray(lo, hi) : new Uint8Array(0);
+    };
+    let index = firstIndex;
+    let firstChunk = true;
     const stream = new ReadableStream({
       async pull(controller) {
-        if (pending) {
-          controller.enqueue(new Uint8Array(pending));
-          pending = null;
-          return;
+        while (index <= lastIndex) {
+          let buf = null;
+          if (firstChunk) {
+            buf = first;
+            firstChunk = false;
+          } else {
+            buf = await env.UPLOADS.get(`cup/${id}/${fileId}/${index}`, "arrayBuffer");
+          }
+          if (!buf) {
+            controller.error(new Error("Morceau de fichier introuvable."));
+            return;
+          }
+          const part = sliceOf(buf, index);
+          index++;
+          if (part.length) {
+            controller.enqueue(part);
+            return;
+          }
         }
-        if (index >= chunks) {
-          controller.close();
-          return;
-        }
-        const part = await env.UPLOADS.get(`cup/${id}/${fileId}/${index}`, "arrayBuffer");
-        if (!part) {
-          controller.error(new Error("Morceau de fichier introuvable."));
-          return;
-        }
-        controller.enqueue(new Uint8Array(part));
-        index++;
+        controller.close();
       }
     });
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        "content-type": mimeOf(name),
-        "content-length": String(Number(file.size ?? 0)),
-        "content-disposition": `inline; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"`,
-        "cache-control": "private, max-age=300",
-        "x-content-type-options": "nosniff"
-      }
-    });
+    const headers = {
+      "content-type": mimeOf(name),
+      "content-length": String(end - start + 1),
+      "accept-ranges": "bytes",
+      "content-disposition": `inline; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"`,
+      "cache-control": "private, max-age=300",
+      "x-content-type-options": "nosniff"
+    };
+    if (parsedRange) headers["content-range"] = `bytes ${start}-${end}/${size}`;
+    return new Response(stream, { status: parsedRange ? 206 : 200, headers });
   });
   app2.post("/api/campaigns/:id/generate", async (c) => {
     const id = c.req.param("id");
@@ -4880,6 +4938,121 @@ function registerCampaignRoutes(app2, deps) {
       status: 200,
       headers: { "content-type": "application/octet-stream", "content-length": String(data.byteLength) }
     });
+  });
+}
+
+// src/worker/media.ts
+var MIME_BY_EXT = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif"
+};
+function repoOf(env) {
+  return env?.GITHUB_REPO || "SuccessNFB/clip-and-go";
+}
+function isReleaseAssetUrl(env, raw) {
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" || u.hostname.toLowerCase() !== "github.com") return false;
+  const prefix = `/${repoOf(env)}/releases/download/`.toLowerCase();
+  return u.pathname.toLowerCase().startsWith(prefix);
+}
+function proxiedMediaUrl(env, raw) {
+  if (!raw) return null;
+  const url = String(raw);
+  return isReleaseAssetUrl(env, url) ? `/api/media?u=${encodeURIComponent(url)}` : url;
+}
+function mimeFor(filename) {
+  const ext = (filename.toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || "";
+  return MIME_BY_EXT[ext] || "application/octet-stream";
+}
+function isAllowedRedirect(u) {
+  if (u.protocol !== "https:") return false;
+  const host = u.hostname.toLowerCase();
+  return host === "github.com" || host === "githubusercontent.com" || host.endsWith(".githubusercontent.com");
+}
+function textError(message, status) {
+  return new Response(message, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
+}
+function registerMediaRoutes(app2) {
+  app2.on(["GET", "HEAD"], "/api/media", async (c) => {
+    const env = c.env;
+    const raw = c.req.query("u") || "";
+    if (!isReleaseAssetUrl(env, raw)) return textError("M\xE9dia non autoris\xE9.", 400);
+    let filename = "media";
+    try {
+      filename = decodeURIComponent(new URL(raw).pathname.split("/").pop() || "media");
+    } catch {
+    }
+    const upstreamHeaders = { "user-agent": "clip-and-go-media" };
+    const rawRange = c.req.header("range");
+    if (isSingleByteRange(rawRange)) upstreamHeaders.range = rawRange.trim();
+    const method = c.req.method === "HEAD" ? "HEAD" : "GET";
+    let current = raw;
+    let upstream = null;
+    try {
+      for (let hop = 0; hop < 5; hop++) {
+        const res = await fetch(current, { method, headers: upstreamHeaders, redirect: "manual" });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get("location");
+          await res.body?.cancel().catch(() => void 0);
+          if (!loc) break;
+          let next;
+          try {
+            next = new URL(loc, current);
+          } catch {
+            break;
+          }
+          if (!isAllowedRedirect(next)) return textError("Redirection refus\xE9e.", 502);
+          current = next.toString();
+          continue;
+        }
+        upstream = res;
+        break;
+      }
+    } catch {
+      return textError("M\xE9dia indisponible pour le moment.", 502);
+    }
+    if (!upstream) return textError("M\xE9dia indisponible pour le moment.", 502);
+    if (upstream.status === 404 || upstream.status === 410) {
+      await upstream.body?.cancel().catch(() => void 0);
+      return textError("M\xE9dia introuvable.", upstream.status);
+    }
+    if (upstream.status !== 200 && upstream.status !== 206 && upstream.status !== 416) {
+      const status = upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502;
+      await upstream.body?.cancel().catch(() => void 0);
+      return textError("M\xE9dia indisponible pour le moment.", status);
+    }
+    const headers = new Headers();
+    headers.set("content-type", mimeFor(filename));
+    headers.set(
+      "content-disposition",
+      `inline; filename="${filename.replace(/[^A-Za-z0-9._-]/g, "_")}"`
+    );
+    headers.set("accept-ranges", "bytes");
+    headers.set("cache-control", "private, max-age=3600");
+    headers.set("vary", "Range");
+    const len = upstream.headers.get("content-length");
+    if (len) headers.set("content-length", len);
+    const contentRange = upstream.headers.get("content-range");
+    if (contentRange) headers.set("content-range", contentRange);
+    if (method === "HEAD") {
+      await upstream.body?.cancel().catch(() => void 0);
+      return new Response(null, { status: upstream.status, headers });
+    }
+    return new Response(upstream.body, { status: upstream.status, headers });
   });
 }
 
@@ -5368,7 +5541,7 @@ function mapProject(r, withTranscript = false) {
   }
   return p;
 }
-function mapClip(r) {
+function mapClip(r, env) {
   const scores = safeJsonParse(r.scores, {});
   return {
     id: String(r.id),
@@ -5385,8 +5558,8 @@ function mapClip(r) {
     endSec: Number(r.end_sec ?? 0),
     score: Number(r.score ?? 0),
     scores,
-    videoUrl: r.video_url ? String(r.video_url) : null,
-    coverUrl: r.cover_url ? String(r.cover_url) : null,
+    videoUrl: proxiedMediaUrl(env, r.video_url ? String(r.video_url) : null),
+    coverUrl: proxiedMediaUrl(env, r.cover_url ? String(r.cover_url) : null),
     renderEngine: r.render_engine ? String(r.render_engine) : null,
     width: r.width != null ? Number(r.width) : null,
     height: r.height != null ? Number(r.height) : null,
@@ -5427,7 +5600,7 @@ async function authed(c) {
 }
 app.use("/api/*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
-  if (path.startsWith("/api/runner/") || path.startsWith("/api/auth/") || path.startsWith("/api/cron/")) {
+  if (path === "/api/media" || path.startsWith("/api/runner/") || path.startsWith("/api/auth/") || path.startsWith("/api/cron/")) {
     await next();
     return;
   }
@@ -5540,7 +5713,7 @@ app.get("/api/projects/:id", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
   if (!row) return error("Projet introuvable.", 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all();
-  return json({ project: mapProject(row, true), clips: (results || []).map(mapClip) });
+  return json({ project: mapProject(row, true), clips: (results || []).map((r) => mapClip(r, c.env)) });
 });
 app.post("/api/agent/plan", async (c) => {
   const body = await c.req.json().catch(() => ({}));
@@ -5673,7 +5846,7 @@ app.post("/api/projects/:id/recopy", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const project = mapProject(row);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all();
-  const clips = (results || []).map(mapClip);
+  const clips = (results || []).map((r) => mapClip(r, c.env));
   if (!clips.length) return error("Aucun clip \xE0 r\xE9\xE9crire pour ce projet.", 409);
   const seedNum = Number(body.seed);
   const seed = Number.isFinite(seedNum) ? Math.floor(seedNum) : Math.floor(nowMs() / 1e3);
@@ -5811,7 +5984,7 @@ app.get("/api/clips", async (c) => {
      WHERE c.video_url IS NOT NULL ORDER BY c.created_at DESC, c.idx ASC LIMIT 200`
   ).all();
   const clips = (results || []).map((r) => ({
-    ...mapClip(r),
+    ...mapClip(r, c.env),
     projectTitle: String(r.project_title ?? ""),
     projectPlatform: r.project_platform
   }));
@@ -5822,7 +5995,7 @@ app.patch("/api/clips/:id", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
   if (!row) return error("Clip introuvable.", 404);
-  const clip = mapClip(row);
+  const clip = mapClip(row, c.env);
   const title = body.title !== void 0 ? str(body.title).trim().slice(0, 90) : clip.title;
   const hook = body.hook !== void 0 ? str(body.hook).trim().slice(0, 90) : clip.hook;
   const caption = body.caption !== void 0 ? str(body.caption).trim().slice(0, 1200) : clip.caption;
@@ -5834,7 +6007,7 @@ app.patch("/api/clips/:id", async (c) => {
   if (!title) return error("Le titre ne peut pas \xEAtre vide.");
   await c.env.DB.prepare("UPDATE clips SET title=?, hook=?, caption=?, description=?, hashtags=? WHERE id=?").bind(title, hook, caption, description, JSON.stringify(hashtags), id).run();
   const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
-  return json({ clip: mapClip(updated || row) });
+  return json({ clip: mapClip(updated || row, c.env) });
 });
 app.delete("/api/clips/:id", async (c) => {
   const id = c.req.param("id");
@@ -5883,6 +6056,7 @@ app.use("/api/runner/*", async (c, next) => {
   }
   await next();
 });
+registerMediaRoutes(app);
 registerCampaignRoutes(app, { triggerRunner, activeStatuses: ACTIVE_STATUSES });
 async function runnerProject(env, id) {
   return env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
@@ -6417,20 +6591,37 @@ async function handleNode(req, res) {
     return;
   }
   const reader = response.body.getReader();
+  let aborted = false;
+  const onClientClose = () => {
+    aborted = true;
+    reader.cancel().catch(() => void 0);
+  };
+  res.once("close", onClientClose);
   try {
     for (; ; ) {
+      if (aborted || res.destroyed || res.writableEnded) break;
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done || aborted || res.destroyed || res.writableEnded) break;
       if (value && value.byteLength) {
         if (!res.write(Buffer.from(value))) {
-          await new Promise((resolve) => res.once("drain", () => resolve()));
+          await new Promise((resolve) => {
+            const wake = () => {
+              res.off("drain", wake);
+              res.off("close", wake);
+              resolve();
+            };
+            res.once("drain", wake);
+            res.once("close", wake);
+          });
         }
       }
     }
   } catch (e) {
-    console.error("api stream error", e);
+    if (!aborted && !res.destroyed) console.error("api stream error", e);
   } finally {
-    res.end();
+    res.off("close", onClientClose);
+    reader.cancel().catch(() => void 0);
+    if (!res.destroyed && !res.writableEnded) res.end();
   }
 }
 async function handler(req, res) {

@@ -21,6 +21,7 @@ import type {
 import { isStrictBrief, removeBriefTextBlock } from "../shared/types";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 import { ghHeaders, githubRepo } from "./github";
+import { parseByteRange } from "./range";
 
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
 const STYLES: StyleId[] = ["neon", "clean", "emerald", "street", "terracotta", "affiche", "sky", "cinema", "violet", "comic"];
@@ -870,41 +871,73 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     if (!file || file.status !== "ready") return error("Fichier introuvable.", 404);
     const chunks = Math.max(1, Number(file.chunk_count ?? 0));
     const name = String(file.name);
-    // Vérifie le premier morceau avant d'envoyer les en-têtes : erreur propre (404) au lieu d'un flux coupé.
-    const first = (await env.UPLOADS.get(`cup/${id}/${fileId}/0`, "arrayBuffer")) as ArrayBuffer | null;
+    const size = Math.max(0, Number(file.size ?? 0));
+    if (!size) return error("Fichier introuvable dans le stockage privé.", 404);
+    // Lecture native des vidéos : le navigateur demande des plages d'octets (Range). On ne lit
+    // que les morceaux utiles, avec une réponse 206 et les bons en-têtes pour Safari et mobile.
+    const parsedRange = parseByteRange(c.req.header("range"), size);
+    if (parsedRange === "invalid") {
+      return new Response(null, {
+        status: 416,
+        headers: { "content-range": `bytes */${size}`, "accept-ranges": "bytes" },
+      });
+    }
+    const start = parsedRange ? parsedRange.start : 0;
+    const end = parsedRange ? parsedRange.end : size - 1;
+    // Taille des morceaux utilisée à l'envoi (CHUNK_MB actuel ; mesurée sur le morceau 0 si elle a changé).
+    let chunkSize = chunkBytes(env);
+    if (chunks > 1 && Math.max(1, Math.ceil(size / chunkSize)) !== chunks) {
+      const probe = (await env.UPLOADS.get(`cup/${id}/${fileId}/0`, "arrayBuffer")) as ArrayBuffer | null;
+      if (probe && probe.byteLength > 0) chunkSize = probe.byteLength;
+    }
+    const firstIndex = Math.floor(start / chunkSize);
+    const lastIndex = Math.floor(end / chunkSize);
+    // Vérifie le premier morceau utile avant d'envoyer les en-têtes : erreur propre (404) au lieu d'un flux coupé.
+    const first = (await env.UPLOADS.get(`cup/${id}/${fileId}/${firstIndex}`, "arrayBuffer")) as ArrayBuffer | null;
     if (!first) return error("Fichier introuvable dans le stockage privé.", 404);
-    let pending: ArrayBuffer | null = first;
-    let index = 1;
+    const sliceOf = (buf: ArrayBuffer, index: number): Uint8Array => {
+      const bytes = new Uint8Array(buf);
+      const base = index * chunkSize;
+      const lo = Math.max(0, start - base);
+      const hi = Math.min(bytes.length, end - base + 1);
+      return hi > lo ? bytes.subarray(lo, hi) : new Uint8Array(0);
+    };
+    let index = firstIndex;
+    let firstChunk = true;
     const stream = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        if (pending) {
-          controller.enqueue(new Uint8Array(pending));
-          pending = null;
-          return;
+        while (index <= lastIndex) {
+          let buf: ArrayBuffer | null = null;
+          if (firstChunk) {
+            buf = first;
+            firstChunk = false;
+          } else {
+            buf = (await env.UPLOADS.get(`cup/${id}/${fileId}/${index}`, "arrayBuffer")) as ArrayBuffer | null;
+          }
+          if (!buf) {
+            controller.error(new Error("Morceau de fichier introuvable."));
+            return;
+          }
+          const part = sliceOf(buf, index);
+          index++;
+          if (part.length) {
+            controller.enqueue(part);
+            return;
+          }
         }
-        if (index >= chunks) {
-          controller.close();
-          return;
-        }
-        const part = (await env.UPLOADS.get(`cup/${id}/${fileId}/${index}`, "arrayBuffer")) as ArrayBuffer | null;
-        if (!part) {
-          controller.error(new Error("Morceau de fichier introuvable."));
-          return;
-        }
-        controller.enqueue(new Uint8Array(part));
-        index++;
+        controller.close();
       },
     });
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        "content-type": mimeOf(name),
-        "content-length": String(Number(file.size ?? 0)),
-        "content-disposition": `inline; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"`,
-        "cache-control": "private, max-age=300",
-        "x-content-type-options": "nosniff",
-      },
-    });
+    const headers: Record<string, string> = {
+      "content-type": mimeOf(name),
+      "content-length": String(end - start + 1),
+      "accept-ranges": "bytes",
+      "content-disposition": `inline; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, "_")}"`,
+      "cache-control": "private, max-age=300",
+      "x-content-type-options": "nosniff",
+    };
+    if (parsedRange) headers["content-range"] = `bytes ${start}-${end}/${size}`;
+    return new Response(stream, { status: parsedRange ? 206 : 200, headers });
   });
 
   // --- Lancer une génération : seul le brief.json + raw/ de la campagne seront lus ---
