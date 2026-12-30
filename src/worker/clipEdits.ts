@@ -4,7 +4,7 @@
 import type { Bindings, Row } from "./env";
 import type { Clip, ClipEditInput, ClipEditState, ClipRerenderState } from "../shared/types";
 import { newId, nowMs, safeJsonParse, str } from "./util";
-import { getSettings, setSetting } from "./settings";
+import { deleteSetting, getSettings, setSetting } from "./settings";
 import { triggerRunner } from "./sandboxRunner";
 
 export interface ClipEditJob {
@@ -12,6 +12,8 @@ export interface ClipEditJob {
   clipId: string;
   projectId: string;
   edits: ClipEditState;
+  /** Réglage d'avant la tâche : restauré si le rendu échoue (pas de montage fantôme). */
+  prevEdit?: ClipEditState | null;
   createdAt: number;
   status: "queued" | "running";
   claimedAt?: number;
@@ -185,6 +187,7 @@ export async function queueClipEdit(
     clipId: clip.id,
     projectId: clip.projectId,
     edits: merged,
+    prevEdit: prev || null,
     createdAt: now,
     status: "queued",
   };
@@ -401,6 +404,11 @@ export async function failClipJob(
     finishedAt: now,
   };
   await setSetting(env, rerenderKey(job.clipId), JSON.stringify(st));
+  // Échec du rendu : le réglage affiché revient à l'état précédent (aucune retouche fantôme).
+  if (!queue.some((j) => j.clipId === job.clipId)) {
+    if (editActive(job.prevEdit)) await setSetting(env, editKey(job.clipId), JSON.stringify(job.prevEdit));
+    else await deleteSetting(env, editKey(job.clipId));
+  }
   return { ok: true, clipId: job.clipId };
 }
 

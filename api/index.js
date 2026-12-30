@@ -6241,6 +6241,7 @@ async function queueClipEdit(env, params) {
     clipId: clip.id,
     projectId: clip.projectId,
     edits: merged,
+    prevEdit: prev || null,
     createdAt: now,
     status: "queued"
   };
@@ -6420,6 +6421,10 @@ async function failClipJob(env, jobId, errorMessage) {
     finishedAt: now
   };
   await setSetting(env, rerenderKey(job.clipId), JSON.stringify(st));
+  if (!queue.some((j) => j.clipId === job.clipId)) {
+    if (editActive(job.prevEdit)) await setSetting(env, editKey(job.clipId), JSON.stringify(job.prevEdit));
+    else await deleteSetting(env, editKey(job.clipId));
+  }
   return { ok: true, clipId: job.clipId };
 }
 async function readClipSourceInfo(env, projectId) {

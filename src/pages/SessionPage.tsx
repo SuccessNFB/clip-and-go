@@ -22,6 +22,7 @@ import {
   Loader2,
   Palette,
   RefreshCw,
+  Send,
   Sparkles,
 } from "lucide-react";
 
@@ -315,6 +316,7 @@ export default function SessionPage() {
   const [restyling, setRestyling] = useState<StyleId | null>(null);
   const [recopying, setRecopying] = useState(false);
   const [copyFlash, setCopyFlash] = useState(false);
+  const [telegramBusy, setTelegramBusy] = useState(false);
 
   const campaignLoadedRef = useRef<string | null>(null);
 
@@ -373,6 +375,7 @@ export default function SessionPage() {
     setRestyling(null);
     setRecopying(false);
     setCopyFlash(false);
+    setTelegramBusy(false);
     campaignLoadedRef.current = null;
   }, [id]);
 
@@ -402,6 +405,23 @@ export default function SessionPage() {
   }, [done, clips]);
 
   const selectedClip = useMemo(() => clips.find((c) => c.id === selectedId) || clips[0] || null, [clips, selectedId]);
+
+  // Nouveau montage en ligne (action Clipio) : la bande de montage se recharge.
+  const rerenderDoneStamp = selectedClip?.rerender?.status === "done" ? selectedClip.rerender.finishedAt || 0 : 0;
+  useEffect(() => {
+    if (!rerenderDoneStamp || !id) return;
+    let dead = false;
+    api.projects
+      .assembly(id)
+      .then((a) => {
+        if (!dead) setAssembly(a.assembly);
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+    };
+  }, [rerenderDoneStamp, id]);
+
   const clipTitle = selectedClip ? capitalizeCopy(selectedClip.title) : "";
   const clipHook = selectedClip ? capitalizeCopy(selectedClip.hook) : "";
   const clipCaption = selectedClip ? capitalizeCopy(selectedClip.caption || selectedClip.description) : "";
@@ -444,6 +464,24 @@ export default function SessionPage() {
 
   function handleClipUpdated(updated: Clip) {
     setClips((cur) => cur.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
+  }
+
+  async function sendTelegram() {
+    if (!selectedClip || telegramBusy) return;
+    setTelegramBusy(true);
+    try {
+      const res = await api.clips.telegram(selectedClip.id);
+      toast(
+        res.mode === "message"
+          ? "Clip envoyé sur Telegram avec son lien (vidéo trop lourde pour l'envoi direct)."
+          : "Clip envoyé sur Telegram.",
+        "success",
+      );
+    } catch (e) {
+      toast(errMessage(e), "error");
+    } finally {
+      setTelegramBusy(false);
+    }
   }
 
   async function recopy() {
@@ -733,7 +771,7 @@ export default function SessionPage() {
                         <div className="ce-preview sw-preview">
                           {selectedClip.videoUrl ? (
                             <VideoPlayer
-                              key={selectedClip.id}
+                              key={`${selectedClip.id}:${selectedClip.videoUrl}`}
                               src={selectedClip.videoUrl}
                               poster={selectedClip.coverUrl || undefined}
                               className="vp-session"
@@ -755,18 +793,64 @@ export default function SessionPage() {
                             <span>{formatDur(selectedClip.durationSec ?? (selectedClip.endSec - selectedClip.startSec))}</span>
                           </div>
                           {selectedClip.videoUrl && (
-                            <a
-                              className="btn btn-primary btn-sm"
-                              href={selectedClip.videoUrl}
-                              download={`clip-${selectedClip.idx + 1}-4k.mp4`}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                            >
-                              <Download size={16} /> Télécharger le clip 4K
-                            </a>
+                            <div className="ce-stage-actions">
+                              <button
+                                type="button"
+                                className="btn btn-outline btn-sm"
+                                onClick={() => void sendTelegram()}
+                                disabled={telegramBusy}
+                              >
+                                {telegramBusy ? <Loader2 size={16} className="spin" /> : <Send size={16} />} Telegram
+                              </button>
+                              <a
+                                className="btn btn-primary btn-sm"
+                                href={selectedClip.videoUrl}
+                                download={`clip-${selectedClip.idx + 1}-4k.mp4`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <Download size={16} /> Télécharger le clip 4K
+                              </a>
+                            </div>
                           )}
                         </div>
                       </section>
+
+                      {selectedClip.rerender && (
+                        <div
+                          className={`ce-render ce-render-${selectedClip.rerender.status}`}
+                          role="status"
+                          aria-live="polite"
+                        >
+                          <div className="ce-render-body">
+                            <b>
+                              {selectedClip.rerender.status === "queued"
+                                ? "Nouveau montage en attente du moteur…"
+                                : selectedClip.rerender.status === "running"
+                                  ? `Nouveau montage en cours… ${selectedClip.rerender.progress != null ? `${selectedClip.rerender.progress} %` : ""}`
+                                  : selectedClip.rerender.status === "error"
+                                    ? "Rendu impossible"
+                                    : "Nouveau montage en ligne"}
+                            </b>
+                            <small>
+                              {selectedClip.rerender.status === "error"
+                                ? selectedClip.rerender.error || "Le moteur de rendu a échoué."
+                                : selectedClip.rerender.status === "done"
+                                  ? "La nouvelle vidéo du clip est prête."
+                                  : selectedClip.rerender.stage || "Préparation du nouveau montage"}
+                            </small>
+                            {(selectedClip.rerender.status === "queued" || selectedClip.rerender.status === "running") && (
+                              <div className="ce-render-bar" aria-hidden="true">
+                                <i
+                                  style={{
+                                    width: `${Math.max(4, Math.min(100, Number(selectedClip.rerender.progress) || 4))}%`,
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       <ClipTimeline
                         clip={selectedClip}

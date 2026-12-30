@@ -1581,7 +1581,9 @@ async function processClipEditJob(project) {
     } else {
       const linkedUrl = /^https?:\/\//i.test(String(project.sourceUrl || "")) ? String(project.sourceUrl) : "";
       if (!linkedUrl) throw new UserError("Rush d'origine du clip introuvable.");
-      brief = applyProjectRunSettings(normalizeBrief({}, id), project);
+      // Projet lien classique : rendu d'origine sans coupe des silences ni SFX ;
+      // ces options ne s'ajoutent que sur demande explicite (cutSilences: true).
+      brief = { ...applyProjectRunSettings(normalizeBrief({}, id), project), cutSilences: false, sfx: false };
       await clipJobProgress(job.id, 8, "Téléchargement de la vidéo source");
       const linkDir = path.join(dir, "link");
       await mkdir(linkDir, { recursive: true });
@@ -1674,8 +1676,12 @@ async function processClipEditJob(project) {
     const brollShift = Math.trunc(Number(edits.brollShift) || 0);
     let brollForRender = brollAssets;
     if (edits.brollOff) brollForRender = [];
-    else if (brollShift && !brollAssets.length) {
-      throw new UserError("Aucun B-roll n'est disponible dans cette campagne : ajoutez une vidéo B-roll pour en changer.");
+    else if (brollShift && brollAssets.length < 2) {
+      throw new UserError(
+        brollAssets.length
+          ? "Un seul B-roll est disponible dans cette campagne : ajoutez une autre vidéo B-roll pour en changer."
+          : "Aucun B-roll n'est disponible dans cette campagne : ajoutez une vidéo B-roll pour en changer.",
+      );
     }
 
     await clipJobProgress(job.id, 46, "Préparation des effets sonores");
