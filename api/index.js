@@ -8,8 +8,9 @@ import { Hono } from "hono";
 var DEFAULT_OPTIONS = {
   captions: true,
   hook: true,
-  progress: true,
-  watermark: true
+  // Clip propre : ni barre de progression, ni filigrane.
+  progress: false,
+  watermark: false
 };
 function isStrictBrief(brief) {
   if (!brief) return false;
@@ -4617,18 +4618,18 @@ function pickDifferent(candidates, current, str2, seed) {
   }
   return candidates[start];
 }
-function recopyClip({ clip, project, round: round2 }) {
+function recopyClip({ clip, project, round: round3 }) {
   const sentences = splitSentences(clip.quote || clip.description || clip.hook || clip.title);
   const base = sentences[0] || cleanText2(clip.quote || clip.title) || "Le moment fort de la vid\xE9o.";
   const second = sentences[1] || "";
   const keywords = extractKeywords(`${clip.quote || ""} ${clip.title || ""} ${clip.description || ""}`);
   const topKw = keywords[0] || "";
   const rawHooks = HOOK_TEMPLATES.map((fn) => capitalize(fn(truncateSmart(base, 110))));
-  const hook = pickDifferent(rawHooks, clip.hook, (x) => x, round2 + clip.idx);
+  const hook = pickDifferent(rawHooks, clip.hook, (x) => x, round3 + clip.idx);
   const rawTitles = TITLE_TEMPLATES.map((fn) => capitalize(truncateSmart(fn(truncateSmart(base, 64), topKw), 90)));
-  const title = pickDifferent(rawTitles, clip.title, (x) => x, round2 + clip.idx * 3 + 1);
+  const title = pickDifferent(rawTitles, clip.title, (x) => x, round3 + clip.idx * 3 + 1);
   const ctas = PLATFORM_CTA[project.platform] || PLATFORM_CTA.tiktok;
-  const cta = ctas[Math.abs(round2 + clip.idx) % ctas.length];
+  const cta = ctas[Math.abs(round3 + clip.idx) % ctas.length];
   const descriptionCore = capitalize(second ? truncateSmart(second, 160) : truncateSmart(base, 160));
   const description = cleanText2(`${descriptionCore}${/[.!?…]$/.test(descriptionCore) ? "" : "."} ${cta}`);
   const tags = [];
@@ -4636,7 +4637,7 @@ function recopyClip({ clip, project, round: round2 }) {
     const clean2 = t.trim().toLowerCase();
     if (clean2.length > 2 && !tags.includes(clean2) && tags.length < 10) tags.push(clean2);
   };
-  const rotatedExisting = clip.hashtags.length ? [...clip.hashtags.slice(Math.abs(round2) % clip.hashtags.length), ...clip.hashtags.slice(0, Math.abs(round2) % clip.hashtags.length)] : [];
+  const rotatedExisting = clip.hashtags.length ? [...clip.hashtags.slice(Math.abs(round3) % clip.hashtags.length), ...clip.hashtags.slice(0, Math.abs(round3) % clip.hashtags.length)] : [];
   rotatedExisting.forEach(push);
   for (const kw of keywords.slice(0, 4)) push(hashtag(kw));
   push("#viral");
@@ -4648,6 +4649,343 @@ ${description}
 
 ${tags.join(" ")}`, 2e3);
   return { title, hook, description, caption: cleanText2(caption).replace(/ /g, " "), hashtags: tags };
+}
+
+// src/worker/assembly.ts
+var STYLE_IDS2 = ["neon", "clean", "emerald", "street", "terracotta", "affiche", "sky", "cinema", "violet", "comic"];
+var ENGINE_IDS = ["remotion", "hyperframes", "ffmpeg"];
+var PLATFORM_IDS = ["tiktok", "reels", "shorts"];
+function round2(n) {
+  return Math.round(n * 100) / 100;
+}
+function rotate(list, idx) {
+  if (!list.length) return null;
+  return list[Math.abs(Math.trunc(Number(idx) || 0)) % list.length] || null;
+}
+function brollWindowsFor(baseSec, clipIdx, pool) {
+  const files = (pool || []).filter(Boolean);
+  const duration = Number(baseSec);
+  if (!files.length || !Number.isFinite(duration) || duration < 10) return [];
+  const slots = duration >= 26 ? [{ frac: 0.18, len: 2.2 }, { frac: 0.62, len: 2 }] : [{ frac: 0.18, len: 2.2 }];
+  const out = [];
+  const base = Math.max(0, Math.trunc(Number(clipIdx) || 0));
+  const poolWide = files.length >= 4;
+  slots.forEach((slot, k) => {
+    const name = files[poolWide ? (base * 2 + k) % files.length : (base + k) % files.length] || null;
+    const len = Math.max(0.8, Math.min(slot.len, duration - 2));
+    if (len < 0.8) return;
+    const at = Math.max(0.4, Math.min(duration - len - 0.6, duration * slot.frac));
+    if (at < 0.2 || at + len > duration - 0.1) return;
+    out.push({ start: round2(at), end: round2(at + len), name });
+  });
+  return out;
+}
+function titleSecondsFor(baseSec) {
+  const duration = Math.max(0.2, Number(baseSec) || 1);
+  const outStart = Math.max(1.2, Math.min(duration - 0.5, Math.min(3.6, Math.max(1.9, duration * 0.34))));
+  return round2(Math.max(1.2, Math.min(duration, outStart + 0.4)));
+}
+function stringList(raw) {
+  return Array.isArray(raw) ? raw.map((x) => String(x ?? "").trim()).filter(Boolean) : [];
+}
+async function fallbackPools(env, campaignId) {
+  const empty = { brolls: [], ctas: [], musics: [] };
+  if (!campaignId) return empty;
+  const camp = await env.DB.prepare("SELECT brief FROM campaigns WHERE id = ?").bind(campaignId).first();
+  if (!camp) return empty;
+  const brief = safeJsonParse(camp.brief, {}) || {};
+  const rolesRaw = brief.mediaRoles && typeof brief.mediaRoles === "object" ? brief.mediaRoles : {};
+  const roles = {};
+  for (const [name, role] of Object.entries(rolesRaw)) roles[name] = String(role);
+  const { results } = await env.DB.prepare(
+    "SELECT name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND status = 'ready' ORDER BY name"
+  ).bind(campaignId).all();
+  const names = (results || []).map((r) => String(r.name)).sort((a, b) => a.localeCompare(b, "fr"));
+  const brolls = names.filter((n) => roles[n] === "broll");
+  const ctas = names.filter((n) => roles[n] === "cta");
+  const musics = stringList(Array.isArray(brief.musics) ? brief.musics : brief.music ? [brief.music] : []);
+  return { brolls, ctas, musics };
+}
+async function buildProjectAssembly(env, projectRow, clipRows) {
+  const projectId = String(projectRow.id);
+  const style = STYLE_IDS2.includes(projectRow.style) ? projectRow.style : "neon";
+  const platform = PLATFORM_IDS.includes(projectRow.platform) ? projectRow.platform : "tiktok";
+  const engine = ENGINE_IDS.includes(projectRow.engine) ? projectRow.engine : "remotion";
+  const status = String(projectRow.status ?? "queued");
+  let manifest = null;
+  try {
+    const raw = await env.UPLOADS.get(`manifest/${projectId}`, "text");
+    if (typeof raw === "string" && raw.trim()) manifest = safeJsonParse(raw, null);
+  } catch {
+    manifest = null;
+  }
+  const render = manifest?.render || {};
+  const mixing = render.mixing || {};
+  let pools = {
+    brolls: stringList(mixing.broll),
+    ctas: stringList(mixing.ctas),
+    musics: stringList(mixing.musics)
+  };
+  if (!pools.brolls.length && !pools.ctas.length && !pools.musics.length && projectRow.campaign_id) {
+    pools = await fallbackPools(env, String(projectRow.campaign_id));
+  }
+  const byClipRaw = Array.isArray(mixing.byClip) ? mixing.byClip : [];
+  const byClip = /* @__PURE__ */ new Map();
+  for (const entry of byClipRaw) {
+    const idx = Number(entry?.idx);
+    if (!Number.isFinite(idx)) continue;
+    byClip.set(Math.trunc(idx), {
+      cta: entry?.cta ? String(entry.cta) : null,
+      music: entry?.music ? String(entry.music) : null
+    });
+  }
+  const inventory = Array.isArray(render.inventory) ? render.inventory.map((it) => ({
+    file: String(it?.file ?? ""),
+    role: String(it?.role ?? ""),
+    use: String(it?.use ?? "")
+  })) : [];
+  const transcriptRaw = Array.isArray(render.transcript) ? render.transcript : [];
+  const engines = Array.from(new Set(transcriptRaw.map((t) => String(t?.transcript ?? "").trim()).filter(Boolean)));
+  const transcription = {
+    engine: engines.length ? engines.join(", ") : null,
+    files: transcriptRaw.length
+  };
+  const clips = clipRows.map((row) => {
+    const idx = Math.trunc(Number(row.idx ?? 0) || 0);
+    const startSec = Number(row.start_sec ?? 0) || 0;
+    const endSec = Number(row.end_sec ?? 0) || 0;
+    const spoken = Math.max(1, endSec - startSec);
+    const published = Number(row.duration_sec ?? 0) || 0;
+    const ctaSec = published > spoken + 0.5 ? round2(Math.min(15, published - spoken)) : 0;
+    const baseSec = round2(ctaSec > 0 ? Math.max(1, published - ctaSec) : published > 0 ? published : spoken);
+    const totalSec = round2(published > 0 ? published : baseSec);
+    const manifestClip = byClip.get(idx);
+    const ctaName = manifestClip ? manifestClip.cta : ctaSec > 0 ? rotate(pools.ctas, idx) : null;
+    const musicName = manifestClip ? manifestClip.music : rotate(pools.musics, idx);
+    return {
+      idx,
+      baseSec,
+      ctaSec,
+      totalSec,
+      ctaName,
+      musicName,
+      brolls: brollWindowsFor(baseSec, idx, pools.brolls),
+      titleSec: titleSecondsFor(baseSec),
+      quote: String(row.quote ?? "")
+    };
+  });
+  return {
+    projectId,
+    style,
+    platform,
+    engine,
+    status,
+    hasManifest: Boolean(manifest),
+    pools,
+    inventory,
+    transcription,
+    cutSilences: Boolean(render.cutSilences?.applied),
+    clips
+  };
+}
+
+// src/worker/assist.ts
+var FIELD_DEFS = [
+  { field: "title", label: "titre", word: /^titres?$/, max: 90, short: 42 },
+  { field: "hook", label: "accroche", word: /^accroches?$|^hooks?$/, max: 90, short: 42 },
+  { field: "caption", label: "l\xE9gende", word: /^(?:legende|legend|caption)s?$/, max: 1200, short: 140 },
+  { field: "description", label: "description", word: /^descriptions?$/, max: 400, short: 160 },
+  { field: "hashtags", label: "hashtags", word: /^hashtags?$/, max: 400, short: 0 }
+];
+var STYLE_HINTS2 = [
+  { id: "neon", re: /\bneon\b/ },
+  { id: "clean", re: /\bclean\b|\bpodcast\b/ },
+  { id: "emerald", re: /\bemerald\b|\bfinance\b/ },
+  { id: "street", re: /\bstreet\b/ },
+  { id: "terracotta", re: /\bterracotta\b|\bterre[- ]cuite\b/ },
+  { id: "affiche", re: /\baffiche\b/ },
+  { id: "sky", re: /\bsky\b|\bciel\b/ },
+  { id: "cinema", re: /\bcinema\b|\bdore\b/ },
+  { id: "violet", re: /\bviolet\b/ },
+  { id: "comic", re: /\bcomic\b|\bbd\b/ }
+];
+var PLATFORM_HASHTAGS2 = {
+  tiktok: ["#pourtoi", "#fyp"],
+  reels: ["#reels", "#instagram"],
+  shorts: ["#shorts", "#youtube"]
+};
+function norm4(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+function cleanValue(raw, max) {
+  let v = String(raw || "").replace(/[ \t]+/g, " ").trim().replace(/^[«"“”'‘’\s:=-]+/, "").replace(/[»"“”'‘’\s]+$/, "").trim();
+  if (v.length > max) v = v.slice(0, max).trim();
+  return v;
+}
+function shortenText(text, max) {
+  const clean2 = String(text || "").replace(/\s+/g, " ").trim().replace(/…+$/, "").trim();
+  if (clean2.length <= max) return clean2;
+  const cut = clean2.slice(0, max - 1);
+  const at = cut.lastIndexOf(" ");
+  const base = (at > max * 0.55 ? cut.slice(0, at) : cut).replace(/[\s,.;:!?–—-]+$/g, "");
+  return `${base}\u2026`;
+}
+function mentionedField(n) {
+  for (const def of FIELD_DEFS) {
+    if (def.field === "caption") {
+      if (/\b(legende|legend|caption|description pour publier|description de publication)\b/.test(n)) return def;
+    } else if (def.field === "description") {
+      if (/\bdescription\b/.test(n)) return def;
+    } else if (def.field === "hashtags") {
+      if (/\bhashtags?\b/.test(n)) return def;
+    } else if (def.field === "title") {
+      if (/\btitres?\b/.test(n)) return def;
+    } else if (/\baccroches?\b|\bhooks?\b/.test(n)) {
+      return def;
+    }
+  }
+  return null;
+}
+function parseAssignment(message) {
+  const s = message.trim();
+  const patterns = [
+    /^(?:le |la |l['’])?(?:nouveau |nouvel |nouvelle )?([\p{L}]+)\s*(?::|=|->|→|-)\s*(.+)$/iu,
+    /^(?:mets?|met|change|modifie|remplace|écris|ecris|donne|mets-moi|passe)\s+(?:moi\s+)?(?:le\s+|la\s+|l['’])?(?:nouveau\s+|nouvelle\s+)?([\p{L}]+)\s+(?:en|par|à|a|comme|pour)?\s*(.+)$/iu,
+    /^(?:nouveau|nouvel|nouvelle)\s+([\p{L}]+)\s*(?::|-|->|→)?\s*(.+)$/iu
+  ];
+  for (const re of patterns) {
+    const m = s.match(re);
+    if (!m) continue;
+    const def = FIELD_DEFS.find((d) => d.word.test(norm4(m[1])));
+    if (!def) continue;
+    const value = m[2].trim();
+    if (/^(?:plus courte?|courte?|moins longue?|en majuscules?|majuscules?|en minuscules?|hashtags?|des hashtags?|avec des hashtags?|sans hashtags?|au propre|a jour|en place|au point)$/i.test(norm4(value).trim())) {
+      return null;
+    }
+    if (def.field === "hashtags") {
+      return { def, value: value.split(/[\s,]+/).filter(Boolean).join(" ") };
+    }
+    return { def, value };
+  }
+  return null;
+}
+function tagify(word) {
+  const w = norm4(word).replace(/[^a-z0-9]/g, "");
+  return w.length >= 3 ? `#${w}` : "";
+}
+function normalizeTags(raw) {
+  const out = [];
+  for (const item of raw) {
+    const clean2 = norm4(item).replace(/^#+/, "").replace(/[^a-z0-9_]/g, "");
+    if (clean2.length < 2) continue;
+    const tag = `#${clean2}`;
+    if (!out.includes(tag)) out.push(tag);
+    if (out.length >= 10) break;
+  }
+  return out;
+}
+function buildHashtags(message, clip, platform) {
+  const tags = [...clip.hashtags];
+  const add = (t) => {
+    const clean2 = t.trim().toLowerCase();
+    if (/^#[a-z0-9_]+$/.test(clean2) && !tags.includes(clean2) && tags.length < 10) tags.push(clean2);
+  };
+  for (const m of message.matchAll(/#([\p{L}\p{N}_]+)/gu)) add(tagify(m[1]));
+  for (const kw of extractKeywords(`${clip.title} ${clip.hook} ${clip.quote}`, 6)) add(tagify(kw));
+  for (const t of PLATFORM_HASHTAGS2[platform] || PLATFORM_HASHTAGS2.tiktok) add(t);
+  add("#viral");
+  return tags.slice(0, 10);
+}
+var EMPTY_REPLY = "Je peux modifier ce clip pour toi : \xAB titre : \u2026 \xBB, \xAB accroche plus courte \xBB, \xAB ajoute des hashtags \xBB, \xAB description : \u2026 \xBB, \xAB passe en style clean \xBB ou \xAB refais le copy \xBB. Tout part de la transcription, rien n'est invent\xE9.";
+function planClipAssist(rawMessage, clip, platform = "tiktok") {
+  const message = String(rawMessage || "").trim();
+  const n = norm4(message);
+  if (!message) return { reply: EMPTY_REPLY, patch: {} };
+  if (/\b(filigrane|watermark)\b/.test(n) || /\bbarre (verte|de progression)\b/.test(n)) {
+    return {
+      reply: "C'est d\xE9j\xE0 le cas : les clips sortent sans filigrane, sans barre verte et sans barre de progression. Si ce clip a \xE9t\xE9 g\xE9n\xE9r\xE9 avant, relance un montage pour l'avoir propre.",
+      patch: {}
+    };
+  }
+  const idiom = !/[:=→]|->/.test(message) && /\b(a jour|au propre|au point|en place|a zero|comme il faut|en ordre)\b/.test(n);
+  const assign = idiom ? null : parseAssignment(message);
+  if (assign) {
+    const { def } = assign;
+    if (def.field === "hashtags") {
+      const tags = normalizeTags(assign.value.split(/\s+/));
+      if (!tags.length) return { reply: "Indique-moi les hashtags, par exemple : hashtags : #pourtoi #fyp #conseil", patch: {} };
+      return { patch: { hashtags: tags }, reply: `J'ai mis \xE0 jour les hashtags : ${tags.join(" ")}` };
+    }
+    const value = cleanValue(assign.value, def.max);
+    if (!value) return { reply: `Indique-moi le nouveau ${def.label}.`, patch: {} };
+    const current = String(clip[def.field] ?? "");
+    if (value === current) return { reply: `Le ${def.label} est d\xE9j\xE0 \xE0 jour.`, patch: {} };
+    return { patch: { [def.field]: value }, reply: `J'ai chang\xE9 le ${def.label}. Regarde le champ \xAB ${def.label} \xBB : c'est \xE0 jour.` };
+  }
+  if (/\bhashtags?\b/.test(n)) {
+    if (/\b(sans|enleve|retire|supprime|aucun|zero|vide|plus de)\b/.test(n)) {
+      if (!clip.hashtags.length) return { reply: "Ce clip n'a d\xE9j\xE0 aucun hashtag.", patch: {} };
+      return { patch: { hashtags: [] }, reply: "J'ai retir\xE9 les hashtags du clip." };
+    }
+    if (/\b(ajoute|ajouter|plus|mets|met|propose|genere|donne|besoin|mettre)\b/.test(n)) {
+      const next = buildHashtags(message, clip, platform);
+      const added = next.filter((t) => !clip.hashtags.includes(t));
+      if (!added.length) return { reply: "Les hashtags sont d\xE9j\xE0 au complet : " + clip.hashtags.join(" "), patch: {} };
+      return { patch: { hashtags: next }, reply: `J'ai ajout\xE9 : ${added.join(" ")}` };
+    }
+  }
+  if (/\bmajuscules?\b/.test(n)) {
+    const def = mentionedField(n) || FIELD_DEFS[0];
+    if (def.field === "hashtags") return { reply: "Les hashtags s'\xE9crivent toujours en minuscules.", patch: {} };
+    const current = String(clip[def.field] ?? "");
+    const upper = current.toUpperCase();
+    if (!current || upper === current) return { reply: `Le ${def.label} est d\xE9j\xE0 en majuscules.`, patch: {} };
+    return { patch: { [def.field]: upper }, reply: `J'ai mis le ${def.label} en majuscules.` };
+  }
+  if (/\b(plus courte?|raccourci|raccourcis|raccourcir|moins longue?|condense|concis|reduis|reduire|reduit)\b/.test(n) || /\bcourte?\b/.test(n)) {
+    const def = mentionedField(n);
+    if (def && def.field !== "hashtags") {
+      const current = String(clip[def.field] ?? "");
+      const next = shortenText(current, def.short);
+      if (!next || next === current) return { reply: `Le ${def.label} est d\xE9j\xE0 aussi court que possible.`, patch: {} };
+      return { patch: { [def.field]: next }, reply: `J'ai raccourci le ${def.label} : \xAB ${next} \xBB` };
+    }
+    if (def && def.field === "hashtags") {
+      return { reply: "Dis-moi plut\xF4t \xAB enl\xE8ve des hashtags \xBB ou \xAB garde 3 hashtags \xBB.", patch: {} };
+    }
+    const nextTitle = shortenText(clip.title, FIELD_DEFS[0].short);
+    const nextHook = shortenText(clip.hook, FIELD_DEFS[1].short);
+    const patch = {};
+    if (nextTitle && nextTitle !== clip.title) patch.title = nextTitle;
+    if (nextHook && nextHook !== clip.hook) patch.hook = nextHook;
+    if (!Object.keys(patch).length) return { reply: "Le titre et l'accroche sont d\xE9j\xE0 courts.", patch: {} };
+    return { patch, reply: `J'ai raccourci le titre et l'accroche : \xAB ${patch.title || clip.title} \xBB` };
+  }
+  const styleHit = STYLE_HINTS2.find((s) => s.re.test(n));
+  const wantsStyle = /\b(style|passe|relance|change|mets|met|veux|fais|montage|version|look|restyle|essaie|teste)\b/.test(n);
+  if (styleHit && (wantsStyle || n.length <= 20)) {
+    const meta = STYLES.find((s) => s.id === styleHit.id);
+    return {
+      action: { type: "restyle", style: styleHit.id },
+      patch: {},
+      reply: `Je relance un montage 4K en style ${meta?.name || styleHit.id}. La nouvelle session s'ouvre dans un instant.`
+    };
+  }
+  if (/\b(refai[ts]?|refaire|reecris|reecrire|reformule[rz]?|reformuler|recommence[rz]?|nouveau copy|autre version)\b/.test(n) || /\bchange\b/.test(n) && /\b(le copy|les textes?|la copy|les textes)\b/.test(n)) {
+    return {
+      action: { type: "recopy" },
+      patch: {},
+      reply: "Je r\xE9\xE9cris le titre, l'accroche, la l\xE9gende et les hashtags de ce clip \xE0 partir de sa transcription."
+    };
+  }
+  if (mentionedField(n) && /\b(change|modifie|ameliore|reecris|refais|propose|autre|mieux|accrocheur|vendeur|punchy)\b/.test(n)) {
+    return {
+      action: { type: "recopy" },
+      patch: {},
+      reply: "Je propose une nouvelle version du copy de ce clip (titre, accroche, l\xE9gende, hashtags)."
+    };
+  }
+  return { reply: EMPTY_REPLY, patch: {} };
 }
 
 // src/worker/neon.ts
@@ -5273,8 +5611,9 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   const options = {
     captions: briefOpts?.captions !== false,
     hook: briefOpts?.hook !== false,
-    progress: briefOpts?.progress !== false,
-    watermark: briefOpts?.watermark !== false,
+    // Clip propre : filigrane et barre de progression retirés du rendu.
+    progress: false,
+    watermark: false,
     strict: strictBrief,
     // Voix-off IA retirée : l'audio reste celui du rush.
     voiceover: false
@@ -6771,6 +7110,14 @@ app.get("/api/projects/:id", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all();
   return json({ project: mapProject(row, true), clips: (results || []).map((r) => mapClip(r, c.env)) });
 });
+app.get("/api/projects/:id/assembly", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
+  if (!row) return error("Projet introuvable.", 404);
+  const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all();
+  const assembly = await buildProjectAssembly(c.env, row, results || []);
+  return json({ assembly });
+});
 app.post("/api/agent/plan", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const { results } = await c.env.DB.prepare("SELECT * FROM campaigns ORDER BY created_at DESC LIMIT 60").all();
@@ -7064,6 +7411,33 @@ app.patch("/api/clips/:id", async (c) => {
   await c.env.DB.prepare("UPDATE clips SET title=?, hook=?, caption=?, description=?, hashtags=? WHERE id=?").bind(title, hook, caption, description, JSON.stringify(hashtags), id).run();
   const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
   return json({ clip: mapClip(updated || row, c.env) });
+});
+app.post("/api/clips/:id/assist", async (c) => {
+  const id = c.req.param("id");
+  const body = await c.req.json().catch(() => ({}));
+  const message = str(body.message).trim().slice(0, 600);
+  if (!message) return error("\xC9cris \xE0 Clipio ce que tu veux changer.");
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
+  if (!row) return error("Clip introuvable.", 404);
+  const projectRow = await c.env.DB.prepare("SELECT platform FROM projects WHERE id = ?").bind(String(row.project_id ?? "")).first();
+  const platform = PLATFORMS3.includes(projectRow?.platform) ? projectRow?.platform : "tiktok";
+  const clip = mapClip(row, c.env);
+  const plan = planClipAssist(message, clip, platform);
+  if (plan.action) {
+    return json({ reply: plan.reply, changed: false, clip, action: plan.action });
+  }
+  const patch = plan.patch || {};
+  const keys = Object.keys(patch);
+  if (!keys.length) return json({ reply: plan.reply, changed: false, clip });
+  const title = patch.title !== void 0 ? String(patch.title).trim().slice(0, 90) : clip.title;
+  if (!title) return error("Le titre ne peut pas \xEAtre vide.");
+  const hook = patch.hook !== void 0 ? String(patch.hook).trim().slice(0, 90) : clip.hook;
+  const caption = patch.caption !== void 0 ? String(patch.caption).trim().slice(0, 1200) : clip.caption;
+  const description = patch.description !== void 0 ? String(patch.description).trim().slice(0, 400) : clip.description;
+  const hashtags = patch.hashtags !== void 0 ? patch.hashtags.map((t) => String(t).trim()).filter(Boolean).slice(0, 10) : clip.hashtags;
+  await c.env.DB.prepare("UPDATE clips SET title = ?, hook = ?, caption = ?, description = ?, hashtags = ? WHERE id = ?").bind(title, hook, caption, description, JSON.stringify(hashtags), id).run();
+  const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
+  return json({ reply: plan.reply, changed: true, clip: mapClip(updated || row, c.env) });
 });
 app.delete("/api/clips/:id", async (c) => {
   const id = c.req.param("id");

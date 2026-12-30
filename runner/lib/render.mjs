@@ -29,12 +29,12 @@ export const STYLE_TOKENS = {
     hl: "#d4ff3f",
     activeBg: "#d4ff3f",
     activeText: "#08090c",
-    bar: "#d4ff3f",
+    // Clip propre : pas de barre sous le titre (le mot-clé reste surligné).
+    bar: null,
     skew: 0,
     shadeTop: 0.45,
     shadeBottom: 0.72,
     titleShadow: true,
-    watermark: "dark",
   },
   clean: {
     accent: "#ff5a36",
@@ -48,7 +48,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.22,
     shadeBottom: 0.58,
     titleShadow: false,
-    watermark: "cream",
   },
   emerald: {
     accent: "#34e3a0",
@@ -62,7 +61,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.48,
     shadeBottom: 0.72,
     titleShadow: true,
-    watermark: "dark",
   },
   street: {
     accent: "#ff8a1f",
@@ -76,7 +74,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.5,
     shadeBottom: 0.74,
     titleShadow: true,
-    watermark: "dark",
     barW: 232,
     barH: 16,
   },
@@ -93,7 +90,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.2,
     shadeBottom: 0.55,
     titleShadow: false,
-    watermark: "cream",
     capFont: "display",
     capCard: "#f6f0e7",
     capCardRadius: 26,
@@ -120,7 +116,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.16,
     shadeBottom: 0.5,
     titleShadow: false,
-    watermark: "cream",
     capFont: "sans",
     capWeight: 900,
     capScale: 0.78,
@@ -162,7 +157,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.16,
     shadeBottom: 0.5,
     titleShadow: false,
-    watermark: "cream",
     capFont: "display",
     capCard: "#f6f0e7",
     capCardRadius: 30,
@@ -189,7 +183,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.52,
     shadeBottom: 0.82,
     titleShadow: true,
-    watermark: "dark",
     capFont: "sans",
     capWeight: 600,
     capScale: 0.8,
@@ -212,7 +205,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.5,
     shadeBottom: 0.78,
     titleShadow: true,
-    watermark: "dark",
     capFont: "display",
     capInk: "#ffffff",
     capStroke: "#140b2c",
@@ -232,7 +224,6 @@ export const STYLE_TOKENS = {
     shadeTop: 0.12,
     shadeBottom: 0.42,
     titleShadow: false,
-    watermark: "cream",
     capFont: "sans",
     capWeight: 900,
     capScale: 0.76,
@@ -879,11 +870,8 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
   const title = buildTitleHtml(hook || "");
   const showTitle = options.hook !== false && Boolean(hook);
   const showCaptions = options.captions !== false;
-  const showProgress = options.progress !== false;
-  const showWatermark = options.watermark !== false;
   const titleTop = layout === "cover" ? 176 : 118;
   const captionsBottom = layout === "cover" ? 430 : 330;
-  const wmTop = layout === "cover" ? 64 : 46;
 
   // Typographie du titre (Anton par défaut, Inter 900 pour les styles « affiche »).
   const titleFamily = tok.titleFamily === "sans" ? "'Inter',sans-serif" : "'Anton',sans-serif";
@@ -905,10 +893,6 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
   const barCss = tok.bar
     ? `#titleBar{width:${barW}px;height:${barH}px;border-radius:${Math.min(8, Math.round(barH / 2))}px;background:${tok.bar};margin:18px auto 0;box-shadow:${tok.barShadow ?? "0 6px 0 rgba(0,0,0,.35)"};}`
     : `#titleBar{display:none;}`;
-  const wmCss =
-    tok.watermark === "cream"
-      ? `#wm{background:rgba(21,19,15,.86);color:#f4ead8;} #wm .wmMark{background:${tok.accent};color:${tok.onAccent || "#ffffff"};}`
-      : `#wm{background:rgba(0,0,0,.46);color:#fff;} #wm .wmMark{background:${tok.accent};color:${tok.onAccent || "#08090c"};}`;
 
   // Sous-titres : police, carte, contour et pastille du mot actif pilotés par le style.
   const capFamily = tok.capFont === "sans" ? "'Inter',sans-serif" : "'Anton',sans-serif";
@@ -948,11 +932,6 @@ html,body{margin:0;padding:0;width:1080px;height:1920px;overflow:hidden;backgrou
 #bgvideo{object-fit:cover;z-index:0;}
 #shade{z-index:1;pointer-events:none;background:linear-gradient(180deg, rgba(0,0,0,${tok.shadeTop}) 0%, rgba(0,0,0,0) 24%, rgba(0,0,0,0) 54%, rgba(0,0,0,${tok.shadeBottom}) 100%);}
 #ui{z-index:2;pointer-events:none;}
-#wm{position:absolute;top:${wmTop}px;left:54px;display:flex;align-items:center;gap:11px;padding:8px 18px 8px 8px;border-radius:999px;font-family:'Inter',sans-serif;font-weight:800;font-size:21px;letter-spacing:.6px;z-index:40;line-height:1;}
-#wm .wmMark{display:inline-block;padding:7px 11px;border-radius:999px;font-size:18px;letter-spacing:.4px;}
-#wm .wmLogo{display:block;width:36px;height:36px;border-radius:999px;object-fit:contain;background:#ffffff;padding:2px;flex:none;}
-#wm em{font-style:normal;font-weight:600;opacity:.74;font-size:17px;margin-left:5px;}
-${wmCss}
 #titleWrap{position:absolute;top:${titleTop}px;left:54px;right:54px;display:flex;justify-content:center;z-index:30;opacity:0;transform-origin:50% 50%;}
 ${titleCardCss}
 ${titleInnerCss}
@@ -963,8 +942,6 @@ ${barCss}
 #capBox{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;${capBoxFontCss}font-size:84px;line-height:1.02;text-align:center;text-transform:uppercase;max-width:1000px;${capCardCss}}
 #capBox .w{display:inline-block;color:${capInk};${capStrokeCss}${capTextShadowCss}padding:4px 10px 8px;margin:2px 3px;transform-origin:50% 60%;will-change:transform;border-radius:${capWordRadius}px;}
 #capBox .w.on{background:${tok.activeBg};color:${tok.activeText};-webkit-text-stroke:0px transparent;text-shadow:none;box-shadow:${tok.capActiveShadow === "none" ? "none" : (tok.capActiveShadow ?? "0 10px 0 rgba(0,0,0,.3)")};padding:4px 18px 8px;}
-#progress{position:absolute;left:0;right:0;bottom:0;height:12px;background:rgba(255,255,255,.18);z-index:60;}
-#progFill{display:block;height:100%;width:0;background:${tok.accent};}
 #safe{display:none;}
 ${deco ? deco.css : ""}
 </style>
@@ -975,10 +952,8 @@ ${deco ? deco.css : ""}
   <div id="shade" class="clip" data-start="0" data-duration="${D}" data-track-index="1"></div>
   <div id="ui" class="clip" data-start="0" data-duration="${D}" data-track-index="2">
     ${deco ? deco.html : ""}
-    ${showWatermark ? `<div id="wm">${logoDataUrl ? `<img class="wmLogo" src="${escAttr(logoDataUrl)}" alt="" />` : `<span class="wmMark">C&amp;G</span>`}<span>CLIP &amp; GO <em>by SuccessNFB</em></span></div>` : ""}
     ${showTitle ? `<div id="titleWrap"><div id="titleCard"><div id="titleInner">${title.html}</div><div id="titleBar"></div></div></div>` : ""}
     ${showCaptions ? `<div id="capWrap"><div id="capBox"></div></div>` : ""}
-    ${showProgress ? `<div id="progress"><i id="progFill"></i></div>` : ""}
   </div>
 </div>
 <script>
@@ -987,7 +962,6 @@ window.__timelines = window.__timelines || {};
   var DATA = ${JSON.stringify(data).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026")};
   var TITLE_ON = ${showTitle ? "true" : "false"};
   var CAPS_ON = ${showCaptions ? "true" : "false"};
-  var PROG = document.getElementById("progFill");
   var titleWrap = document.getElementById("titleWrap");
   var capWrap = document.getElementById("capWrap");
   var capBox = document.getElementById("capBox");
@@ -1020,7 +994,6 @@ window.__timelines = window.__timelines || {};
 
   function render(t) {
     t = Math.max(0, Math.min(DATA.duration, t));
-    if (PROG) PROG.style.width = (Math.min(1, t / DATA.duration) * 100).toFixed(2) + "%";
     for (var di = 0; di < decoEls.length; di++) {
       var de = decoEls[di];
       var dd = parseFloat(de.getAttribute("data-in")) || 0;
@@ -1115,36 +1088,6 @@ function assBgr(hex) {
   return `&H${assColor(hex).slice(4)}&`;
 }
 
-/** Valide le logo personnalisé (data URL image) une seule fois pour l'ASS et le filtre FFmpeg. */
-function parseLogoDataUrl(logoDataUrl) {
-  const m = logoDataUrl ? /^data:image\/(png|jpe?g|webp);base64,([\s\S]+)$/i.exec(String(logoDataUrl)) : null;
-  if (!m) return null;
-  return { ext: m[1].toLowerCase() === "jpeg" ? "jpg" : m[1].toLowerCase(), base64: m[2] };
-}
-
-/** Géométrie partagée du filigrane (unités ASS 1080×1920 ; le rendu FFmpeg est en 4K, ×2). */
-function watermarkLayout(logoTop = 46, hasLogo = false) {
-  const top = Math.round(Number(logoTop) || 46);
-  const x = 54;
-  const pad = 8;
-  const logoSize = 36;
-  const badgeW = 50;
-  const badgeH = 32;
-  return {
-    top,
-    x,
-    pillW: hasLogo ? 316 : 332,
-    pillH: 52,
-    pillRadius: 26,
-    logoCircle: { x: x + pad, y: top + pad, size: logoSize },
-    // Marge blanche entre la pastille et le logo (2 px en 1080, soit 4 px en 4K).
-    logoInset: 2,
-    cgBadge: { x: x + pad, y: top + 10, w: badgeW, h: badgeH },
-    textX: hasLogo ? x + pad + logoSize + 11 : x + pad + badgeW + 11,
-    textY: top + 26,
-  };
-}
-
 function assTime(sec) {
   const cs = Math.max(0, Math.round(sec * 100));
   const h = Math.floor(cs / 360000);
@@ -1154,7 +1097,7 @@ function assTime(sec) {
   return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(c).padStart(2, "0")}`;
 }
 
-export function buildAss({ duration, hook, groups, options, styleId, logoTop = 46, logoDataUrl = null, tokens = null }) {
+export function buildAss({ duration, hook, groups, options, styleId, tokens = null }) {
   const tok = tokens || STYLE_TOKENS[styleId] || STYLE_TOKENS.neon;
   const accent = assColor(tok.activeBg);
   const white = "&H00FFFFFF";
@@ -1177,43 +1120,7 @@ export function buildAss({ duration, hook, groups, options, styleId, logoTop = 4
       events.push(`Dialogue: 1,${assTime(g.start)},${assTime(g.end)},Caption,,0,0,0,,{\\an2\\pos(540,1420)}${parts.trim()}`);
     }
   }
-  // Filigrane complet (même pastille que Remotion/HyperFrames) : fond sombre, pastille logo ou C&G, texte de marque.
-  const showWm = options.watermark !== false;
-  const logo = showWm ? parseLogoDataUrl(logoDataUrl) : null;
-  const hasLogo = Boolean(logo);
-  const wm = showWm ? watermarkLayout(logoTop, hasLogo) : null;
-  if (wm) {
-    const dark = tok.watermark !== "cream";
-    const wmFg = assBgr(dark ? "#ffffff" : "#f4ead8");
-    const wmBg = assBgr(dark ? "#000000" : "#15130f");
-    const wmBgAlpha = dark ? "&H66&" : "&H1F&";
-    const { x, top, pillW, pillH, pillRadius, logoCircle, cgBadge, textX, textY } = wm;
-    const pill = `m ${pillRadius} 0 l ${pillW - pillRadius} 0 b ${pillW - 11} 0 ${pillW} 11 ${pillW} ${pillRadius} b ${pillW} ${pillH - 11} ${pillW - 11} ${pillH} ${pillW - pillRadius} ${pillH} l ${pillRadius} ${pillH} b 11 ${pillH} 0 ${pillH - 11} 0 ${pillRadius} b 0 11 11 0 ${pillRadius} 0`;
-    events.push(
-      `Dialogue: 2,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an7\\pos(${x},${top})\\p1\\c${wmBg}\\1a${wmBgAlpha}\\bord0\\shad0}${pill}{\\p0}`,
-    );
-    if (hasLogo) {
-      // Pastille blanche ronde : le logo personnalisé est composé par FFmpeg par-dessus, au même emplacement.
-      const circle = `m 18 0 b 28 0 36 8 36 18 b 36 28 28 36 18 36 b 8 36 0 28 0 18 b 0 8 8 0 18 0`;
-      events.push(
-        `Dialogue: 3,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an7\\pos(${logoCircle.x},${logoCircle.y})\\p1\\c&HFFFFFF&\\1a&H00&\\bord0\\shad0}${circle}{\\p0}`,
-      );
-    } else {
-      const badge = `m 16 0 l 34 0 b 43 0 50 7 50 16 b 50 25 43 32 34 32 l 16 32 b 7 32 0 25 0 16 b 0 7 7 0 16 0`;
-      const badgeBg = assBgr(tok.accent);
-      const badgeFg = assBgr(tok.onAccent || (dark ? "#08090c" : "#ffffff"));
-      events.push(
-        `Dialogue: 3,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an7\\pos(${cgBadge.x},${cgBadge.y})\\p1\\c${badgeBg}\\1a&H00&\\bord0\\shad0}${badge}{\\p0}`,
-      );
-      events.push(
-        `Dialogue: 4,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an5\\pos(${cgBadge.x + cgBadge.w / 2},${cgBadge.y + cgBadge.h / 2})\\fnDejaVu Sans\\fs17\\b1\\c${badgeFg}\\1a&H00&}C&G`,
-      );
-    }
-    events.push(
-      `Dialogue: 4,${assTime(0)},${assTime(duration)},Wm,,0,0,0,,{\\an4\\pos(${textX},${textY})\\fnDejaVu Sans\\fs20\\b1\\c${wmFg}\\1a&H00&}CLIP & GO{\\fs15\\b0\\1a&H50&}  by SuccessNFB`,
-    );
-  }
-  const wmStyle = showWm ? `Style: Wm,DejaVu Sans,20,${white},${white},&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n` : "";
+  // Aucun filigrane, aucune barre de progression : le clip reste propre (titre + sous-titres seuls).
   return `[Script Info]
 ScriptType: v4.00+
 PlayResX: 1080
@@ -1225,49 +1132,16 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Title,DejaVu Sans,${titleSize},${white},${white},&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,7,3,8,60,60,170,1
 Style: Caption,DejaVu Sans,78,${accent},${white},&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,8,3,2,50,50,330,1
-${wmStyle}
+
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 ${events.join("\n")}
 `;
 }
 
-export async function renderWithFfmpeg({ base, out, ass, tmpDir, log = () => {}, logoDataUrl = null, watermark = true, duration = 0, logoTop = 46 }) {
+export async function renderWithFfmpeg({ base, out, ass, tmpDir, log = () => {} }) {
   const assPath = path.join(tmpDir, "subs.ass");
   await writeFile(assPath, ass, "utf8");
-  // Logo personnalisé : incrusté dans la pastille blanche ronde dessinée par l'ASS (même esprit que Remotion/HyperFrames).
-  const data = watermark ? parseLogoDataUrl(logoDataUrl) : null;
-  const dur = Math.max(0.2, Number(duration) || 1);
-  if (data) {
-    const logoPath = path.join(tmpDir, `wm-logo.${data.ext}`);
-    await writeFile(logoPath, Buffer.from(data.base64, "base64"));
-    const wm = watermarkLayout(logoTop, true);
-    const circleX = wm.logoCircle.x * 2;
-    const circleY = wm.logoCircle.y * 2;
-    const circleSize = wm.logoCircle.size * 2;
-    const logoSize = (wm.logoCircle.size - wm.logoInset * 2) * 2;
-    const filter =
-      `[0:v]ass=subs.ass[basev];` +
-      `[1:v]scale=${logoSize}:${logoSize}:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=${logoSize}:${logoSize}:(ow-iw)/2:(oh-ih)/2:color=0x00000000[wmPad];` +
-      `color=c=black:s=${logoSize}x${logoSize}:r=30:d=${dur.toFixed(3)},format=gray,geq=lum='if(lte(hypot(X-${logoSize / 2 - 0.5},Y-${logoSize / 2 - 0.5}),${logoSize / 2 - 1}),255,0)'[wmMask];` +
-      `[wmPad][wmMask]alphamerge[wmLogo];` +
-      `[basev][wmLogo]overlay=x=${circleX}+(${circleSize}-w)/2:y=${circleY}+(${circleSize}-h)/2:format=auto[vout]`;
-    await run(
-      "ffmpeg",
-      [
-        "-y", "-hide_banner", "-loglevel", "error",
-        "-i", base,
-        "-loop", "1", "-framerate", "30", "-i", logoPath,
-        "-filter_complex", filter,
-        "-map", "[vout]", "-map", "0:a:0?",
-        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
-        "-c:a", "copy", "-t", dur.toFixed(3), "-movflags", "+faststart", out,
-      ],
-      { cwd: tmpDir },
-    );
-    log(`ffmpeg/ass + logo ${OUT_W}×${OUT_H} ok`);
-    return;
-  }
   // La base est en 2160×3840 : libass met le script ASS (PlayRes 1080×1920) à l'échelle 4K.
   await run(
     "ffmpeg",
@@ -1416,15 +1290,12 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
 
   if (!rendered) {
     try {
-      const logoTop = layout === "cover" ? 64 : 46;
       const ass = buildAss({
         duration,
         hook: clip.hook || clip.title,
         groups,
         options,
         styleId: safeStyleId,
-        logoTop,
-        logoDataUrl: logoDataUrl || null,
         tokens: tok,
       });
       await renderWithFfmpeg({
@@ -1433,10 +1304,6 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         ass,
         tmpDir: workDir,
         log,
-        logoDataUrl: logoDataUrl || null,
-        watermark: options?.watermark !== false,
-        duration,
-        logoTop,
       });
       rendered = true;
     } catch (e2) {

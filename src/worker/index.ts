@@ -31,6 +31,8 @@ import { runAgentChat, runAgentStream } from "./agentChat";
 import { clearAgentMemory, getAgentMemory } from "./memory";
 import { getAgentInsights, recordAgentFeedback, recordAgentLaunch } from "./learning";
 import { recopyClip } from "./copy";
+import { buildProjectAssembly } from "./assembly";
+import { planClipAssist } from "./assist";
 import type { Bindings, Row } from "./env";
 import { withNeon } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
@@ -310,6 +312,16 @@ app.get("/api/projects/:id", async (c) => {
   if (!row) return error("Projet introuvable.", 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
   return json({ project: mapProject(row, true), clips: (results || []).map((r) => mapClip(r, c.env)) });
+});
+
+// Bande de montage d'un projet : découpage réel de chaque clip (rush, titre, B-rolls, CTA, musique).
+app.get("/api/projects/:id/assembly", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
+  if (!row) return error("Projet introuvable.", 404);
+  const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
+  const assembly = await buildProjectAssembly(c.env, row, results || []);
+  return json({ assembly });
 });
 
 // Agent Clipio : transforme le prompt de l'Accueil en plan d'exécution (campagne, style, format…).
@@ -645,6 +657,39 @@ app.patch("/api/clips/:id", async (c) => {
     .run();
   const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
   return json({ clip: mapClip(updated || row, c.env) });
+});
+
+// Agent Clipio sur un clip : comprend la demande, modifie les champs ou renvoie l'action à lancer.
+app.post("/api/clips/:id/assist", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const message = str(body.message).trim().slice(0, 600);
+  if (!message) return error("Écris à Clipio ce que tu veux changer.");
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
+  if (!row) return error("Clip introuvable.", 404);
+  const projectRow = await c.env.DB.prepare("SELECT platform FROM projects WHERE id = ?")
+    .bind(String(row.project_id ?? ""))
+    .first<Row>();
+  const platform = (PLATFORMS.includes(projectRow?.platform as PlatformId) ? projectRow?.platform : "tiktok") as PlatformId;
+  const clip = mapClip(row, c.env);
+  const plan = planClipAssist(message, clip, platform);
+  if (plan.action) {
+    return json({ reply: plan.reply, changed: false, clip, action: plan.action });
+  }
+  const patch = plan.patch || {};
+  const keys = Object.keys(patch);
+  if (!keys.length) return json({ reply: plan.reply, changed: false, clip });
+  const title = patch.title !== undefined ? String(patch.title).trim().slice(0, 90) : clip.title;
+  if (!title) return error("Le titre ne peut pas être vide.");
+  const hook = patch.hook !== undefined ? String(patch.hook).trim().slice(0, 90) : clip.hook;
+  const caption = patch.caption !== undefined ? String(patch.caption).trim().slice(0, 1200) : clip.caption;
+  const description = patch.description !== undefined ? String(patch.description).trim().slice(0, 400) : clip.description;
+  const hashtags = patch.hashtags !== undefined ? patch.hashtags.map((t) => String(t).trim()).filter(Boolean).slice(0, 10) : clip.hashtags;
+  await c.env.DB.prepare("UPDATE clips SET title = ?, hook = ?, caption = ?, description = ?, hashtags = ? WHERE id = ?")
+    .bind(title, hook, caption, description, JSON.stringify(hashtags), id)
+    .run();
+  const updated = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
+  return json({ reply: plan.reply, changed: true, clip: mapClip(updated || row, c.env) });
 });
 
 app.delete("/api/clips/:id", async (c) => {

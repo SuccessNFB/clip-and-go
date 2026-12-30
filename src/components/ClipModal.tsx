@@ -1,8 +1,11 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { engineLabel, type Clip, type ClipWithProject } from "../shared/types";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { engineLabel, type Clip, type ClipWithProject, type Project, type ProjectAssembly } from "../shared/types";
 import { api, ApiError } from "../lib/api";
 import { Icon, Modal, ScoreBadge, Spinner, copyText, formatDate, formatDuration, useToast } from "../lib/ui";
 import VideoPlayer from "./ui/video-player";
+import ClipTimeline from "./ClipTimeline";
+import AgentWorkflow from "./AgentWorkflow";
+import ClipioPanel from "./ClipioPanel";
 
 function ScoreBar({ label, value }: { label: string; value?: number }) {
   const v = Math.max(0, Math.min(100, Math.round(value ?? 0)));
@@ -40,10 +43,46 @@ export default function ClipModal({
   const [error, setError] = useState("");
   // Dernier clip affiché : garde le contenu pendant la sortie animée de la modale.
   const [shown, setShown] = useState<ClipWithProject | null>(clip);
+  // Bande de montage + workflow du projet : chargés une fois par projet, puis gardés en cache.
+  const [assembly, setAssembly] = useState<ProjectAssembly | null>(null);
+  const [assemblyLoaded, setAssemblyLoaded] = useState(false);
+  const [projectDetail, setProjectDetail] = useState<{ project: Project | null; clips: Clip[] } | null>(null);
+  const cacheRef = useRef<Map<string, { project: Project | null; clips: Clip[]; assembly: ProjectAssembly | null }>>(new Map());
 
   useEffect(() => {
     if (clip) setShown(clip);
   }, [clip]);
+
+  const openProjectId = clip?.projectId || "";
+  useEffect(() => {
+    if (!openProjectId) return;
+    let dead = false;
+    const cached = cacheRef.current.get(openProjectId);
+    if (cached) {
+      setProjectDetail({ project: cached.project, clips: cached.clips });
+      setAssembly(cached.assembly);
+      setAssemblyLoaded(true);
+      return;
+    }
+    setProjectDetail(null);
+    setAssembly(null);
+    setAssemblyLoaded(false);
+    (async () => {
+      const [p, a] = await Promise.allSettled([api.projects.get(openProjectId), api.projects.assembly(openProjectId)]);
+      if (dead) return;
+      const pd = p.status === "fulfilled" ? { project: p.value.project, clips: p.value.clips } : null;
+      const asm = a.status === "fulfilled" ? a.value.assembly : null;
+      if (pd) setProjectDetail(pd);
+      if (asm) setAssembly(asm);
+      setAssemblyLoaded(true);
+      if (pd || asm) {
+        cacheRef.current.set(openProjectId, { project: pd?.project || null, clips: pd?.clips || [], assembly: asm });
+      }
+    })();
+    return () => {
+      dead = true;
+    };
+  }, [openProjectId]);
 
   useEffect(() => {
     if (!clip) return;
@@ -68,6 +107,25 @@ export default function ClipModal({
   }, [caption, hashtags]);
 
   const data = clip ?? shown;
+  const clipAssembly = useMemo(
+    () => (data && assembly ? assembly.clips.find((c) => c.idx === data.idx) || null : null),
+    [assembly, data],
+  );
+  const workflowClips = projectDetail?.clips?.length ? projectDetail.clips : data ? [data] : [];
+
+  // Clipio a modifié un champ, refait le copy… : on met à jour la bibliothèque et le workflow.
+  function handleClipUpdated(updated: Clip) {
+    if (!clip) return;
+    onUpdated(updated);
+    setProjectDetail((cur) => {
+      if (!cur) return cur;
+      const nextClips = cur.clips.map((c) => (c.id === updated.id ? { ...c, ...updated } : c));
+      const cached = cacheRef.current.get(clip.projectId);
+      if (cached) cacheRef.current.set(clip.projectId, { ...cached, clips: nextClips });
+      return { ...cur, clips: nextClips };
+    });
+  }
+
   const dirty = clip
     ? title !== clip.title ||
       hook !== (clip.hook || "") ||
@@ -158,6 +216,16 @@ export default function ClipModal({
             </p>
           </div>
 
+          <div className="cm-visuals">
+            <ClipTimeline clip={data} assembly={clipAssembly} loading={!!openProjectId && !assemblyLoaded} compact />
+            <AgentWorkflow
+              project={projectDetail?.project || null}
+              clips={workflowClips}
+              assembly={assembly}
+              compact
+            />
+          </div>
+
           {data.scores && (
             <div className="cm-scores">
               <ScoreBar label="Accroche" value={data.scores.hook ?? data.score} />
@@ -177,6 +245,8 @@ export default function ClipModal({
             </div>
           )}
           {data.quote && <blockquote className="cm-quote">« {data.quote} »</blockquote>}
+
+          <ClipioPanel clip={data} onUpdated={handleClipUpdated} />
 
           <div className="cm-fields">
             <label className="field">

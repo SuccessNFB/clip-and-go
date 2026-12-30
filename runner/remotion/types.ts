@@ -27,7 +27,6 @@ export interface ThemeTokens {
   shadeTop: number;
   shadeBottom: number;
   titleShadow: boolean;
-  watermark: "dark" | "cream";
   // Habillage avancé (styles ajoutés : carte, affiche, comics…)
   titleFamily?: "display" | "sans";
   titleWeight?: number;
@@ -84,8 +83,6 @@ export interface TitleData {
 export interface OverlayOptions {
   captions?: boolean;
   hook?: boolean;
-  progress?: boolean;
-  watermark?: boolean;
 }
 
 export interface OverlayProps {
@@ -98,5 +95,4 @@ export interface OverlayProps {
   hook: string;
   groups: CaptionGroup[];
   options: OverlayOptions;
-  logoSrc?: string | null;
 }

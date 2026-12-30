@@ -604,7 +604,8 @@ async function processJob(project) {
   const dir = await mkdtemp(path.join(os.tmpdir(), "cg-"));
   log(`projet ${id} « ${project.title} » — ${project.platform}/${project.style}/${project.engine}, tous les passages viraux ${project.minDur}-${project.maxDur}s`);
   try {
-    const options = { captions: true, hook: true, progress: true, watermark: true, ...(project.options || {}) };
+    // Clip propre : aucun filigrane ni barre de progression (les options du projet ne peuvent plus les remettre).
+    const options = { captions: true, hook: true, ...(project.options || {}), progress: false, watermark: false };
 
     await progress(id, "downloading", 4, "Préparation de la source", 1800);
     const sourcePath = await downloadUrl(project.sourceUrl, dir);
@@ -813,10 +814,9 @@ async function processCampaignJob(project) {
       else log(`musique d'ambiance « ${name} » introuvable dans raw/ → ignorée`);
     }
     log(`musiques d'ambiance : ${musicItems.length ? musicItems.map((m) => m.name).join(", ") : "aucune (son tendance à ajouter dans TikTok)"}`);
-    // Logo de campagne pour le filigrane (Remotion) : lu uniquement dans raw/.
-    const logoPath = brief.logo ? resolveRawFile(campDir, brief.logo, "any") : null;
-    const logoDataUrl = logoPath ? await imageDataUrl(logoPath) : null;
-    if (brief.logo && !logoDataUrl) log(`logo « ${brief.logo} » absent de raw/ ou ignoré (image ≤ 600 Ko) → filigrane C&G`);
+    // Clip propre : aucun logo ni filigrane n'est incrusté (le logo du brief reste une image de marque du projet).
+    const logoDataUrl = null;
+    if (brief.logo) log(`logo « ${brief.logo} » conservé dans le projet, non incrusté (clips sans filigrane)`);
 
     const rendered = [];
     let idxOffset = 0;
@@ -1024,11 +1024,12 @@ async function processCampaignJob(project) {
             clip: { ...clip, words },
             workDir: dir,
             styleId: brief.style,
+            // Clip propre : filigrane et barre de progression retirés (titre + sous-titres seuls).
             options: {
               captions: project.options?.captions !== false,
               hook: project.options?.hook !== false,
-              progress: project.options?.progress !== false,
-              watermark: project.options?.watermark !== false,
+              progress: false,
+              watermark: false,
             },
             engine: brief.engine,
             quality: QUALITY,

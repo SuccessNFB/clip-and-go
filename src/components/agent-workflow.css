@@ -1,0 +1,327 @@
+/* ==========================================================================
+   Workflow Clipio — 5 étapes visuelles (comment l'agent procède)
+   ========================================================================== */
+
+.wf {
+  border-radius: 20px;
+  border: 1px solid rgba(42, 26, 18, 0.12);
+  background: linear-gradient(180deg, #fffcf7 0%, #f9f2e9 100%);
+  padding: 14px;
+  box-shadow: 0 14px 34px rgba(42, 26, 18, 0.07);
+  color: var(--text);
+  min-width: 0;
+}
+
+.wf-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.wf-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.wf-mascot {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #f4e5d4;
+  border: 1px solid rgba(216, 103, 58, 0.28);
+  overflow: hidden;
+}
+
+.wf-mascot .clipio-mascot {
+  transform: scale(0.72);
+}
+
+.wf-title b {
+  display: block;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.15;
+}
+
+.wf-title small {
+  display: block;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+.wf-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.wf-state.live {
+  background: rgba(216, 103, 58, 0.12);
+  border: 1px solid rgba(216, 103, 58, 0.35);
+  color: #a8421c;
+}
+
+.wf-state.ok {
+  background: rgba(95, 125, 74, 0.14);
+  border: 1px solid rgba(95, 125, 74, 0.36);
+  color: #49653a;
+}
+
+.wf-state.err {
+  background: rgba(164, 69, 40, 0.1);
+  border: 1px solid rgba(164, 69, 40, 0.34);
+  color: #9a3f24;
+}
+
+/* Rail de progression */
+.wf-rail {
+  height: 5px;
+  border-radius: 99px;
+  background: rgba(42, 26, 18, 0.08);
+  overflow: hidden;
+  margin-bottom: 12px;
+}
+
+.wf-rail i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #e8845a, #d8673a);
+  transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Étapes */
+.wf-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 8px;
+  counter-reset: wf;
+}
+
+.wf-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 10px 11px;
+  border-radius: 14px;
+  border: 1px solid rgba(42, 26, 18, 0.09);
+  background: rgba(255, 255, 255, 0.55);
+  min-width: 0;
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+}
+
+.wf-step-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 3px;
+}
+
+.wf-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(42, 26, 18, 0.07);
+  color: #6a594d;
+  border: 1px solid rgba(42, 26, 18, 0.1);
+}
+
+.wf-ic {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  background: rgba(42, 26, 18, 0.05);
+  color: #6a594d;
+}
+
+.wf-step-tag {
+  margin-left: auto;
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.wf-step b {
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  color: #2a1a12;
+}
+
+.wf-step p {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  margin: 0;
+}
+
+.wf-detail {
+  display: inline-block;
+  margin-top: 2px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #7a6858;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+/* États */
+.wf-step.wf-done {
+  background: rgba(95, 125, 74, 0.07);
+  border-color: rgba(95, 125, 74, 0.28);
+}
+
+.wf-step.wf-done .wf-num {
+  background: #5f7d4a;
+  border-color: #5f7d4a;
+  color: #fffdf8;
+}
+
+.wf-step.wf-done .wf-ic {
+  background: rgba(95, 125, 74, 0.16);
+  color: #4f6a3d;
+}
+
+.wf-step.wf-done .wf-step-tag {
+  color: #5f7d4a;
+}
+
+.wf-step.wf-active {
+  background: linear-gradient(180deg, #fff6ee 0%, #ffeadc 100%);
+  border-color: rgba(216, 103, 58, 0.55);
+  box-shadow: 0 10px 26px rgba(216, 103, 58, 0.18);
+}
+
+.wf-step.wf-active::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: 14px;
+  border: 1.5px solid rgba(216, 103, 58, 0.5);
+  animation: wf-pulse 1.8s ease-out infinite;
+  pointer-events: none;
+}
+
+.wf-step.wf-active .wf-num {
+  background: #d8673a;
+  border-color: #d8673a;
+  color: #fff8f1;
+}
+
+.wf-step.wf-active .wf-ic {
+  background: rgba(216, 103, 58, 0.18);
+  color: #b9542b;
+}
+
+.wf-step.wf-active .wf-step-tag {
+  color: #b9542b;
+}
+
+.wf-step.wf-active .wf-detail {
+  color: #9a4a24;
+}
+
+.wf-step.wf-error {
+  background: rgba(164, 69, 40, 0.08);
+  border-color: rgba(164, 69, 40, 0.45);
+}
+
+.wf-step.wf-error .wf-num {
+  background: #a44528;
+  border-color: #a44528;
+  color: #fff8f1;
+}
+
+.wf-step.wf-error .wf-step-tag {
+  color: #9a3f24;
+}
+
+.wf-step.wf-todo {
+  opacity: 0.78;
+}
+
+@keyframes wf-pulse {
+  0% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.045);
+  }
+}
+
+/* Mode compact (dans la modale clip) */
+.wf-compact {
+  padding: 12px;
+  border-radius: 18px;
+}
+
+.wf-compact .wf-steps {
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 6px;
+}
+
+.wf-compact .wf-step {
+  padding: 8px 8px 9px;
+  border-radius: 12px;
+}
+
+.wf-compact .wf-step b {
+  font-size: 11px;
+}
+
+.wf-compact .wf-detail {
+  font-size: 9px;
+}
+
+.wf-compact .wf-ic {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wf-step.wf-active::after {
+    animation: none;
+    opacity: 0.4;
+  }
+  .wf-rail i {
+    transition: none;
+  }
+}

@@ -78,8 +78,9 @@ export const ACTIVE_CLIP_STATUSES: ClipStatus[] = [
 export const DEFAULT_OPTIONS: ProjectOptions = {
   captions: true,
   hook: true,
-  progress: true,
-  watermark: true,
+  // Clip propre : ni barre de progression, ni filigrane.
+  progress: false,
+  watermark: false,
 };
 
 export interface ClipScores {
@@ -153,6 +154,61 @@ export interface Clip {
 }
 
 export type ClipWithProject = Clip & { projectTitle?: string; projectPlatform?: PlatformId };
+
+// ---------------------------------------------------------------------------
+// Bande de montage (timeline) et workflow Clipio d'un projet
+// ---------------------------------------------------------------------------
+
+/** Coupe B-roll posée sur la bande de montage d'un clip (temps dans le clip, avant le CTA). */
+export interface ClipBrollCut {
+  start: number;
+  end: number;
+  name: string | null;
+}
+
+/** Découpage réel d'un clip : rush, titre, B-rolls, CTA final et musique. */
+export interface ClipAssembly {
+  idx: number;
+  /** Durée du passage parlé (hors CTA). */
+  baseSec: number;
+  /** Durée du CTA ajouté à la fin (0 = aucun). */
+  ctaSec: number;
+  /** Durée totale du MP4 publié. */
+  totalSec: number;
+  ctaName: string | null;
+  musicName: string | null;
+  brolls: ClipBrollCut[];
+  /** Durée d'affichage du titre cinétique. */
+  titleSec: number;
+  quote: string;
+}
+
+/** Données d'assemblage d'un projet : pools d'assets, inventaire et découpage par clip. */
+export interface ProjectAssembly {
+  projectId: string;
+  style: StyleId;
+  platform: PlatformId;
+  engine: EngineId;
+  status: ClipStatus;
+  /** true = manifeste privé lu (CTA et musique réellement appliqués par clip). */
+  hasManifest: boolean;
+  pools: { brolls: string[]; ctas: string[]; musics: string[] };
+  inventory: { file: string; role: string; use: string }[];
+  transcription: { engine: string | null; files: number };
+  cutSilences: boolean;
+  clips: ClipAssembly[];
+}
+
+/** Action demandée à Clipio depuis la fiche d'un clip (relance ou réécriture du copy). */
+export type ClipAssistAction = { type: "restyle"; style: StyleId } | { type: "recopy" };
+
+/** Réponse de POST /api/clips/:id/assist : ce que Clipio a dit et changé. */
+export interface ClipAssistResult {
+  reply: string;
+  changed: boolean;
+  clip?: Clip;
+  action?: ClipAssistAction;
+}
 
 // ---------------------------------------------------------------------------
 // Campagnes : espace privé (brief + fichiers raw/, refs/, proofs/ dans Neon) — rien dans le dépôt public

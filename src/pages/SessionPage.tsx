@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Spinner, usePresence, useToast } from "../lib/ui";
-import type { CampaignDetail, Clip, Project, StyleId } from "../shared/types";
+import type { CampaignDetail, Clip, Project, ProjectAssembly, StyleId } from "../shared/types";
 import { ACTIVE_CLIP_STATUSES, PLATFORMS, STYLES, engineShort } from "../shared/types";
 import { VideoPlayer } from "../components/ui/video-player";
 import { ClipioMascot } from "../components/ClipioMascot";
 import { ClipioCompanion } from "../components/ClipioCompanion";
+import ClipTimeline from "../components/ClipTimeline";
+import AgentWorkflow from "../components/AgentWorkflow";
+import ClipioPanel from "../components/ClipioPanel";
 import {
   AlertTriangle,
   Check,
@@ -296,6 +299,9 @@ export default function SessionPage() {
   const [project, setProject] = useState<Project | null>(null);
   const [clips, setClips] = useState<Clip[]>([]);
   const [campaign, setCampaign] = useState<CampaignDetail | null>(null);
+  const [assembly, setAssembly] = useState<ProjectAssembly | null>(null);
+  const [assemblyStatus, setAssemblyStatus] = useState<"idle" | "loading" | "ready">("idle");
+  const assemblyStatusRef = useRef<"idle" | "loading" | "ready">("idle");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [selectedId, setSelectedId] = useState("");
@@ -316,6 +322,20 @@ export default function SessionPage() {
       setProject(res.project);
       setClips(res.clips);
       setLoadError("");
+      // Bande de montage : chargée dès le début (pools de la campagne), puis rafraîchie une fois le rendu terminé.
+      const finished = res.project.status === "done" || res.clips.some((c) => c.videoUrl);
+      if ((finished || assemblyStatusRef.current === "idle") && assemblyStatusRef.current !== "loading") {
+        assemblyStatusRef.current = "loading";
+        setAssemblyStatus("loading");
+        try {
+          const a = await api.projects.assembly(id);
+          setAssembly(a.assembly);
+        } catch {
+          // La bande de montage est optionnelle : la session reste utilisable sans elle.
+        }
+        assemblyStatusRef.current = "ready";
+        setAssemblyStatus("ready");
+      }
       const cid = res.project.campaignId;
       if (cid && campaignLoadedRef.current !== cid) {
         campaignLoadedRef.current = cid;
@@ -338,6 +358,9 @@ export default function SessionPage() {
     setProject(null);
     setClips([]);
     setCampaign(null);
+    setAssembly(null);
+    setAssemblyStatus("idle");
+    assemblyStatusRef.current = "idle";
     setSelectedId("");
     setLoadError("");
     setLoading(true);
@@ -405,6 +428,10 @@ export default function SessionPage() {
     } finally {
       setRetrying(false);
     }
+  }
+
+  function handleClipUpdated(updated: Clip) {
+    setClips((cur) => cur.map((c) => (c.id === updated.id ? { ...c, ...updated } : c)));
   }
 
   async function recopy() {
@@ -731,6 +758,8 @@ export default function SessionPage() {
                   </div>
                 )}
 
+                {selectedClip && <ClipioPanel key={selectedClip.id} clip={selectedClip} onUpdated={handleClipUpdated} />}
+
                 <div className="sess-actions">
                   <button
                     type="button"
@@ -749,23 +778,25 @@ export default function SessionPage() {
               </div>
             </div>
           )}
+          {clips.length > 0 && selectedClip && (
+            <div className="sess-visuals">
+              <ClipTimeline
+                clip={selectedClip}
+                assembly={assembly?.clips.find((c) => c.idx === selectedClip.idx) || null}
+                loading={!assembly && assemblyStatus !== "ready"}
+              />
+              <AgentWorkflow
+                project={project}
+                clips={clips}
+                assembly={assembly}
+                fileCount={campaign?.files?.length || 0}
+              />
+            </div>
+          )}
         </section>
       ) : (
         <section className="sess-flow" aria-label="Session en cours">
-          <ol className="sess-stepper">
-            {STAGES.map((s, i) => {
-              const state = i < stage ? "done" : i === stage ? "active" : "todo";
-              return (
-                <li key={s.key} className={`sess-step ${state}`}>
-                  <span className="sess-step-num">{state === "done" ? <Check size={14} /> : i + 1}</span>
-                  <span className="sess-step-text">
-                    <b>{s.label}</b>
-                    <small>{s.hint}</small>
-                  </span>
-                </li>
-              );
-            })}
-          </ol>
+          <AgentWorkflow project={project} clips={clips} assembly={assembly} fileCount={campaign?.files?.length || 0} />
 
           <div className="sess-stage-card">
             <div className="sess-stage-head">

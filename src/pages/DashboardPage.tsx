@@ -87,7 +87,7 @@ export default function DashboardPage() {
   const [platform, setPlatform] = useState<PlatformId>("tiktok");
   const [durationIdx, setDurationIdx] = useState(1);
   const [language, setLanguage] = useState("auto");
-  const [options, setOptions] = useState({ captions: true, hook: true, progress: true, watermark: true });
+  const [options, setOptions] = useState({ captions: true, hook: true, progress: false, watermark: false });
 
   // Agent Clipio (conversation multi-tours)
   const [plan, setPlan] = useState<AgentPlan | null>(null);
@@ -184,7 +184,7 @@ export default function DashboardPage() {
       const logo = await prepareLogoFile(a.file);
       setAttachments((prev) => prev.map((x) => (x.id === a.id ? { ...x, file: logo, kind: "photo" } : x)));
       setLogoFileId(a.id);
-      toast(`${logo.name} servira de logo (filigrane).`, "success");
+      toast(`${logo.name} servira de logo.`, "success");
     } catch (e) {
       toast((e as Error)?.message || "Logo illisible.", "error");
     }
@@ -869,7 +869,7 @@ export default function DashboardPage() {
                   <button
                     type="button"
                     className={`home-file-logo ${logoFileId === a.id ? "on" : ""}`}
-                    title="Définir cette image comme logo (filigrane)"
+                    title="Définir cette image comme logo"
                     onClick={() => void markAsLogo(a)}
                   >
                     {logoFileId === a.id ? "Logo ✓" : "Logo"}
@@ -1007,8 +1007,6 @@ export default function DashboardPage() {
                   [
                     ["captions", "Sous-titres animés"],
                     ["hook", "Accroche"],
-                    ["progress", "Barre de progression"],
-                    ["watermark", "Filigrane"],
                   ] as const
                 ).map(([key, label]) => (
                   <label key={key} className="home-check">

@@ -5,6 +5,7 @@ import App from "./App";
 import "./motion.css";
 import "./styles.css";
 import "./clipio.css";
+import "./studio-visuals.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

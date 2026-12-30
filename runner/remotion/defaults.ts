@@ -12,12 +12,11 @@ export const DEFAULT_PROPS: OverlayProps = {
     hl: "#d4ff3f",
     activeBg: "#d4ff3f",
     activeText: "#08090c",
-    bar: "#d4ff3f",
+    bar: null,
     skew: 0,
     shadeTop: 0.45,
     shadeBottom: 0.72,
     titleShadow: true,
-    watermark: "dark",
   },
   layout: "cover",
   title: {
@@ -38,6 +37,5 @@ export const DEFAULT_PROPS: OverlayProps = {
       ],
     },
   ],
-  options: { captions: true, hook: true, progress: true, watermark: true },
-  logoSrc: null,
+  options: { captions: true, hook: true },
 };

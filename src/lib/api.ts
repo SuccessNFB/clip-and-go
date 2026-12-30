@@ -16,10 +16,12 @@ import type {
   CampaignGenerateOptions,
   CampaignGeneration,
   Clip,
+  ClipAssistResult,
   ClipWithProject,
   DriveImportResult,
   DriveScan,
   Project,
+  ProjectAssembly,
   ProjectOptions,
   StatusInfo,
 } from "../shared/types";
@@ -104,6 +106,7 @@ export const api = {
     list: () => request<{ projects: Project[] }>("/api/projects"),
     create: (input: CreateProjectInput) => request<CreateProjectResponse>("/api/projects", { method: "POST", json: input }),
     get: (id: string) => request<ProjectDetail>(`/api/projects/${encodeURIComponent(id)}`),
+    assembly: (id: string) => request<{ assembly: ProjectAssembly }>(`/api/projects/${encodeURIComponent(id)}/assembly`),
     retry: (id: string) =>
       request<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}/retry`, {
         method: "POST",
@@ -160,6 +163,8 @@ export const api = {
     patch: (id: string, patch: Partial<Pick<Clip, "title" | "hook" | "caption" | "description" | "hashtags">>) =>
       request<{ clip: Clip }>(`/api/clips/${encodeURIComponent(id)}`, { method: "PATCH", json: patch }),
     remove: (id: string) => request<{ ok: boolean }>(`/api/clips/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    assist: (id: string, message: string) =>
+      request<ClipAssistResult>(`/api/clips/${encodeURIComponent(id)}/assist`, { method: "POST", json: { message } }),
   },
 
   campaigns: {

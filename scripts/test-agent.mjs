@@ -343,8 +343,7 @@ try {
     assert.equal(fallback.accent, resolveBrandTokens("clean", null).accent, "palette invalide → tokens d'origine");
   });
 
-  // --- Logo personnalisé : HyperFrames (HTML de composition) ---
-  const LOGO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lK3Q6wAAAABJRU5ErkJggg==";
+  // --- Clip propre : ni filigrane, ni barre de progression (même si un ancien brief les demandait) ---
   const comp = (extra = {}) =>
     buildCompositionHtml({
       duration: 5,
@@ -356,26 +355,20 @@ try {
       ...extra,
     });
 
-  await check("HyperFrames : logo personnalisé dans la pastille du filigrane (à la place de C&G)", () => {
-    const html = comp({ logoDataUrl: LOGO });
-    assert.ok(html.includes('class="wmLogo"'), "balise img.wmLogo présente");
-    assert.ok(html.includes(`src="${LOGO}"`), "data URL du logo présente");
-    assert.ok(html.includes("#wm .wmLogo"), "style du logo présent");
-    assert.ok(!html.includes('class="wmMark"'), "pastille texte remplacée par le logo");
+  await check("HyperFrames : aucun filigrane ni barre de progression (clip propre)", () => {
+    const html = comp({ logoDataUrl: "data:image/png;base64,AAAA" });
+    assert.ok(!html.includes('id="wm"'), "pas de filigrane");
+    assert.ok(!html.includes("wmText") && !html.includes("wmSub"), "pas de texte de marque incrusté");
+    assert.ok(!html.includes("wmMark") && !html.includes("wmLogo"), "pas de pastille logo");
+    assert.ok(!html.includes('id="progress"') && !html.includes("progFill"), "pas de barre de progression");
   });
 
-  await check("HyperFrames : sans logo, la pastille C&G reste ; filigrane coupé, ni logo ni pastille", () => {
-    const plain = comp();
-    assert.ok(plain.includes('class="wmMark"'));
-    assert.match(plain, /C&amp;G/);
-    assert.ok(!plain.includes('class="wmLogo"'));
-    const noWm = comp({ logoDataUrl: LOGO, options: { captions: true, hook: true, progress: true, watermark: false } });
-    assert.ok(!noWm.includes('id="wm"'));
-    assert.ok(!noWm.includes('class="wmLogo"'));
-    assert.ok(!noWm.includes('class="wmMark"'));
+  await check("HyperFrames : style neon sans barre verte sous le titre", () => {
+    const html = comp({ options: { captions: true, hook: true } });
+    assert.ok(html.includes("#titleBar{display:none;}"), "barre du titre retirée pour neon");
   });
 
-  // --- Logo personnalisé : FFmpeg/ASS (script réellement rendu par libass) ---
+  // --- FFmpeg/ASS : script réellement rendu par libass, sans filigrane ---
   const assFor = (extra = {}) =>
     buildAss({
       duration: 5,
@@ -383,39 +376,16 @@ try {
       groups: [],
       options: { captions: true, hook: true, progress: true, watermark: true },
       styleId: "neon",
-      logoTop: 46,
       ...extra,
     });
 
-  await check("FFmpeg/ASS : pastille filigrane + pastille blanche pour le logo personnalisé", () => {
-    const ass = assFor({ logoDataUrl: LOGO });
-    assert.ok(ass.includes("Style: Wm,"), "style filigrane présent");
-    assert.ok(ass.includes("CLIP & GO"), "texte de marque présent");
-    assert.ok(ass.includes("by SuccessNFB"), "signature présente");
-    assert.ok(ass.includes("\\pos(62,54)"), "pastille blanche du logo à la position attendue");
-    assert.ok(ass.includes("\\pos(109,72)"), "texte aligné après le logo");
-    assert.ok(!ass.includes("C&G"), "pastille C&G remplacée par le logo");
-  });
-
-  await check("FFmpeg/ASS : sans logo, pastille C&G ; filigrane coupé quand l'option est désactivée", () => {
-    const plain = assFor();
-    assert.ok(plain.includes("CLIP & GO"));
-    assert.ok(plain.includes("C&G"), "pastille C&G présente");
-    assert.ok(plain.includes("\\pos(62,56)"), "pastille C&G à la position attendue");
-    const cover = assFor({ logoTop: 64, logoDataUrl: LOGO });
-    assert.ok(cover.includes("\\pos(62,72)"), "position adaptée au layout cover");
-    const noWm = assFor({ logoDataUrl: LOGO, options: { captions: true, hook: true, progress: true, watermark: false } });
-    assert.ok(!noWm.includes("CLIP & GO"));
-    assert.ok(!noWm.includes("by SuccessNFB"));
-    assert.ok(!noWm.includes("Style: Wm,"));
-    assert.ok(!noWm.includes("\\p1"), "aucune pastille dessinée sans filigrane");
-  });
-
-  await check("FFmpeg/ASS : logo invalide → pastille C&G, pas de pastille blanche vide", () => {
-    const ass = assFor({ logoDataUrl: "data:image/png;base64," });
-    assert.ok(ass.includes("C&G"));
-    assert.ok(ass.includes("CLIP & GO"));
-    assert.ok(!ass.includes("\\pos(62,54)"), "pas de pastille blanche vide");
+  await check("FFmpeg/ASS : aucun filigrane dans le script de sous-titres", () => {
+    const ass = assFor({ logoDataUrl: "data:image/png;base64,AAAA" });
+    assert.ok(ass.includes("Style: Title,"), "style du titre présent");
+    assert.ok(!ass.includes("CLIP & GO"), "pas de texte de marque");
+    assert.ok(!ass.includes("by SuccessNFB"), "pas de signature");
+    assert.ok(!ass.includes("Style: Wm,"), "pas de style filigrane");
+    assert.ok(!ass.includes("\\p1"), "aucune pastille dessinée");
   });
 } finally {
   await rm(dir, { recursive: true, force: true });

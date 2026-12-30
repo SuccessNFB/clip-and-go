@@ -195,7 +195,7 @@ export default function BriefFields({
 
       <div className="two-col">
         <div className="field brief-logo-field">
-          <span>Logo / filigrane (optionnel)</span>
+          <span>Image de marque (optionnelle)</span>
           <input
             ref={logoInput}
             type="file"
@@ -210,7 +210,7 @@ export default function BriefFields({
             className={`cf-logo-drop ${logoOver ? "over" : ""} ${logoBusy ? "busy" : ""}`}
             role="button"
             tabIndex={0}
-            aria-label="Déposer une image logo"
+            aria-label="Déposer une image de marque"
             onClick={() => !logoBusy && logoInput.current?.click()}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -254,8 +254,8 @@ export default function BriefFields({
               <>
                 <span className="cf-logo-ico">{logoBusy ? <Icon name="refresh" size={17} /> : <Icon name="image" size={17} />}</span>
                 <div className="cf-logo-copy">
-                  <b>{logoBusy ? "Préparation du logo…" : "Déposer une image logo"}</b>
-                  <span>PNG, JPG ou WEBP — redimensionnée et compressée automatiquement (≤ 600 Ko).</span>
+                  <b>{logoBusy ? "Préparation de l'image…" : "Déposer une image de marque"}</b>
+                  <span>PNG, JPG ou WEBP — gardée dans le projet comme référence de marque, jamais incrustée : les clips sortent propres, sans filigrane.</span>
                 </div>
               </>
             )}

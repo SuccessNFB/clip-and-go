@@ -3,13 +3,12 @@
 // Rendu SEUL sur fond transparent (PNG + alpha), en 2160×3840 (scale 2, qualité
 // graphique 4K) puis réduit en 1080×1920 et composé sur la vidéo par FFmpeg.
 // Tout est piloté par l'image (aucun aléatoire, aucune IA) : titre cinétique mot par
-// mot, sous-titres karaoké avec ressort sur le mot actif, motifs de marque par style,
-// filigrane (logo de campagne si fourni), barre de progression.
+// mot, sous-titres karaoké avec ressort sur le mot actif, motifs de marque par style.
+// Clip propre : aucun filigrane, aucune barre de progression.
 
 import React, { useEffect, useState } from "react";
 import {
   AbsoluteFill,
-  Img,
   continueRender,
   delayRender,
   interpolate,
@@ -51,8 +50,8 @@ function withAlpha(hex: string, alpha: number) {
 
 function metrics(layout: LayoutId) {
   return layout === "cover"
-    ? { titleTop: 176, captionsBottom: 430, wmTop: 64, ruleY: 116 }
-    : { titleTop: 118, captionsBottom: 330, wmTop: 46, ruleY: 102 };
+    ? { titleTop: 176, captionsBottom: 430, ruleY: 116 }
+    : { titleTop: 118, captionsBottom: 330, ruleY: 102 };
 }
 
 /** Charge Anton + Inter avant la première capture (sinon la 1re image est en police de secours). */
@@ -89,86 +88,6 @@ html,body,#remotion-root{margin:0;padding:0;background:transparent !important;}
 );
 
 // ---------------------------------------------------------------------------
-// Filigrane de marque (logo de campagne si fourni dans raw/)
-// ---------------------------------------------------------------------------
-
-const Watermark: React.FC<{ tokens: ThemeTokens; top: number; logoSrc?: string | null; fps: number }> = ({
-  tokens,
-  top,
-  logoSrc,
-  fps,
-}) => {
-  const frame = useCurrentFrame();
-  const t = frame / fps;
-  const enter = easeOutCubic(t / 0.45);
-  const dark = tokens.watermark !== "cream";
-  const bg = dark ? "rgba(8,9,12,0.68)" : "rgba(21,19,15,0.88)";
-  const fg = dark ? "#ffffff" : "#f4ead8";
-  const markFg = dark ? tokens.onAccent || "#08090c" : tokens.onAccent || "#ffffff";
-  return (
-    <div
-      style={{
-        position: "absolute",
-        top,
-        left: 54,
-        display: "flex",
-        alignItems: "center",
-        gap: 11,
-        padding: "8px 18px 8px 8px",
-        borderRadius: 999,
-        background: bg,
-        color: fg,
-        fontFamily: sans,
-        fontWeight: 800,
-        fontSize: 21,
-        letterSpacing: 0.6,
-        lineHeight: 1,
-        zIndex: 40,
-        opacity: enter,
-        transform: `translateX(${((1 - enter) * -84).toFixed(2)}px)`,
-        boxShadow: "0 10px 30px rgba(0,0,0,.28)",
-        border: "1.5px solid rgba(255,255,255,.12)",
-      }}
-    >
-      {logoSrc ? (
-        <Img
-          src={logoSrc}
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: 999,
-            objectFit: "contain",
-            background: "#ffffff",
-            padding: 2,
-            display: "block",
-          }}
-        />
-      ) : (
-        <span
-          style={{
-            display: "inline-block",
-            padding: "7px 11px",
-            borderRadius: 999,
-            fontSize: 18,
-            letterSpacing: 0.4,
-            background: tokens.accent,
-            color: markFg,
-          }}
-        >
-          C&amp;G
-        </span>
-      )}
-      <span style={{ display: "inline-flex", alignItems: "baseline", whiteSpace: "nowrap" }}>
-        CLIP &amp; GO{" "}
-        <em style={{ fontStyle: "normal", fontWeight: 600, opacity: 0.74, fontSize: 17, marginLeft: 5 }}>
-          by SuccessNFB
-        </em>
-      </span>
-    </div>
-  );
-};
-
-// ---------------------------------------------------------------------------
 // Motifs de marque animés, propres à chaque style (rien de générique)
 // ---------------------------------------------------------------------------
 
@@ -203,63 +122,8 @@ const StyleAccents: React.FC<{
   );
 
   if (styleId === "neon") {
-    return (
-      <>
-        {/* Rail néon vertical dans la marge droite + losange lumineux qui tourne */}
-        <div
-          style={{
-            position: "absolute",
-            right: 28,
-            top: 252,
-            width: 8,
-            height: interpolate(enter, [0, 1], [0, 430], CLAMP),
-            borderRadius: 8,
-            background: tokens.accent,
-            boxShadow: `0 0 26px ${tokens.accent}`,
-          }}
-        />
-        <div
-          style={{
-            position: "absolute",
-            right: 44,
-            top: 252,
-            width: 3,
-            height: interpolate(enter, [0, 1], [0, 270], CLAMP),
-            borderRadius: 8,
-            background: "rgba(255,255,255,.55)",
-          }}
-        />
-        <div
-          style={{
-            position: "absolute",
-            right: 22,
-            top: 168,
-            width: 22,
-            height: 22,
-            borderRadius: 6,
-            background: tokens.accent,
-            boxShadow: `0 0 30px ${tokens.accent}`,
-            transform: `rotate(${(frame * 1.1).toFixed(1)}deg) scale(${(0.6 + 0.4 * enter).toFixed(3)})`,
-            opacity: enter,
-          }}
-        />
-        {/* Second éclat néon en bas à gauche, au-dessus de la barre de progression */}
-        <div
-          style={{
-            position: "absolute",
-            left: 28,
-            bottom: 128,
-            width: 8,
-            height: interpolate(enter, [0, 1], [0, 150], CLAMP),
-            borderRadius: 8,
-            background: tokens.accent,
-            opacity: 0.75,
-            boxShadow: `0 0 22px ${tokens.accent}`,
-          }}
-        />
-        {sweep}
-      </>
-    );
+    // Style épuré : aucun décor latéral ni barre verte (le clip reste propre).
+    return null;
   }
 
   if (styleId === "clean") {
@@ -761,47 +625,6 @@ const Captions: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
-// Barre de progression (accent + tête lumineuse)
-// ---------------------------------------------------------------------------
-
-const Progress: React.FC<{ accent: string; fps: number; duration: number }> = ({ accent, fps, duration }) => {
-  const frame = useCurrentFrame();
-  const total = Math.max(1, Math.round(duration * fps) - 1);
-  const p = Math.max(0, Math.min(1, frame / total));
-  const enter = easeOutCubic(frame / 10);
-  const pct = `${(p * 100).toFixed(2)}%`;
-  return (
-    <div
-      style={{
-        position: "absolute",
-        left: 0,
-        right: 0,
-        bottom: 0,
-        height: 12,
-        background: "rgba(255,255,255,.18)",
-        zIndex: 60,
-        opacity: enter,
-        overflow: "hidden",
-      }}
-    >
-      <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: pct, background: accent, boxShadow: `0 0 18px ${accent}` }}>
-        <div
-          style={{
-            position: "absolute",
-            right: 0,
-            top: 0,
-            bottom: 0,
-            width: 5,
-            background: "#ffffff",
-            opacity: 0.85,
-          }}
-        />
-      </div>
-    </div>
-  );
-};
-
-// ---------------------------------------------------------------------------
 // Composition complète
 // ---------------------------------------------------------------------------
 
@@ -812,15 +635,12 @@ export const ClipOverlay: React.FC<OverlayProps> = (props) => {
   const tokens = props.tokens;
   const styleId: StyleId = props.styleId || "neon";
   const layout: LayoutId = props.layout === "cover" ? "cover" : "blur";
-  const m = metrics(layout);
   const duration = Math.max(0.2, Number(props.duration) || 1);
   const options = props.options || {};
   const groups = Array.isArray(props.groups) ? props.groups : [];
   const title: TitleData = props.title || { fontSize: 96, lines: [] };
   const showTitle = options.hook !== false && title.lines.length > 0;
   const showCaptions = options.captions !== false && groups.length > 0;
-  const showProgress = options.progress !== false;
-  const showWatermark = options.watermark !== false;
   // Fondu de sortie très court sur l'habillage à la toute fin (la vidéo continue, elle).
   const endFade = clamp01((duration - frame / fps) / 0.12);
 
@@ -834,10 +654,8 @@ export const ClipOverlay: React.FC<OverlayProps> = (props) => {
         }}
       />
       <StyleAccents styleId={styleId} tokens={tokens} fps={fps} layout={layout} />
-      {showWatermark ? <Watermark tokens={tokens} top={m.wmTop} logoSrc={props.logoSrc} fps={fps} /> : null}
       {showTitle ? <Title title={title} tokens={tokens} styleId={styleId} layout={layout} fps={fps} duration={duration} /> : null}
       {showCaptions ? <Captions groups={groups} tokens={tokens} layout={layout} fps={fps} /> : null}
-      {showProgress ? <Progress accent={tokens.accent} fps={fps} duration={duration} /> : null}
     </AbsoluteFill>
   );
 };

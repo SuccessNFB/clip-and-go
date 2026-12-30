@@ -628,8 +628,9 @@ export async function createCampaignGeneration(
   const options = {
     captions: briefOpts?.captions !== false,
     hook: briefOpts?.hook !== false,
-    progress: briefOpts?.progress !== false,
-    watermark: briefOpts?.watermark !== false,
+    // Clip propre : filigrane et barre de progression retirés du rendu.
+    progress: false,
+    watermark: false,
     strict: strictBrief,
     // Voix-off IA retirée : l'audio reste celui du rush.
     voiceover: false,

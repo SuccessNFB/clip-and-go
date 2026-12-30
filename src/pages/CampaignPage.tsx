@@ -279,7 +279,7 @@ export default function CampaignPage() {
     try {
       await api.campaigns.update(id, { logo: "" });
       setForm((prev) => (prev ? { ...prev, logo: "" } : prev));
-      toast("Logo retiré : le filigrane CLIP & GO sera utilisé.", "success");
+      toast("Logo retiré.", "success");
       await load();
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Logo impossible.", "error");
@@ -684,7 +684,7 @@ export default function CampaignPage() {
                 </h2>
                 <p>
                   Rangez ici vos vidéos (rushes, captures de stream), votre musique et vos images. Chaque vidéo devient un
-                  ou plusieurs clips sous-titrés. Une image peut servir de logo (filigrane) : elle ne devient pas un clip.
+                  ou plusieurs clips sous-titrés. Une image peut servir de logo : elle ne devient pas un clip (les clips sortent sans filigrane).
                   Les briefs en fichier (.txt, .md, .pdf, .docx) vont dans « Briefs & références ».
                 </p>
               </div>
@@ -776,7 +776,7 @@ export default function CampaignPage() {
                           <div className="cf-file-main">
                             <b title={f.name}>
                               {f.name}
-                              {isLogo ? " · logo (filigrane)" : ""}
+                              {isLogo ? " · logo" : ""}
                             </b>
                             <span>
                               {formatBytes(f.size)} ·{" "}
@@ -792,7 +792,7 @@ export default function CampaignPage() {
                                   className="btn btn-ghost btn-xs logo-on"
                                   onClick={() => void clearLogo()}
                                   disabled={genActive || busy === "logo-clear"}
-                                  title="Retirer le logo (filigrane CLIP & GO)"
+                                  title="Retirer le logo"
                                 >
                                   Logo ✓
                                 </button>
@@ -802,7 +802,7 @@ export default function CampaignPage() {
                                   className="btn btn-ghost btn-xs"
                                   onClick={() => void defineLogo(f)}
                                   disabled={genActive || Boolean(busy)}
-                                  title="Définir cette image comme logo (filigrane)"
+                                  title="Définir cette image comme logo"
                                 >
                                   {busy === `logo-${f.id}` ? "…" : "Définir logo"}
                                 </button>
