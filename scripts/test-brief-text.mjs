@@ -135,6 +135,27 @@ try {
     }
   });
 
+  await check("PDF : refus immédiat au-delà de 25 Mo, sans aucun envoi", async () => {
+    const calls = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init = {}) => {
+      calls.push(String(url));
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const big = new File([new Uint8Array(4)], "enorme.pdf");
+      Object.defineProperty(big, "size", { value: 26 * 1024 * 1024 });
+      await assert.rejects(() => mod.extractBriefText(big), /PDF trop lourd \(25 Mo maximum\)/);
+      assert.equal(calls.length, 0, "aucune requête pour un PDF trop lourd");
+      const errors = [];
+      const res = await mod.addBriefFilesToNotes("Base", [{ file: big }], (label, err) => errors.push(`${label}: ${err.message}`));
+      assert.equal(res.added, 0);
+      assert.deepEqual(errors, ["enorme.pdf: PDF trop lourd (25 Mo maximum)"]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
   await check("PDF : erreur du serveur remontée et morceaux nettoyés", async () => {
     const calls = [];
     const origFetch = globalThis.fetch;

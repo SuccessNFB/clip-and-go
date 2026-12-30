@@ -2092,6 +2092,12 @@ async function resolveDriveSize(entry, fetchImpl = fetch) {
   const buf = await res.arrayBuffer();
   return buf.byteLength;
 }
+var BriefTextError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "BriefTextError";
+  }
+};
 function cleanupText(raw) {
   const control = new RegExp("[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f]", "g");
   return raw.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").replace(control, "").split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
@@ -2108,10 +2114,10 @@ async function extractDocxBytes(bytes) {
       filter: (f) => f.name === "word/document.xml" && f.originalSize <= 8 * 1024 * 1024
     });
   } catch {
-    throw new Error("DOCX illisible ou corrompu");
+    throw new BriefTextError("DOCX illisible ou corrompu");
   }
   const xmlBytes = entries["word/document.xml"];
-  if (!xmlBytes) throw new Error("DOCX sans texte lisible");
+  if (!xmlBytes) throw new BriefTextError("DOCX sans texte lisible");
   const xml = strFromU8(xmlBytes);
   const parts = [];
   const re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:(?:br|cr)\b[^>]*\/>|<\/w:p>/g;
@@ -2131,8 +2137,8 @@ async function extractPdfBytes(bytes) {
     doc = await task.promise;
   } catch (e) {
     await task.destroy?.().catch(() => void 0);
-    if (e?.name === "PasswordException") throw new Error("PDF prot\xE9g\xE9 par mot de passe");
-    throw new Error("PDF illisible ou corrompu");
+    if (e?.name === "PasswordException") throw new BriefTextError("PDF prot\xE9g\xE9 par mot de passe");
+    throw new BriefTextError("PDF illisible ou corrompu");
   }
   try {
     const pages = [];
@@ -2170,7 +2176,7 @@ async function extractBriefBytes(name, bytes) {
   }
   if (/\.pdf$/.test(lower)) {
     const text = await extractPdfBytes(bytes);
-    if (!text) throw new Error("aucun texte d\xE9tect\xE9 (PDF scann\xE9 ?)");
+    if (!text) throw new BriefTextError("aucun texte d\xE9tect\xE9 (PDF scann\xE9 ?)");
     return text.slice(0, 12e3);
   }
   return "";
@@ -5864,6 +5870,77 @@ ${projectTitle}` : title;
   return { ok: false, configured: true, error: msg.error || video.error || "envoi Telegram impossible" };
 }
 
+// src/worker/briefPdf.ts
+var PDF_BRIEF_MAX_BYTES = 25 * 1024 * 1024;
+var PDF_BRIEF_MAX_CHUNKS = 9;
+var PDF_BRIEF_CHUNK_MAX = 4 * 1024 * 1024;
+var pdfBriefChunkKey = (uploadId, index) => `briefpdf/${uploadId}/${index}`;
+var validPdfUploadId = (v) => /^[a-z0-9]{12,40}$/i.test(v);
+async function deletePdfBriefChunks(env, uploadId, count) {
+  const n = Math.max(1, Math.min(count, PDF_BRIEF_MAX_CHUNKS));
+  await Promise.all(
+    Array.from({ length: n }, (_, i) => env.UPLOADS.delete(pdfBriefChunkKey(uploadId, i)).catch(() => void 0))
+  );
+}
+function registerBriefPdfRoutes(app2) {
+  app2.put("/api/briefs/pdf/:uploadId/chunks/:index", async (c) => {
+    const uploadId = c.req.param("uploadId");
+    if (!validPdfUploadId(uploadId)) return error("Envoi PDF invalide.", 400);
+    const rawIndex = c.req.param("index");
+    if (!/^\d{1,2}$/.test(rawIndex)) return error("Morceau PDF invalide.", 400);
+    const index = Number(rawIndex);
+    if (index < 0 || index >= PDF_BRIEF_MAX_CHUNKS) return error("Morceau PDF invalide.", 400);
+    const buf = await c.req.arrayBuffer();
+    if (buf.byteLength < 1) return error("Morceau PDF vide.", 400);
+    if (buf.byteLength > PDF_BRIEF_CHUNK_MAX) return error("Morceau PDF trop lourd.", 413);
+    await c.env.UPLOADS.put(pdfBriefChunkKey(uploadId, index), buf, { expirationTtl: 3600 });
+    return json({ ok: true });
+  });
+  app2.post("/api/briefs/pdf/complete", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const uploadId = str(body.uploadId);
+    const count = Number(body.count);
+    const name = str(body.name).trim().slice(0, 200) || "brief.pdf";
+    if (!validPdfUploadId(uploadId) || !Number.isInteger(count) || count < 1 || count > PDF_BRIEF_MAX_CHUNKS) {
+      return error("Envoi PDF invalide.", 400);
+    }
+    try {
+      const parts = [];
+      let total = 0;
+      for (let i = 0; i < count; i++) {
+        const buf = await c.env.UPLOADS.get(pdfBriefChunkKey(uploadId, i), "arrayBuffer");
+        if (!buf) return error("Envoi du PDF incomplet. R\xE9essayez.", 400);
+        const u8 = new Uint8Array(buf);
+        total += u8.byteLength;
+        if (total > PDF_BRIEF_MAX_BYTES) return error("PDF trop lourd (25 Mo maximum).", 400);
+        parts.push(u8);
+      }
+      const bytes = new Uint8Array(total);
+      let off = 0;
+      for (const p of parts) {
+        bytes.set(p, off);
+        off += p.byteLength;
+      }
+      const fileName = /\.pdf$/i.test(name) ? name : `${name}.pdf`;
+      const text = await extractBriefBytes(fileName, bytes);
+      return json({ text: String(text || "") });
+    } catch (e) {
+      if (e instanceof BriefTextError) return error(e.message, 400);
+      console.error("extraction brief PDF", e);
+      return error("Extraction du PDF impossible.", 500);
+    } finally {
+      await deletePdfBriefChunks(c.env, uploadId, count);
+    }
+  });
+  app2.delete("/api/briefs/pdf/:uploadId", async (c) => {
+    const uploadId = c.req.param("uploadId");
+    if (!validPdfUploadId(uploadId)) return json({ ok: true });
+    const count = int(c.req.query("count"), PDF_BRIEF_MAX_CHUNKS, 1, PDF_BRIEF_MAX_CHUNKS);
+    await deletePdfBriefChunks(c.env, uploadId, count);
+    return json({ ok: true });
+  });
+}
+
 // src/worker/constants.ts
 var RUNNER_STATUSES = ["claimed", "downloading", "transcribing", "analyzing", "rendering"];
 var ACTIVE_STATUSES = ["queued", ...RUNNER_STATUSES];
@@ -8966,73 +9043,7 @@ app.post("/api/auth/logout", async (c) => {
   return res;
 });
 app.get("/api/auth/me", async (c) => json({ authed: await authed(c), appName: c.env.APP_NAME }));
-var PDF_BRIEF_MAX_CHUNKS = 64;
-var PDF_BRIEF_CHUNK_MAX = 4 * 1024 * 1024;
-var PDF_BRIEF_MAX_BYTES = 25 * 1024 * 1024;
-var pdfBriefChunkKey = (uploadId, index) => `briefpdf/${uploadId}/${index}`;
-var validPdfUploadId = (v) => /^[a-z0-9]{12,40}$/i.test(v);
-async function deletePdfBriefChunks(env, uploadId, count) {
-  const n = Math.max(1, Math.min(count, PDF_BRIEF_MAX_CHUNKS));
-  await Promise.all(
-    Array.from({ length: n }, (_, i) => env.UPLOADS.delete(pdfBriefChunkKey(uploadId, i)).catch(() => void 0))
-  );
-}
-app.put("/api/briefs/pdf/:uploadId/chunks/:index", async (c) => {
-  const uploadId = c.req.param("uploadId");
-  if (!validPdfUploadId(uploadId)) return error("Envoi PDF invalide.", 400);
-  const rawIndex = c.req.param("index");
-  if (!/^\d{1,2}$/.test(rawIndex)) return error("Morceau PDF invalide.", 400);
-  const index = Number(rawIndex);
-  if (index < 0 || index >= PDF_BRIEF_MAX_CHUNKS) return error("Morceau PDF invalide.", 400);
-  const buf = await c.req.arrayBuffer();
-  if (buf.byteLength < 1) return error("Morceau PDF vide.", 400);
-  if (buf.byteLength > PDF_BRIEF_CHUNK_MAX) return error("Morceau PDF trop lourd.", 413);
-  await c.env.UPLOADS.put(pdfBriefChunkKey(uploadId, index), buf, { expirationTtl: 3600 });
-  return json({ ok: true });
-});
-app.post("/api/briefs/pdf/complete", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const uploadId = str(body.uploadId);
-  const count = Number(body.count);
-  const name = str(body.name).trim().slice(0, 200) || "brief.pdf";
-  if (!validPdfUploadId(uploadId) || !Number.isInteger(count) || count < 1 || count > PDF_BRIEF_MAX_CHUNKS) {
-    return error("Envoi PDF invalide.", 400);
-  }
-  try {
-    const parts = [];
-    let total = 0;
-    for (let i = 0; i < count; i++) {
-      const buf = await c.env.UPLOADS.get(pdfBriefChunkKey(uploadId, i), "arrayBuffer");
-      if (!buf) return error("Envoi du PDF incomplet. R\xE9essayez.", 400);
-      const u8 = new Uint8Array(buf);
-      total += u8.byteLength;
-      if (total > PDF_BRIEF_MAX_BYTES) return error("PDF trop lourd (25 Mo maximum).", 400);
-      parts.push(u8);
-    }
-    const bytes = new Uint8Array(total);
-    let off = 0;
-    for (const p of parts) {
-      bytes.set(p, off);
-      off += p.byteLength;
-    }
-    const fileName = /\.pdf$/i.test(name) ? name : `${name}.pdf`;
-    const text = await extractBriefBytes(fileName, bytes);
-    return json({ text: String(text || "").slice(0, 12e3) });
-  } catch (e) {
-    const message = str(e?.message) || "PDF illisible ou corrompu";
-    if (/mot de passe|illisible|corrompu|aucun texte/i.test(message)) return error(message, 400);
-    return error("Extraction du PDF impossible.", 500);
-  } finally {
-    await deletePdfBriefChunks(c.env, uploadId, count);
-  }
-});
-app.delete("/api/briefs/pdf/:uploadId", async (c) => {
-  const uploadId = c.req.param("uploadId");
-  if (!validPdfUploadId(uploadId)) return json({ ok: true });
-  const count = int(c.req.query("count"), PDF_BRIEF_MAX_CHUNKS, 1, PDF_BRIEF_MAX_CHUNKS);
-  await deletePdfBriefChunks(c.env, uploadId, count);
-  return json({ ok: true });
-});
+registerBriefPdfRoutes(app);
 app.get("/api/projects", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT p.*, (SELECT COUNT(*) FROM clips c WHERE c.project_id = p.id AND c.video_url IS NOT NULL) AS clips_count

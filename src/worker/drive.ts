@@ -582,6 +582,14 @@ export async function resolveDriveSize(entry: DriveEntry, fetchImpl: typeof fetc
 // Extraction du texte des briefs (côté serveur)
 // ---------------------------------------------------------------------------
 
+/** Erreur d'extraction d'un brief : le message est lisible tel quel par l'utilisateur (400 côté API). */
+export class BriefTextError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "BriefTextError";
+  }
+}
+
 function cleanupText(raw: string): string {
   const control = new RegExp("[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f]", "g");
   return raw
@@ -615,10 +623,10 @@ async function extractDocxBytes(bytes: Uint8Array): Promise<string> {
       filter: (f) => f.name === "word/document.xml" && f.originalSize <= 8 * 1024 * 1024,
     });
   } catch {
-    throw new Error("DOCX illisible ou corrompu");
+    throw new BriefTextError("DOCX illisible ou corrompu");
   }
   const xmlBytes = entries["word/document.xml"];
-  if (!xmlBytes) throw new Error("DOCX sans texte lisible");
+  if (!xmlBytes) throw new BriefTextError("DOCX sans texte lisible");
   const xml = strFromU8(xmlBytes);
   const parts: string[] = [];
   const re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:(?:br|cr)\b[^>]*\/>|<\/w:p>/g;
@@ -641,8 +649,8 @@ async function extractPdfBytes(bytes: Uint8Array): Promise<string> {
     doc = await task.promise;
   } catch (e) {
     await task.destroy?.().catch(() => undefined);
-    if ((e as { name?: string })?.name === "PasswordException") throw new Error("PDF protégé par mot de passe");
-    throw new Error("PDF illisible ou corrompu");
+    if ((e as { name?: string })?.name === "PasswordException") throw new BriefTextError("PDF protégé par mot de passe");
+    throw new BriefTextError("PDF illisible ou corrompu");
   }
   try {
     const pages: string[] = [];
@@ -682,7 +690,7 @@ export async function extractBriefBytes(name: string, bytes: Uint8Array): Promis
   }
   if (/\.pdf$/.test(lower)) {
     const text = await extractPdfBytes(bytes);
-    if (!text) throw new Error("aucun texte détecté (PDF scanné ?)");
+    if (!text) throw new BriefTextError("aucun texte détecté (PDF scanné ?)");
     return text.slice(0, 12000);
   }
   return "";

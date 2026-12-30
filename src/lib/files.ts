@@ -76,6 +76,8 @@ export async function extractDocxText(file: File): Promise<string> {
 
 /** Taille d'un morceau de PDF envoyé à l'API (sous la limite de 4,5 Mo d'une requête Vercel). */
 const PDF_CHUNK_BYTES = 3 * 1024 * 1024;
+/** Limite serveur d'un brief PDF (25 Mo, comme les briefs déposés dans la campagne). */
+const PDF_MAX_BYTES = 25 * 1024 * 1024;
 
 /** Identifiant d'envoi aléatoire pour regrouper les morceaux d'un même PDF. */
 function pdfUploadId(): string {
@@ -92,6 +94,7 @@ function pdfUploadId(): string {
 export async function extractPdfText(file: File): Promise<string> {
   const size = file.size;
   if (!size) throw new Error("PDF illisible ou corrompu");
+  if (size > PDF_MAX_BYTES) throw new Error("PDF trop lourd (25 Mo maximum)");
   const uploadId = pdfUploadId();
   const count = Math.max(1, Math.ceil(size / PDF_CHUNK_BYTES));
   let sent = false;
