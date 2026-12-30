@@ -7586,7 +7586,8 @@ async function pushNotification(env, input) {
 ${input.body}
 
 \u2014 CLIP & GO`;
-  return deliverNotification(env, settings, note, { subject: `${input.title} \u2014 CLIP & GO`, text, html });
+  const subject = /— CLIP & GO$/.test(input.title) ? input.title : `${input.title} \u2014 CLIP & GO`;
+  return deliverNotification(env, settings, note, { subject, text, html });
 }
 async function sendTestNotification(env) {
   const settings = await getSettings(env);

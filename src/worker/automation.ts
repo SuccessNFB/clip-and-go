@@ -257,7 +257,8 @@ export async function pushNotification(
     { heading: "Détail", lines },
   ]);
   const text = `${input.title}\n\n${input.body}\n\n— CLIP & GO`;
-  return deliverNotification(env, settings, note, { subject: `${input.title} — CLIP & GO`, text, html });
+  const subject = /— CLIP & GO$/.test(input.title) ? input.title : `${input.title} — CLIP & GO`;
+  return deliverNotification(env, settings, note, { subject, text, html });
 }
 
 export async function sendTestNotification(env: Bindings): Promise<AutomationNotification> {
