@@ -10,6 +10,8 @@ import { ClipioCompanion } from "../components/ClipioCompanion";
 import ClipTimeline from "../components/ClipTimeline";
 import AgentWorkflow from "../components/AgentWorkflow";
 import ClipioPanel from "../components/ClipioPanel";
+import { capitalizeCopy } from "../lib/copyText";
+import "../components/clip-workspace.css";
 import {
   AlertTriangle,
   Check,
@@ -312,6 +314,18 @@ export default function SessionPage() {
   const [restyling, setRestyling] = useState<StyleId | null>(null);
   const [recopying, setRecopying] = useState(false);
   const [copyFlash, setCopyFlash] = useState(false);
+  const [clipProgress, setClipProgress] = useState(0);
+  const [seekRequest, setSeekRequest] = useState<{ pct: number; id: number } | null>(null);
+  const seekIdRef = useRef(0);
+  const handleClipProgress = useCallback((pct: number) => {
+    setClipProgress(Math.max(0, Math.min(1, (Number.isFinite(pct) ? pct : 0) / 100)));
+  }, []);
+  const seekClipFraction = useCallback((fraction: number) => {
+    const f = Math.max(0, Math.min(1, fraction));
+    setClipProgress(f);
+    seekIdRef.current += 1;
+    setSeekRequest({ pct: f * 100, id: seekIdRef.current });
+  }, []);
 
   const campaignLoadedRef = useRef<string | null>(null);
 
@@ -399,6 +413,13 @@ export default function SessionPage() {
   }, [done, clips]);
 
   const selectedClip = useMemo(() => clips.find((c) => c.id === selectedId) || clips[0] || null, [clips, selectedId]);
+  const clipTitle = selectedClip ? capitalizeCopy(selectedClip.title) : "";
+  const clipHook = selectedClip ? capitalizeCopy(selectedClip.hook) : "";
+  const clipCaption = selectedClip ? capitalizeCopy(selectedClip.caption || selectedClip.description) : "";
+  useEffect(() => {
+    setClipProgress(0);
+    setSeekRequest(null);
+  }, [selectedClip?.id]);
   // Style affiché pour cette session = celui du projet rendu (pas le style actuel de la campagne,
   // qui change après un « Changer de style »).
   const currentStyleId = (project?.style || campaign?.campaign.brief.style || "neon") as StyleId;
@@ -528,6 +549,7 @@ export default function SessionPage() {
   }
 
   const statusWord = done ? "Terminée" : project.status === "error" ? "Erreur" : "En cours";
+  const thresholdStage = /^Aucun clip au-dessus/i.test(project.stage || "") ? project.stage : "";
 
   return (
     <div className="sess">
@@ -618,23 +640,21 @@ export default function SessionPage() {
           {stylesPanel}
         </>
       ) : done ? (
-        <section className="sess-results" aria-label="Clips prêts">
-          <div className="sess-done-head">
-            <span className="sess-done-badge">
-              <Check size={15} /> Session terminée
-            </span>
-            <h2>
-              {clips.length} clip{clips.length > 1 ? "s" : ""} prêt{clips.length > 1 ? "s" : ""} à publier
-            </h2>
-            <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en 4K.</p>
-          </div>
-
+        <section className="sess-results" aria-label={clips.length ? "Clips prêts" : "Aucun clip retenu"}>
           {clips.length === 0 ? (
             <>
-              <div className="card card-pad sess-fatal">
-                <AlertTriangle size={24} />
-                <h2>Aucun clip produit</h2>
-                <p>Le rendu s'est terminé sans clip. Vérifie que la vidéo contient bien de la parole, puis relance ou essaie un autre style.</p>
+              <div className="sess-done-head">
+                <span className="sess-done-badge warn">
+                  <AlertTriangle size={15} /> Session terminée
+                </span>
+                <h2>{thresholdStage || "Aucun clip retenu"}</h2>
+                <p>
+                  {thresholdStage
+                    ? "Aucun clip n'atteint le seuil de qualité : rien n'est publié dans la bibliothèque."
+                    : "Le rendu s'est terminé sans clip. Vérifie que la vidéo contient bien de la parole, puis relance ou essaie un autre style."}
+                </p>
+              </div>
+              <div className="card card-pad sess-fatal sess-fatal-actions">
                 <div className="sess-error-actions">
                   <button type="button" className="btn btn-primary" onClick={retry} disabled={retrying}>
                     {retrying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Relancer le rendu
@@ -647,151 +667,197 @@ export default function SessionPage() {
               {stylesPanel}
             </>
           ) : (
-            <div className="sess-grid">
-              <div className="sess-player-col">
-                <div className="sess-player-wrap" data-flash={copyFlash ? "true" : "false"}>
-                  {selectedClip?.videoUrl ? (
-                    <VideoPlayer
-                      key={selectedClip.id}
-                      src={selectedClip.videoUrl}
-                      poster={selectedClip.coverUrl || undefined}
-                      className="vp-session"
-                    />
-                  ) : (
-                    <div className="sess-novideo">Vidéo indisponible pour ce clip.</div>
+            <>
+              <div className="sess-done-head">
+                <span className="sess-done-badge">
+                  <Check size={15} /> Session terminée
+                </span>
+                <h2>
+                  {clips.length} clip{clips.length > 1 ? "s" : ""} prêt{clips.length > 1 ? "s" : ""} à publier
+                </h2>
+                <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en 4K.</p>
+              </div>
+
+              <div className="ce-layout">
+                <aside className="ce-side" aria-label="Assistant Clipio">
+                  {selectedClip && (
+                    <ClipioPanel key={selectedClip.id} clip={selectedClip} onUpdated={handleClipUpdated} className="ce-clipio" />
+                  )}
+                  <div className="sw-side-actions">
+                    <button
+                      type="button"
+                      className="btn btn-outline btn-sm"
+                      onClick={() => setShowStyles((v) => !v)}
+                      disabled={Boolean(restyling)}
+                    >
+                      <Palette size={16} /> Changer de style
+                    </button>
+                    <button type="button" className="btn btn-outline btn-sm" onClick={recopy} disabled={recopying}>
+                      {recopying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Refaire le copy
+                    </button>
+                  </div>
+                  {stylesPanel}
+                </aside>
+
+                <div className="ce-main">
+                  <div className="sess-clipstrip" role="tablist" aria-label="Clips de la session">
+                    {clips.map((c, i) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={c.id === selectedClip?.id}
+                        className={`sess-clipstrip-item ${c.id === selectedClip?.id ? "on" : ""}`}
+                        onClick={() => setSelectedId(c.id)}
+                      >
+                        {c.coverUrl ? (
+                          <img src={c.coverUrl} alt="" loading="lazy" />
+                        ) : (
+                          <span className="sess-clipstrip-num">{i + 1}</span>
+                        )}
+                        <span>
+                          <b>Clip {i + 1}</b>
+                          <small>
+                            {formatDur(c.durationSec ?? (c.endSec - c.startSec))} · score {Math.round(c.score)}
+                          </small>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {selectedClip && (
+                    <>
+                      <div className="sw-head">
+                        <span className="sess-meta-rank">
+                          Clip {clips.findIndex((c) => c.id === selectedClip.id) + 1}/{clips.length}
+                        </span>
+                        <span className="sess-meta-score">Score {Math.round(selectedClip.score)}</span>
+                        <span className="sess-meta-res">
+                          {selectedClip.width && selectedClip.height ? `${selectedClip.width}×${selectedClip.height}` : "2160×3840"}
+                        </span>
+                        <h3>{clipTitle}</h3>
+                      </div>
+
+                      <section className="ce-stage" data-flash={copyFlash ? "true" : "false"} aria-label="Aperçu du clip">
+                        <div className="ce-preview sw-preview">
+                          {selectedClip.videoUrl ? (
+                            <VideoPlayer
+                              key={selectedClip.id}
+                              src={selectedClip.videoUrl}
+                              poster={selectedClip.coverUrl || undefined}
+                              className="vp-session"
+                              onProgress={handleClipProgress}
+                              seekRequest={seekRequest}
+                            />
+                          ) : (
+                            <div className="sess-novideo">Vidéo indisponible pour ce clip.</div>
+                          )}
+                        </div>
+                        <div className="ce-stage-bar">
+                          <div className="cm-player-meta">
+                            {selectedClip.renderEngine ? <span>{engineShort(selectedClip.renderEngine)}</span> : null}
+                            {selectedClip.width && selectedClip.height ? (
+                              <span>
+                                {selectedClip.width}×{selectedClip.height}
+                              </span>
+                            ) : null}
+                            <span>{formatDur(selectedClip.durationSec ?? (selectedClip.endSec - selectedClip.startSec))}</span>
+                          </div>
+                          {selectedClip.videoUrl && (
+                            <a
+                              className="btn btn-primary btn-sm"
+                              href={selectedClip.videoUrl}
+                              download={`clip-${selectedClip.idx + 1}-4k.mp4`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <Download size={16} /> Télécharger le clip 4K
+                            </a>
+                          )}
+                        </div>
+                      </section>
+
+                      <ClipTimeline
+                        clip={selectedClip}
+                        assembly={assembly?.clips.find((c) => c.idx === selectedClip.idx) || null}
+                        loading={!assembly && assemblyStatus !== "ready"}
+                        playhead={selectedClip.videoUrl ? clipProgress : null}
+                        onSeek={selectedClip.videoUrl ? seekClipFraction : undefined}
+                      />
+
+                      <section className="ce-copy" aria-label="Textes du clip">
+                        <header className="ce-section-head">
+                          <h3>Textes à publier</h3>
+                          <p>Copie ce dont tu as besoin pour publier.</p>
+                        </header>
+                        <div className="sw-copy">
+                          <div className="sess-copy-block">
+                            <label>Titre</label>
+                            <div className="sess-copy-row">
+                              <b>{clipTitle}</b>
+                              <button type="button" aria-label="Copier le titre" onClick={() => copyText(clipTitle, "Titre copié")}>
+                                <Copy size={15} />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="sess-copy-block">
+                            <label>Accroche (hook)</label>
+                            <div className="sess-copy-row">
+                              <p>{clipHook}</p>
+                              <button type="button" aria-label="Copier l'accroche" onClick={() => copyText(clipHook, "Accroche copiée")}>
+                                <Copy size={15} />
+                              </button>
+                            </div>
+                          </div>
+                          <div className="sess-copy-block sw-full">
+                            <label>Légende à publier</label>
+                            <div className="sess-copy-row">
+                              <p className="sess-caption">{clipCaption}</p>
+                              <button
+                                type="button"
+                                aria-label="Copier la légende"
+                                onClick={() => copyText(clipCaption, "Légende copiée")}
+                              >
+                                <Copy size={15} />
+                              </button>
+                            </div>
+                          </div>
+                          {selectedClip.hashtags.length > 0 && (
+                            <div className="sess-copy-block sw-full">
+                              <label>Hashtags</label>
+                              <div className="sess-hashtags">
+                                {selectedClip.hashtags.map((h) => (
+                                  <span key={h}>{h}</span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </section>
+
+                      <details className="ce-details">
+                        <summary>
+                          <span className="ce-details-title">
+                            <Sparkles size={15} /> Analyse et workflow
+                          </span>
+                          <small>Raison du choix, étapes de Clipio</small>
+                        </summary>
+                        <div className="ce-details-body">
+                          {selectedClip.reason && <p className="sess-reason">💡 {capitalizeCopy(selectedClip.reason)}</p>}
+                          <AgentWorkflow
+                            project={project}
+                            clips={clips}
+                            assembly={assembly}
+                            fileCount={campaign?.files?.length || 0}
+                            compact
+                          />
+                        </div>
+                      </details>
+                    </>
                   )}
                 </div>
-                <div className="sess-clipstrip" role="tablist" aria-label="Clips de la session">
-                  {clips.map((c, i) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={c.id === selectedClip?.id}
-                      className={`sess-clipstrip-item ${c.id === selectedClip?.id ? "on" : ""}`}
-                      onClick={() => setSelectedId(c.id)}
-                    >
-                      {c.coverUrl ? (
-                        <img src={c.coverUrl} alt="" loading="lazy" />
-                      ) : (
-                        <span className="sess-clipstrip-num">{i + 1}</span>
-                      )}
-                      <span>
-                        <b>Clip {i + 1}</b>
-                        <small>
-                          {formatDur(c.durationSec ?? (c.endSec - c.startSec))} · score {Math.round(c.score)}
-                        </small>
-                      </span>
-                    </button>
-                  ))}
-                </div>
               </div>
-
-              <div className="sess-meta-col">
-                {selectedClip && (
-                  <div className="sess-meta-card">
-                    <div className="sess-meta-head">
-                      <span className="sess-meta-rank">
-                        Clip {clips.findIndex((c) => c.id === selectedClip.id) + 1}/{clips.length}
-                      </span>
-                      <span className="sess-meta-score">Score {Math.round(selectedClip.score)}</span>
-                      <span className="sess-meta-res">
-                        {selectedClip.width && selectedClip.height ? `${selectedClip.width}×${selectedClip.height}` : "2160×3840"}
-                      </span>
-                    </div>
-
-                    <div className="sess-copy-block">
-                      <label>Titre</label>
-                      <div className="sess-copy-row">
-                        <b>{selectedClip.title}</b>
-                        <button type="button" aria-label="Copier le titre" onClick={() => copyText(selectedClip.title, "Titre copié")}>
-                          <Copy size={15} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="sess-copy-block">
-                      <label>Accroche</label>
-                      <div className="sess-copy-row">
-                        <p>{selectedClip.hook}</p>
-                        <button type="button" aria-label="Copier l'accroche" onClick={() => copyText(selectedClip.hook, "Accroche copiée")}>
-                          <Copy size={15} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="sess-copy-block">
-                      <label>Légende</label>
-                      <div className="sess-copy-row">
-                        <p className="sess-caption">{selectedClip.caption || selectedClip.description}</p>
-                        <button
-                          type="button"
-                          aria-label="Copier la légende"
-                          onClick={() => copyText(selectedClip.caption || selectedClip.description, "Légende copiée")}
-                        >
-                          <Copy size={15} />
-                        </button>
-                      </div>
-                    </div>
-
-                    {selectedClip.hashtags.length > 0 && (
-                      <div className="sess-hashtags">
-                        {selectedClip.hashtags.map((h) => (
-                          <span key={h}>{h}</span>
-                        ))}
-                      </div>
-                    )}
-
-                    {selectedClip.reason && <p className="sess-reason">💡 {selectedClip.reason}</p>}
-
-                    {selectedClip.videoUrl && (
-                      <a
-                        className="btn btn-primary btn-block"
-                        href={selectedClip.videoUrl}
-                        download={`clip-${selectedClip.idx + 1}-4k.mp4`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        <Download size={16} /> Télécharger le clip 4K
-                      </a>
-                    )}
-                  </div>
-                )}
-
-                {selectedClip && <ClipioPanel key={selectedClip.id} clip={selectedClip} onUpdated={handleClipUpdated} />}
-
-                <div className="sess-actions">
-                  <button
-                    type="button"
-                    className="btn btn-outline"
-                    onClick={() => setShowStyles((v) => !v)}
-                    disabled={Boolean(restyling)}
-                  >
-                    <Palette size={16} /> Changer de style
-                  </button>
-                  <button type="button" className="btn btn-outline" onClick={recopy} disabled={recopying}>
-                    {recopying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Refaire le copy
-                  </button>
-                </div>
-
-                {stylesPanel}
-              </div>
-            </div>
-          )}
-          {clips.length > 0 && selectedClip && (
-            <div className="sess-visuals">
-              <ClipTimeline
-                clip={selectedClip}
-                assembly={assembly?.clips.find((c) => c.idx === selectedClip.idx) || null}
-                loading={!assembly && assemblyStatus !== "ready"}
-              />
-              <AgentWorkflow
-                project={project}
-                clips={clips}
-                assembly={assembly}
-                fileCount={campaign?.files?.length || 0}
-              />
-            </div>
+            </>
           )}
         </section>
       ) : (

@@ -471,6 +471,11 @@
   margin-top: 2px;
 }
 
+.dashx-error.dashx-threshold {
+  color: #7d5218;
+  font-weight: 600;
+}
+
 .dashx-actions {
   display: flex;
   flex-direction: column;

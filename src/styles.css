@@ -543,7 +543,7 @@ code {
 }
 
 .modal-wide {
-  max-width: 1040px;
+  max-width: 1180px;
 }
 
 .modal-close {
@@ -3443,6 +3443,11 @@ code {
   background: rgba(164, 69, 40, 0.1);
   border-color: rgba(164, 69, 40, 0.32);
 }
+.pill-warn {
+  color: #7d5218;
+  background: rgba(185, 120, 42, 0.14);
+  border-color: rgba(185, 120, 42, 0.4);
+}
 .pill-run {
   color: #a8421c;
   background: rgba(216, 103, 58, 0.1);
@@ -3680,6 +3685,19 @@ select {
 }
 .proj-error {
   color: #9a3f24;
+}
+.proj-threshold {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: #7d5218;
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-weight: 600;
+}
+.proj-threshold svg {
+  flex: none;
+  margin-top: 2px;
 }
 .proj-done {
   color: #4a5a2b;

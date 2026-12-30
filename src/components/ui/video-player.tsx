@@ -116,6 +116,10 @@ export interface VideoPlayerProps {
   /** Variante plus compacte (colonnes étroites, cartes). */
   compact?: boolean;
   onLoadedMetadata?: (duration: number) => void;
+  /** Position de lecture en pourcentage (0–100), pour synchroniser la bande de montage. */
+  onProgress?: (pct: number, currentTime: number, duration: number) => void;
+  /** Demande de déplacement vers un pourcentage (0–100) ; chaque nouvelle demande change `id`. */
+  seekRequest?: { pct: number; id: number } | null;
 }
 
 export function VideoPlayer({
@@ -126,11 +130,19 @@ export function VideoPlayer({
   loop = false,
   compact = false,
   onLoadedMetadata,
+  onProgress,
+  seekRequest,
 }: VideoPlayerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const scrubRef = useRef<number | null>(null);
   const lastVolumeRef = useRef(1);
+  const onProgressRef = useRef(onProgress);
+  const pendingSeekRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    onProgressRef.current = onProgress;
+  }, [onProgress]);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [volume, setVolume] = useState(1);
@@ -148,13 +160,39 @@ export function VideoPlayer({
   // Changement de source : remise à zéro propre.
   useEffect(() => {
     scrubRef.current = null;
+    pendingSeekRef.current = null;
     setIsPlaying(false);
     setProgress(0);
     setCurrentTime(0);
     setDuration(0);
     setWaiting(false);
     setFailed(false);
+    onProgressRef.current?.(0, 0, 0);
   }, [src]);
+
+  // Déplacement demandé par la bande de montage (ou tout contrôle externe).
+  useEffect(() => {
+    if (!seekRequest) return;
+    const el = videoRef.current;
+    const pct = clampPct(seekRequest.pct);
+    scrubRef.current = null;
+    setProgress(pct);
+    if (!el) return;
+    const d = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+    if (d <= 0) {
+      pendingSeekRef.current = pct;
+      return;
+    }
+    pendingSeekRef.current = null;
+    const nextTime = Math.min(d, Math.max(0, (pct / 100) * d));
+    setCurrentTime(nextTime);
+    try {
+      el.currentTime = nextTime;
+    } catch {
+      /* ignore */
+    }
+    onProgressRef.current?.(pct, nextTime, d);
+  }, [seekRequest]);
 
   // Applique volume / mute / vitesse dès qu'ils changent (et au chargement des métadonnées).
   useEffect(() => {
@@ -224,6 +262,7 @@ export function VideoPlayer({
     } catch {
       /* ignore */
     }
+    onProgressRef.current?.(pct, nextTime, el.duration);
   }, []);
 
   const onSeekChange = useCallback(
@@ -246,21 +285,38 @@ export function VideoPlayer({
     const d = el.duration;
     const safeDuration = Number.isFinite(d) && d > 0 ? d : 0;
     const p = safeDuration > 0 ? (el.currentTime / safeDuration) * 100 : 0;
-    setProgress(clampPct(p));
+    const safePct = clampPct(p);
+    setProgress(safePct);
     setCurrentTime(el.currentTime);
     if (safeDuration > 0) setDuration(safeDuration);
+    onProgressRef.current?.(safePct, el.currentTime, safeDuration);
   };
 
   const handleLoadedMetadata = () => {
     const el = videoRef.current;
     if (!el) return;
-    const d = Number.isFinite(el.duration) ? el.duration : 0;
+    const d = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
     setDuration(d);
     // Réapplique les réglages courants après (re)chargement de la source.
     el.playbackRate = playbackSpeed;
     el.volume = volume;
     el.muted = isMuted;
     setFailed(false);
+    let pctNow = d > 0 ? clampPct((el.currentTime / d) * 100) : 0;
+    if (pendingSeekRef.current != null && d > 0) {
+      const wanted = pendingSeekRef.current;
+      pendingSeekRef.current = null;
+      const nextTime = Math.min(d, Math.max(0, (wanted / 100) * d));
+      pctNow = wanted;
+      setProgress(wanted);
+      setCurrentTime(nextTime);
+      try {
+        el.currentTime = nextTime;
+      } catch {
+        /* ignore */
+      }
+    }
+    onProgressRef.current?.(pctNow, el.currentTime, d);
     onLoadedMetadata?.(d);
   };
 
@@ -330,6 +386,7 @@ export function VideoPlayer({
           setProgress(100);
           setCurrentTime((prev) => (duration > 0 ? duration : prev));
           setWaiting(false);
+          onProgressRef.current?.(100, duration, duration);
         }}
         onTimeUpdate={handleTimeUpdate}
         onLoadedMetadata={handleLoadedMetadata}

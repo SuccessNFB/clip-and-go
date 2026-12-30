@@ -1,7 +1,8 @@
-import React, { useMemo } from "react";
-import { Captions, Clapperboard, Film, Layers, Megaphone, Music2, Scissors, Type } from "lucide-react";
+import React, { useMemo, useRef } from "react";
+import { Captions, Clapperboard, Film, Layers, Megaphone, Music2, Type } from "lucide-react";
 import type { Clip, ClipAssembly } from "../shared/types";
 import { engineShort } from "../shared/types";
+import { capitalizeCopy } from "../lib/copyText";
 import "./clip-timeline.css";
 
 function round2(n: number): number {
@@ -48,6 +49,8 @@ export default function ClipTimeline({
   loading = false,
   compact = false,
   className,
+  playhead,
+  onSeek,
 }: {
   clip: Clip;
   assembly?: ClipAssembly | null;
@@ -55,7 +58,13 @@ export default function ClipTimeline({
   loading?: boolean;
   compact?: boolean;
   className?: string;
+  /** Position de lecture réelle de la vidéo (0 à 1). Omis quand aucune vidéo n'est lisible. */
+  playhead?: number | null;
+  /** Déplacement demandé depuis la bande de montage (fraction 0 à 1). */
+  onSeek?: (fraction: number) => void;
 }) {
+  const lanesRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef(false);
   const pending = Boolean(loading && !assembly);
   const data = useMemo(() => assembly || fallbackAssembly(clip), [assembly, clip]);
   const total = Math.max(0.5, data.totalSec || 0.5);
@@ -67,10 +76,43 @@ export default function ClipTimeline({
   const brolls = data.brolls || [];
   const quote = data.quote || clip.quote || clip.hook || "";
   const ticks = [0, 0.25, 0.5, 0.75, 1];
-  const scanDur = `${Math.max(8, Math.min(26, total * 0.45))}s`;
-  const cleanTitle = shortName(clip.title, 22) || "Titre";
+  const cleanTitle = capitalizeCopy(shortName(clip.title, 22) || "Titre");
   const cleanCta = shortName(data.ctaName) || "CTA";
   const cleanMusic = shortName(data.musicName, 28);
+  const clamp01 = (n: number) => Math.max(0, Math.min(1, Number.isFinite(n) ? n : 0));
+  const headFrac = playhead == null ? null : clamp01(playhead);
+
+  const fractionFromClientX = (clientX: number): number | null => {
+    const el = lanesRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    return clamp01((clientX - rect.left) / rect.width);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!onSeek) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const frac = fractionFromClientX(e.clientX);
+    if (frac == null) return;
+    draggingRef.current = true;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    onSeek(frac);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current || !onSeek) return;
+    const frac = fractionFromClientX(e.clientX);
+    if (frac != null) onSeek(frac);
+  };
+
+  const endDrag = () => {
+    draggingRef.current = false;
+  };
 
   return (
     <section className={`tl${compact ? " tl-compact" : ""}${className ? ` ${className}` : ""}`} aria-label="Bande de montage du clip">
@@ -81,11 +123,13 @@ export default function ClipTimeline({
           </span>
           <div>
             <b>Bande de montage</b>
-            <small>Comment Clipio a assemblé le clip {clip.idx + 1}</small>
+            <small>{onSeek ? "Clique ou glisse pour te déplacer dans la vidéo" : `Montage du clip ${clip.idx + 1}`}</small>
           </div>
         </div>
         <div className="tl-chips">
-          <span className="tl-chip tl-chip-time">{clock(total)}</span>
+          <span className="tl-chip tl-chip-time">
+            {headFrac != null ? `${clock(headFrac * total)} / ${clock(total)}` : clock(total)}
+          </span>
           {clip.width && clip.height ? (
             <span className="tl-chip">
               {clip.width}×{clip.height}
@@ -129,7 +173,15 @@ export default function ClipTimeline({
             </span>
           </div>
 
-          <div className="tl-lanes">
+          <div
+            ref={lanesRef}
+            className={`tl-lanes${onSeek ? " tl-interactive" : ""}`}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onLostPointerCapture={endDrag}
+          >
             {/* Rush (passage parlé) */}
             <div className="tl-lane">
               {pending ? (
@@ -154,7 +206,7 @@ export default function ClipTimeline({
               {pending ? (
                 <div className="tl-skel tl-skel-title" style={{ left: 0, width: `${titlePct}%` }} />
               ) : (
-                <div className="tl-block tl-title-block" style={{ left: 0, width: `${titlePct}%` }} title={`Titre et accroche affichés ${clock(Math.min(data.titleSec, base))} : « ${clip.title} »`}>
+                <div className="tl-block tl-title-block" style={{ left: 0, width: `${titlePct}%` }} title={`Titre et accroche affichés ${clock(Math.min(data.titleSec, base))} : « ${cleanTitle} »`}>
                   <Type size={12} />
                   <span>Titre · {cleanTitle}</span>
                 </div>
@@ -237,7 +289,7 @@ export default function ClipTimeline({
                 <div
                   className="tl-block tl-subs"
                   style={{ left: 0, width: `${basePct}%` }}
-                  title={quote ? `Sous-titres mot à mot : « ${quote} »` : "Sous-titres mot à mot"}
+                  title={quote ? `Sous-titres mot à mot : « ${capitalizeCopy(quote)} »` : "Sous-titres mot à mot"}
                 >
                   <Captions size={12} />
                   <span>Sous-titres mot à mot</span>
@@ -245,57 +297,12 @@ export default function ClipTimeline({
               )}
             </div>
 
-            <div className="tl-scan" style={{ "--tl-dur": scanDur } as React.CSSProperties} aria-hidden="true">
-              <i />
-            </div>
+            {headFrac != null && (
+              <div className="tl-playhead" style={{ left: `${headFrac * 100}%` }} aria-hidden="true">
+                <i />
+              </div>
+            )}
           </div>
-        </div>
-      </div>
-
-      <div className="tl-cuts">
-        <div className="tl-cut-group">
-          <span className="tl-cut-k">
-            <Scissors size={12} /> B-rolls
-          </span>
-          {pending ? (
-            <span className="tl-cut tl-cut-muted">Chargement…</span>
-          ) : brolls.length ? (
-            brolls.map((b, i) => (
-              <span key={`cut-${b.start}-${i}`} className="tl-cut">
-                <i className="tl-dot tl-dot-broll" /> {clock(b.start)} → {clock(b.end)} · {shortName(b.name) || `B-roll ${i + 1}`}
-              </span>
-            ))
-          ) : (
-            <span className="tl-cut tl-cut-muted">Aucun sur ce clip</span>
-          )}
-        </div>
-        <div className="tl-cut-group">
-          <span className="tl-cut-k">
-            <Megaphone size={12} /> CTA
-          </span>
-          {pending ? (
-            <span className="tl-cut tl-cut-muted">Chargement…</span>
-          ) : hasCta ? (
-            <span className="tl-cut">
-              <i className="tl-dot tl-dot-cta" /> {clock(base)} → {clock(total)} · {cleanCta}
-            </span>
-          ) : (
-            <span className="tl-cut tl-cut-muted">Aucun sur ce clip</span>
-          )}
-        </div>
-        <div className="tl-cut-group">
-          <span className="tl-cut-k">
-            <Music2 size={12} /> Musique
-          </span>
-          {pending ? (
-            <span className="tl-cut tl-cut-muted">Chargement…</span>
-          ) : data.musicName ? (
-            <span className="tl-cut">
-              <i className="tl-dot tl-dot-music" /> {cleanMusic}
-            </span>
-          ) : (
-            <span className="tl-cut tl-cut-muted">Voix seule</span>
-          )}
         </div>
       </div>
     </section>

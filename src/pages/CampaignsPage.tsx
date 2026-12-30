@@ -23,6 +23,8 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   error: { label: "Erreur", cls: "pill-err" },
 };
 
+const STATUS_EMPTY = { label: "Aucun clip retenu", cls: "pill-warn" };
+
 function clipDuration(c: ClipWithProject): number {
   if (c.durationSec && c.durationSec > 0) return c.durationSec;
   return Math.max(0, (c.endSec || 0) - (c.startSec || 0));
@@ -122,7 +124,17 @@ export default function CampaignsPage() {
       cClips.sort((a, b) => b.createdAt - a.createdAt);
       const duration = cClips.reduce((sum, c) => sum + clipDuration(c), 0);
       const avgScore = cClips.length ? cClips.reduce((sum, c) => sum + (c.score || 0), 0) / cClips.length : null;
-      return { campaign, clips: cClips, duration, avgScore };
+      // Dernière génération terminée sans aucun clip : ne pas renvoyer vers une session vide.
+      const emptyRetained = campaign.status === "done" && cClips.length === 0;
+      let sessionId: string | null = campaign.generationId || null;
+      const latestClips = campaign.generationId ? clipsByProject.get(campaign.generationId) || [] : [];
+      if (campaign.generationId && !latestClips.length && cClips.length > 0) {
+        const withClips = (projectsByCampaign.get(campaign.id) || [])
+          .filter((p) => (clipsByProject.get(p.id) || []).length > 0)
+          .sort((a, b) => b.createdAt - a.createdAt);
+        sessionId = withClips[0]?.id || sessionId;
+      }
+      return { campaign, clips: cClips, duration, avgScore, emptyRetained, sessionId };
     });
   }, [campaigns, projectsByCampaign, clipsByProject]);
 
@@ -290,8 +302,8 @@ export default function CampaignsPage() {
 
       {!loading && rows.length > 0 && (
         <div className="dashx-list">
-          {rows.map(({ campaign: c, clips: cClips, duration, avgScore }) => {
-            const st = STATUS[c.status] || STATUS.draft;
+          {rows.map(({ campaign: c, clips: cClips, duration, avgScore, emptyRetained, sessionId }) => {
+            const st = emptyRetained ? STATUS_EMPTY : STATUS[c.status] || STATUS.draft;
             const brief = c.brief;
             const style = brief ? STYLES.find((s) => s.id === brief.style) : undefined;
             const gen = generations[c.id] || null;
@@ -365,6 +377,12 @@ export default function CampaignsPage() {
                     </div>
                   )}
 
+                  {emptyRetained && (
+                    <p className="dashx-error dashx-threshold" style={{ gridColumn: "1 / -1" }}>
+                      <Icon name="alert" size={14} /> Aucun clip au-dessus du seuil qualité — rien n'est publié.
+                    </p>
+                  )}
+
                   {c.status === "error" && c.error && (
                     <p className="dashx-error" style={{ gridColumn: "1 / -1" }}>
                       <Icon name="alert" size={14} /> {c.error}
@@ -390,8 +408,8 @@ export default function CampaignsPage() {
                   <Link to={`/studio/campaigns/${c.id}`} className="btn btn-soft btn-xs">
                     <Icon name="edit" size={14} /> Ouvrir
                   </Link>
-                  {c.generationId && (
-                    <Link to={`/studio/session/${c.generationId}`} className="btn btn-primary btn-xs">
+                  {sessionId && !emptyRetained && (
+                    <Link to={`/studio/session/${sessionId}`} className="btn btn-primary btn-xs">
                       <Icon name="play" size={14} /> Session
                     </Link>
                   )}

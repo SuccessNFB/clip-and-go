@@ -37,6 +37,7 @@ import type { Bindings, Row } from "./env";
 import { withNeon } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
 import { proxiedMediaUrl, registerMediaRoutes } from "./media";
+import { capitalizeCopy } from "../lib/copyText";
 import { activeSandboxName, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
 import { ACTIVE_STATUSES, MAX_ACTIVE_PROJECTS } from "./constants";
 import {
@@ -126,13 +127,13 @@ function mapClip(r: Row, env?: Bindings): Clip {
     id: String(r.id),
     projectId: String(r.project_id),
     idx: Number(r.idx ?? 0),
-    title: String(r.title ?? ""),
-    hook: String(r.hook ?? ""),
-    description: String(r.description ?? ""),
-    caption: String(r.caption ?? ""),
+    title: capitalizeCopy(String(r.title ?? "")),
+    hook: capitalizeCopy(String(r.hook ?? "")),
+    description: capitalizeCopy(String(r.description ?? "")),
+    caption: capitalizeCopy(String(r.caption ?? "")),
     hashtags: safeJsonParse<string[]>(r.hashtags, []),
-    quote: String(r.quote ?? ""),
-    reason: String(r.reason ?? ""),
+    quote: capitalizeCopy(String(r.quote ?? "")),
+    reason: capitalizeCopy(String(r.reason ?? "")),
     startSec: Number(r.start_sec ?? 0),
     endSec: Number(r.end_sec ?? 0),
     score: Number(r.score ?? 0),

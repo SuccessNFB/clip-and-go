@@ -7423,6 +7423,15 @@ function registerMediaRoutes(app2) {
   });
 }
 
+// src/lib/copyText.ts
+function capitalizeCopy(text) {
+  if (!text) return "";
+  return String(text).replace(
+    /(^|[.!?…]\s+|\n+)(\s*["«“]?\s*)([a-zà-öø-ÿ])/g,
+    (_match, sep, pre, letter) => `${sep}${pre}${letter.toUpperCase()}`
+  );
+}
+
 // src/worker/sandboxRunner.ts
 import { Sandbox } from "@vercel/sandbox";
 
@@ -8366,13 +8375,13 @@ function mapClip(r, env) {
     id: String(r.id),
     projectId: String(r.project_id),
     idx: Number(r.idx ?? 0),
-    title: String(r.title ?? ""),
-    hook: String(r.hook ?? ""),
-    description: String(r.description ?? ""),
-    caption: String(r.caption ?? ""),
+    title: capitalizeCopy(String(r.title ?? "")),
+    hook: capitalizeCopy(String(r.hook ?? "")),
+    description: capitalizeCopy(String(r.description ?? "")),
+    caption: capitalizeCopy(String(r.caption ?? "")),
     hashtags: safeJsonParse(r.hashtags, []),
-    quote: String(r.quote ?? ""),
-    reason: String(r.reason ?? ""),
+    quote: capitalizeCopy(String(r.quote ?? "")),
+    reason: capitalizeCopy(String(r.reason ?? "")),
     startSec: Number(r.start_sec ?? 0),
     endSec: Number(r.end_sec ?? 0),
     score: Number(r.score ?? 0),

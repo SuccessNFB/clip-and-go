@@ -508,7 +508,15 @@ export default function CampaignPage() {
   }
 
   const c = detail.campaign;
-  const st = STATUS_LABEL[c.status] || STATUS_LABEL.draft;
+  const genList = detail.generations || [];
+  const totalCampaignClips = genList.reduce((n, x) => n + x.clips, 0);
+  const generationClips = generation ? genList.find((x) => x.id === generation.id)?.clips : undefined;
+  const generationEmpty =
+    generation?.status === "done" &&
+    (/^Aucun clip au-dessus/i.test(generation.stage || "") || generationClips === 0);
+  const campaignEmpty =
+    c.status === "done" && (generationEmpty || (genList.length > 0 && totalCampaignClips === 0));
+  const st = campaignEmpty ? { label: "Aucun clip retenu", cls: "pill-warn" } : STATUS_LABEL[c.status] || STATUS_LABEL.draft;
   const g: GenSettings = gen ?? genFromBrief(c.brief);
   const styleName = STYLES.find((s) => s.id === g.style)?.name || g.style;
   const engName = engineLabel(g.engine);
@@ -700,9 +708,13 @@ export default function CampaignPage() {
                 <Icon name="alert" size={15} /> {generation.error || "La création a échoué."}
               </p>
             ) : generation.status === "done" ? (
-              /^Aucun clip au-dessus/i.test(generation.stage || "") ? (
-                <p className="proj-error">
-                  <Icon name="alert" size={15} /> {generation.stage} — aucun clip retenu, rien n'est publié.
+              generationEmpty ? (
+                <p className="proj-threshold">
+                  <Icon name="alert" size={15} />{" "}
+                  {/^Aucun clip au-dessus/i.test(generation.stage || "")
+                    ? generation.stage
+                    : "Aucun clip au-dessus du seuil qualité"}{" "}
+                  — aucun clip retenu, rien n'est publié.
                 </p>
               ) : (
                 <p className="proj-done">
