@@ -7,11 +7,9 @@ import { ACTIVE_CLIP_STATUSES, PLATFORMS, STYLES, engineShort } from "../shared/
 import { VideoPlayer } from "../components/ui/video-player";
 import { ClipioMascot } from "../components/ClipioMascot";
 import { ClipioCompanion } from "../components/ClipioCompanion";
-import ClipTimeline from "../components/ClipTimeline";
 import AgentWorkflow from "../components/AgentWorkflow";
 import ClipioPanel from "../components/ClipioPanel";
 import { capitalizeCopy } from "../lib/copyText";
-import { useClipPlayback } from "../lib/useClipPlayback";
 import "../components/clip-workspace.css";
 import {
   AlertTriangle,
@@ -327,7 +325,7 @@ export default function SessionPage() {
       setProject(res.project);
       setClips(res.clips);
       setLoadError("");
-      // Bande de montage : chargée dès le début (pools de la campagne), puis rafraîchie une fois le rendu terminé.
+      // Assemblage du projet (workflow Clipio) : chargé dès le début, puis rafraîchi une fois le rendu terminé.
       const finished = res.project.status === "done" || res.clips.some((c) => c.videoUrl);
       if ((finished || assemblyStatusRef.current === "idle") && assemblyStatusRef.current !== "loading") {
         assemblyStatusRef.current = "loading";
@@ -336,7 +334,7 @@ export default function SessionPage() {
           const a = await api.projects.assembly(id);
           setAssembly(a.assembly);
         } catch {
-          // La bande de montage est optionnelle : la session reste utilisable sans elle.
+          // L'assemblage est optionnel : la session reste utilisable sans lui.
         }
         assemblyStatusRef.current = "ready";
         setAssemblyStatus("ready");
@@ -406,7 +404,7 @@ export default function SessionPage() {
 
   const selectedClip = useMemo(() => clips.find((c) => c.id === selectedId) || clips[0] || null, [clips, selectedId]);
 
-  // Nouveau montage en ligne (action Clipio) : la bande de montage se recharge.
+  // Nouveau montage en ligne (action Clipio) : l'assemblage du workflow se recharge.
   const rerenderDoneStamp = selectedClip?.rerender?.status === "done" ? selectedClip.rerender.finishedAt || 0 : 0;
   useEffect(() => {
     if (!rerenderDoneStamp || !id) return;
@@ -425,12 +423,6 @@ export default function SessionPage() {
   const clipTitle = selectedClip ? capitalizeCopy(selectedClip.title) : "";
   const clipHook = selectedClip ? capitalizeCopy(selectedClip.hook) : "";
   const clipCaption = selectedClip ? capitalizeCopy(selectedClip.caption || selectedClip.description) : "";
-  const {
-    playhead: clipProgress,
-    seekRequest,
-    onProgress: handleClipProgress,
-    seek: seekClipFraction,
-  } = useClipPlayback(selectedClip?.id);
   // Style affiché pour cette session = celui du projet rendu (pas le style actuel de la campagne,
   // qui change après un « Changer de style »).
   const currentStyleId = (project?.style || campaign?.campaign.brief.style || "neon") as StyleId;
@@ -775,8 +767,6 @@ export default function SessionPage() {
                               src={selectedClip.videoUrl}
                               poster={selectedClip.coverUrl || undefined}
                               className="vp-session"
-                              onProgress={handleClipProgress}
-                              seekRequest={seekRequest}
                             />
                           ) : (
                             <div className="sess-novideo">Vidéo indisponible pour ce clip.</div>
@@ -851,14 +841,6 @@ export default function SessionPage() {
                           </div>
                         </div>
                       )}
-
-                      <ClipTimeline
-                        clip={selectedClip}
-                        assembly={assembly?.clips.find((c) => c.idx === selectedClip.idx) || null}
-                        loading={!assembly && assemblyStatus !== "ready"}
-                        playhead={selectedClip.videoUrl ? clipProgress : null}
-                        onSeek={selectedClip.videoUrl ? seekClipFraction : undefined}
-                      />
 
                       <section className="ce-copy" aria-label="Textes du clip">
                         <header className="ce-section-head">

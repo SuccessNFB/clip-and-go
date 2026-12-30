@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Intégration des visuels SaaS (bande de montage, workflow, Clipio)
+   Intégration des visuels SaaS (workflow, Clipio)
    dans la modale clip et la page session.
    ========================================================================== */
 
@@ -18,7 +18,7 @@
   margin-top: 4px;
 }
 
-/* Page session : bande de montage + workflow sous les résultats */
+/* Page session : workflow sous les résultats */
 .sess-visuals {
   display: flex;
   flex-direction: column;
@@ -26,7 +26,6 @@
   margin-top: 24px;
 }
 
-.sess-visuals .tl,
 .sess-visuals .wf {
   box-shadow: 0 18px 44px rgba(42, 26, 18, 0.08);
 }

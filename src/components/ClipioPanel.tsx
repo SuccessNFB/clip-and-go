@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Film, Hash, Loader2, Megaphone, Music, Palette, RefreshCw, Scissors, Send, Type, VolumeX } from "lucide-react";
+import { Hash, Loader2, Palette, RefreshCw, Scissors, Send, Type } from "lucide-react";
 import type { Clip, StyleId } from "../shared/types";
 import { STYLES } from "../shared/types";
 import { api, ApiError } from "../lib/api";
+import { montageActions } from "../lib/montage";
 import { ClipioMascot } from "./ClipioMascot";
 import "./clipio-panel.css";
 
@@ -169,22 +170,11 @@ export default function ClipioPanel({
     }
   }
 
-  const edit = clip.edit || {};
-  const montageChips: QuickItem[] = [
-    edit.music === "off"
-      ? { label: "Remettre la musique", icon: <Music size={13} />, send: "Remets la musique" }
-      : { label: "Enlever la musique", icon: <VolumeX size={13} />, send: "Enlève la musique" },
-    { label: "Changer la musique", icon: <Music size={13} />, send: "Change la musique" },
-    edit.cta === "off"
-      ? { label: "Remettre le CTA", icon: <Megaphone size={13} />, send: "Remets le CTA" }
-      : { label: "Retirer le CTA", icon: <Megaphone size={13} />, send: "Retire le CTA" },
-    edit.brollOff
-      ? { label: "Remettre le B-roll", icon: <Film size={13} />, send: "Remets les B-rolls" }
-      : { label: "Changer un B-roll", icon: <Film size={13} />, send: "Change le B-roll" },
-    edit.cutSilences === true
-      ? { label: "Ne plus couper les silences", icon: <Scissors size={13} />, send: "Ne coupe pas les silences" }
-      : { label: "Couper les silences", icon: <Scissors size={13} />, send: "Coupe les silences" },
-  ];
+  const montageChips: QuickItem[] = montageActions(clip.edit).map(({ label, message, icon: Icon }) => ({
+    label,
+    icon: <Icon size={13} />,
+    send: message,
+  }));
   const chips = [...QUICK, ...montageChips];
 
   return (

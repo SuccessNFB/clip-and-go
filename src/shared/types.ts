@@ -203,10 +203,10 @@ export interface Clip {
 export type ClipWithProject = Clip & { projectTitle?: string; projectPlatform?: PlatformId };
 
 // ---------------------------------------------------------------------------
-// Bande de montage (timeline) et workflow Clipio d'un projet
+// Montage (découpage réel) et workflow Clipio d'un projet
 // ---------------------------------------------------------------------------
 
-/** Coupe B-roll posée sur la bande de montage d'un clip (temps dans le clip, avant le CTA). */
+/** Coupe B-roll posée sur un clip (temps dans le clip, avant le CTA). */
 export interface ClipBrollCut {
   start: number;
   end: number;

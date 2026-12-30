@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Film, Megaphone, Music, Scissors, Send, VolumeX } from "lucide-react";
+import { Send } from "lucide-react";
 import {
   engineLabel,
   type Clip,
@@ -11,9 +11,8 @@ import {
 import { api, ApiError } from "../lib/api";
 import { Icon, Modal, ScoreBadge, Spinner, copyText, formatDate, formatDuration, useToast } from "../lib/ui";
 import { capitalizeCopy } from "../lib/copyText";
-import { useClipPlayback } from "../lib/useClipPlayback";
+import { montageActions } from "../lib/montage";
 import VideoPlayer from "./ui/video-player";
-import ClipTimeline from "./ClipTimeline";
 import AgentWorkflow from "./AgentWorkflow";
 import ClipioPanel from "./ClipioPanel";
 import "./clip-workspace.css";
@@ -64,19 +63,10 @@ export default function ClipModal({
   const [telegramBusy, setTelegramBusy] = useState(false);
   // Dernier clip affiché : garde le contenu pendant la sortie animée de la modale.
   const [shown, setShown] = useState<ClipWithProject | null>(clip);
-  // Bande de montage + workflow du projet : chargés une fois par projet, puis gardés en cache.
+  // Workflow du projet : chargé une fois par projet, puis gardé en cache.
   const [assembly, setAssembly] = useState<ProjectAssembly | null>(null);
-  const [assemblyLoaded, setAssemblyLoaded] = useState(false);
   const [projectDetail, setProjectDetail] = useState<{ project: Project | null; clips: Clip[] } | null>(null);
   const cacheRef = useRef<Map<string, { project: Project | null; clips: Clip[]; assembly: ProjectAssembly | null }>>(new Map());
-
-  // Lecture synchronisée avec la bande de montage.
-  const {
-    playhead,
-    seekRequest,
-    onProgress: handleProgress,
-    seek: seekFraction,
-  } = useClipPlayback(clip?.id);
 
   useEffect(() => {
     if (clip) setShown(clip);
@@ -90,12 +80,10 @@ export default function ClipModal({
     if (cached) {
       setProjectDetail({ project: cached.project, clips: cached.clips });
       setAssembly(cached.assembly);
-      setAssemblyLoaded(true);
       return;
     }
     setProjectDetail(null);
     setAssembly(null);
-    setAssemblyLoaded(false);
     (async () => {
       const [p, a] = await Promise.allSettled([api.projects.get(openProjectId), api.projects.assembly(openProjectId)]);
       if (dead) return;
@@ -103,7 +91,6 @@ export default function ClipModal({
       const asm = a.status === "fulfilled" ? a.value.assembly : null;
       if (pd) setProjectDetail(pd);
       if (asm) setAssembly(asm);
-      setAssemblyLoaded(true);
       if (pd || asm) {
         cacheRef.current.set(openProjectId, { project: pd?.project || null, clips: pd?.clips || [], assembly: asm });
       }
@@ -136,35 +123,11 @@ export default function ClipModal({
   }, [caption, hashtags]);
 
   const data = clip ?? shown;
-  const clipAssembly = useMemo(
-    () => (data && assembly ? assembly.clips.find((c) => c.idx === data.idx) || null : null),
-    [assembly, data],
-  );
   const workflowClips = projectDetail?.clips?.length ? projectDetail.clips : data ? [data] : [];
   const editState = data?.edit || {};
+  const montage = montageActions(editState);
   const rerender = data?.rerender || null;
   const rendering = rerender?.status === "queued" || rerender?.status === "running";
-  const doneStamp = rerender?.status === "done" ? rerender.finishedAt || 0 : 0;
-
-  // Nouveau montage en ligne : la bande de montage se recharge avec le découpage à jour.
-  useEffect(() => {
-    if (!openProjectId || !doneStamp) return;
-    let dead = false;
-    (async () => {
-      try {
-        const a = await api.projects.assembly(openProjectId);
-        if (dead) return;
-        setAssembly(a.assembly);
-        const cached = cacheRef.current.get(openProjectId);
-        if (cached) cacheRef.current.set(openProjectId, { ...cached, assembly: a.assembly });
-      } catch {
-        // Bande de montage conservée si le rechargement échoue.
-      }
-    })();
-    return () => {
-      dead = true;
-    };
-  }, [openProjectId, doneStamp]);
 
   // Clipio a modifié un champ, refait le copy… : on met à jour la bibliothèque et le workflow.
   function handleClipUpdated(updated: Clip) {
@@ -302,8 +265,6 @@ export default function ClipModal({
                       poster={data.coverUrl || undefined}
                       compact
                       className="vp-clip"
-                      onProgress={handleProgress}
-                      seekRequest={seekRequest}
                     />
                   ) : (
                     <div className="cm-novid">
@@ -338,60 +299,26 @@ export default function ClipModal({
                 </div>
               </section>
 
-              <ClipTimeline
-                clip={data}
-                assembly={clipAssembly}
-                loading={!!openProjectId && !assemblyLoaded}
-                compact
-                playhead={data.videoUrl ? playhead : null}
-                onSeek={data.videoUrl ? seekFraction : undefined}
-              />
-
               <section className="ce-montage" aria-label="Montage du clip">
                 <header className="ce-section-head">
                   <h3>Montage</h3>
                   <p>Clipio modifie le montage et relance le rendu : la nouvelle version remplace l'ancienne.</p>
                 </header>
                 <div className="ce-montage-chips">
-                  {editState.music === "off" ? (
-                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ music: "original" })}>
-                      <Music size={13} /> Remettre la musique
-                    </button>
-                  ) : (
-                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ music: "off" })}>
-                      <VolumeX size={13} /> Enlever la musique
-                    </button>
-                  )}
-                  <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ music: "next" })}>
-                    <Music size={13} /> Changer la musique
-                  </button>
-                  {editState.cta === "off" ? (
-                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ cta: "original" })}>
-                      <Megaphone size={13} /> Remettre le CTA
-                    </button>
-                  ) : (
-                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ cta: "off" })}>
-                      <Megaphone size={13} /> Retirer le CTA
-                    </button>
-                  )}
-                  {editState.brollOff ? (
-                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ broll: "original" })}>
-                      <Film size={13} /> Remettre le B-roll
-                    </button>
-                  ) : (
-                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ broll: "next" })}>
-                      <Film size={13} /> Changer un B-roll
-                    </button>
-                  )}
-                  {editState.cutSilences === true ? (
-                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ cutSilences: false })}>
-                      <Scissors size={13} /> Ne plus couper les silences
-                    </button>
-                  ) : (
-                    <button type="button" className="cp-chip" disabled={editBusy || rendering} onClick={() => void applyMontage({ cutSilences: true })}>
-                      <Scissors size={13} /> Couper les silences
-                    </button>
-                  )}
+                  {montage.map((action) => {
+                    const ActionIcon = action.icon;
+                    return (
+                      <button
+                        key={action.key}
+                        type="button"
+                        className="cp-chip"
+                        disabled={editBusy || rendering}
+                        onClick={() => void applyMontage(action.edit)}
+                      >
+                        <ActionIcon size={13} /> {action.label}
+                      </button>
+                    );
+                  })}
                 </div>
                 {rerender && (
                   <div className={`ce-render ce-render-${rerender.status}`} role="status" aria-live="polite">

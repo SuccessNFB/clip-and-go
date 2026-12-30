@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { STYLES } from "../shared/types";
 import "../landing.css";
 
 // ---------------------------------------------------------------------------
@@ -96,18 +97,6 @@ function RotatingWords() {
     </span>
   );
 }
-
-const Check = () => (
-  <svg viewBox="0 0 10 8" aria-hidden="true">
-    <path d="M1 4l3 3 5-6" fill="none" stroke="#fff" strokeWidth="1.6" />
-  </svg>
-);
-
-const Arrow = () => (
-  <svg viewBox="0 0 14 10" aria-hidden="true">
-    <path d="M1 5h12M9 1l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.3" />
-  </svg>
-);
 
 export default function Landing({ authed }: { authed: boolean | null }) {
   const studioHref = authed ? "/studio" : "/login";
@@ -249,7 +238,6 @@ export default function Landing({ authed }: { authed: boolean | null }) {
 
     /* ------------------------- séquence du studio ------------------------ */
     const chatMsgs = qa("#lp-studio .lp-chat .lp-msg");
-    const prodMsgs = qa("#lp-studio .lp-prod .lp-msg");
     const aiBlocks = qa("#lp-studio .lp-ai-t");
     aiBlocks.forEach((el) => {
       const text = el.dataset.text || "";
@@ -262,12 +250,6 @@ export default function Landing({ authed }: { authed: boolean | null }) {
     });
     // Réinitialise l'état (utile en StrictMode : l'effet est rejoué).
     chatMsgs.forEach((m) => m.classList.remove("is-show"));
-    prodMsgs.forEach((m) => {
-      m.classList.remove("is-show");
-      if (m.id === "lp-hero-fig") m.classList.remove("is-in");
-    });
-    const track = document.getElementById("lp-hero-track");
-    if (track) track.style.width = "0";
 
     const typeInto = (el: HTMLElement, text: string, speed = 14) =>
       new Promise<void>((resolve) => {
@@ -302,37 +284,24 @@ export default function Landing({ authed }: { authed: boolean | null }) {
         }, 650);
       });
 
-    const runColumn = async (items: HTMLElement[], done?: () => void) => {
+    const runColumn = async (items: HTMLElement[]) => {
       await wait(reduce ? 0 : 1400);
       if (!alive.v) return;
       for (const m of items) {
         if (!alive.v) return;
         m.classList.add("is-show");
-        if (m.id === "lp-hero-fig") m.classList.add("is-in");
         const t = m.querySelector<HTMLElement>(".lp-ai-t");
         if (t) await typeInto(t, t.dataset.text || "");
         else await wait(reduce ? 0 : 360);
       }
-      if (alive.v && done) done();
     };
-    void runColumn(chatMsgs, () => {
-      const tr = document.getElementById("lp-hero-track");
-      if (tr) tr.style.width = "92%";
-    });
-    void runColumn(prodMsgs);
+    void runColumn(chatMsgs);
 
     /* --------------------------- état de la nav -------------------------- */
     const nav = q(".lp-nav");
-    const stage = q(".lp-stage");
-    const handMove = q(".lp-hand-move");
     let ticking = false;
     const onScroll = () => {
       nav?.classList.toggle("lp-scrolled", window.scrollY > 20);
-      if (!reduce && stage && handMove) {
-        const r = stage.getBoundingClientRect();
-        const p = (window.innerHeight - r.top) / (window.innerHeight + r.height);
-        handMove.style.transform = `translate3d(0, ${(-p * 46).toFixed(1)}px, 0)`;
-      }
       ticking = false;
     };
     const requestScroll = () => {
@@ -436,7 +405,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
               <div className="lp-studio" id="lp-studio">
                 <div className="lp-chat">
                   <div className="lp-chat-top lp-msg">
-                    Studio · Aperçu d'un clip
+                    Studio · Clipio en direct
                     <svg viewBox="0 0 10 6" aria-hidden="true">
                       <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.4" />
                     </svg>
@@ -461,38 +430,6 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                       data-text="C'est fait : silences coupés, musique mixée, 3 clips prêts à publier."
                     />
                   </div>
-                  <div className="lp-cd lp-msg">
-                    <div>
-                      <small>Clip généré</small>
-                      <strong>3 clients en une semaine</strong>
-                    </div>
-                    <div className="lp-slider">
-                      <small>Score hook-first 92/100</small>
-                      <div className="lp-track"><b id="lp-hero-track" /></div>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="lp-prod">
-                  <span className="lp-prod-title lp-msg">Clip final · Podcast Clean</span>
-                  <figure className="lp-hero-fig lp-msg" id="lp-hero-fig">
-                    <img
-                      src="/landing/clip-podcast.jpg"
-                      alt="Cliente podcast souriante devant son micro dans un studio lumineux"
-                    />
-                    <div className="lp-clip-shade" />
-                    <div className="lp-clip-ui">
-                      <div className="lp-clip-top">
-                        <span className="lp-clip-badge">C&amp;G</span>
-                        <span>TikTok · 0:38</span>
-                      </div>
-                      <div className="lp-clip-bottom">
-                        <div className="lp-clip-title">3 clients en <em>une</em> semaine</div>
-                        <span className="lp-clip-cap">La méthode exacte</span>
-                        <div className="lp-clip-progress"><i /></div>
-                      </div>
-                    </div>
-                  </figure>
                 </div>
               </div>
             </div>
@@ -526,10 +463,6 @@ export default function Landing({ authed }: { authed: boolean | null }) {
 
               <div className="lp-bento">
                 <article className="lp-card lp-c-big lp-rv" style={{ "--d": 1 } as StyleVars}>
-                  <img
-                    src="/landing/clip-creator.jpg"
-                    alt="Créateur filmant avec son smartphone sur un toit, au coucher du soleil"
-                  />
                   <div>
                     <h3>Chaque rush cache<br /><span>ses meilleurs moments.</span></h3>
                     <p className="lp-desc">
@@ -537,14 +470,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     </p>
                   </div>
                   <div>
-                    <div className="lp-avatars">
-                      <div className="lp-st">
-                        <img src="/landing/clip-podcast.jpg" alt="" />
-                        <img src="/landing/clip-creator.jpg" alt="" />
-                        <img src="/landing/clip-street.jpg" alt="" />
-                      </div>
-                      Open-source · Rendu 100 % dans le cloud
-                    </div>
+                    <div className="lp-big-note">Open-source · Rendu 100 % dans le cloud</div>
                     <Link to={studioHref} className="lp-btn-white">Créer mes clips</Link>
                   </div>
                 </article>
@@ -554,10 +480,6 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                     <img
                       src="/landing/mic-studio.jpg"
                       alt="Micro de studio doré sur un bureau clair, lumière chaude"
-                    />
-                    <img
-                      src="/landing/clip-podcast.jpg"
-                      alt="Animatrice podcast devant son micro"
                     />
                   </div>
                   <div className="lp-txt">
@@ -608,22 +530,17 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 </article>
 
                 <article className="lp-card lp-c-pad lp-rv" style={{ "--d": 4 } as StyleVars}>
-                  <div className="lp-rows">
-                    <div className="lp-row" style={{ "--i": 0 } as StyleVars}>
-                      <img src="/landing/clip-podcast.jpg" alt="" />
-                      <div><b>Clip 1 · Podcast Clean</b><em>Accroche · 0:38</em></div>
-                      <span className="lp-ok"><Check /></span>
-                    </div>
-                    <div className="lp-row" style={{ "--i": 1 } as StyleVars}>
-                      <img src="/landing/clip-street.jpg" alt="" />
-                      <div><b>Clip 2 · Street Energy</b><em>Rythme · 0:24</em></div>
-                      <span className="lp-ok"><Check /></span>
-                    </div>
-                    <div className="lp-row" style={{ "--i": 2 } as StyleVars}>
-                      <img src="/landing/clip-creator.jpg" alt="" />
-                      <div><b>Clip 3 · Coulisses</b><em>Récit · 0:31</em></div>
-                      <span className="lp-ok"><Check /></span>
-                    </div>
+                  <div className="lp-styles" aria-label="Les dix styles signature">
+                    {STYLES.map((s) => (
+                      <span
+                        key={s.id}
+                        className="lp-style-tile"
+                        style={{ background: s.bg, color: s.ink, borderColor: s.accent }}
+                        title={s.name}
+                      >
+                        {s.preview}
+                      </span>
+                    ))}
                   </div>
                   <div className="lp-txt">
                     <h3>Un style cohérent, à chaque clip</h3>
@@ -632,13 +549,11 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 </article>
 
                 <article className="lp-card lp-c-pad lp-rv" style={{ "--d": 5 } as StyleVars}>
-                  <div className="lp-insight">
-                    <img
-                      src="/landing/clip-street.jpg"
-                      alt="Danseur en tenue orange en plein soleil devant un mur clair"
-                    />
-                    <div className="lp-chip"><i />Prêt à publier</div>
-                  </div>
+                  <ul className="lp-checks lp-insight-checks">
+                    <li><i />Export MP4 4K prêt à publier</li>
+                    <li><i />Musique et SFX du projet</li>
+                    <li><i />Sous-titres mot-à-mot</li>
+                  </ul>
                   <div className="lp-txt">
                     <h3>Du brief au fichier final</h3>
                     <p>Projets, musique, SFX et export MP4 prêt à publier.</p>
@@ -652,153 +567,23 @@ export default function Landing({ authed }: { authed: boolean | null }) {
         {/* ================= 3. RENDU ================= */}
         <section className="lp-s-prod" id="render">
           <div className="lp-wrap">
-            <div className="lp-stage-shell">
-              <div className="lp-sec-head lp-sec-head-rel">
-                <span className="lp-eyebrow lp-rv">Le rendu</span>
-                <h2 className="lp-h2 lp-split">
-                  <W i={0}>Du</W> <W i={1}>brief</W> <W i={2}>créatif</W>
-                  <br />
-                  <W i={3} lt>aux clips prêts à publier</W>
-                </h2>
-                <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  Chaque clip sort en 2160×3840 (4K vertical), rendu dans le cloud Vercel.
-                </p>
+            <div className="lp-prod-panel lp-rv lp-rv-scale">
+              <span className="lp-eyebrow">Le rendu</span>
+              <h2 className="lp-h2 lp-split">
+                <W i={0}>Du</W> <W i={1}>brief</W> <W i={2}>créatif</W>
+                <br />
+                <W i={3} lt>aux clips prêts à publier</W>
+              </h2>
+              <p className="lp-lead">
+                Chaque clip sort en 2160×3840 (4K vertical), rendu dans le cloud Vercel.
+              </p>
+              <div className="lp-prod-facts">
+                <span>Format 9:16 · 1080×1920</span>
+                <span>Sous-titres mot-à-mot</span>
+                <span>Moteur Remotion 4K</span>
+                <span>Export MP4 prêt à publier</span>
               </div>
-
-              <div className="lp-stage" id="lp-stage">
-                <div className="lp-col">
-                  <div className="lp-g-card lp-rv" style={{ "--d": 1 } as StyleVars}>
-                    <div className="lp-lbl">Créer des variantes</div>
-                    <div className="lp-thumbs">
-                      <img src="/landing/clip-podcast.jpg" alt="Aperçu d'un clip podcast" />
-                      <img src="/landing/clip-creator.jpg" alt="Aperçu d'un clip créateur" />
-                      <img src="/landing/clip-street.jpg" alt="Aperçu d'un clip street" />
-                    </div>
-                    <div className="lp-g-foot">
-                      <span>10 styles signature</span>
-                      <span className="lp-dot-btn"><svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5h6M5 2l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.4" /></svg></span>
-                    </div>
-                  </div>
-
-                  <div className="lp-g-card lp-build lp-rv" style={{ "--d": 2 } as StyleVars}>
-                    <div className="lp-lbl">Rendu en cours</div>
-                    <h3>Composition du clip</h3>
-                    <ul>
-                      <li>
-                        <span>
-                          <svg viewBox="0 0 14 14" aria-hidden="true"><rect x="1.5" y="1.5" width="11" height="11" rx="2" fill="none" stroke="currentColor" /><path d="M5.5 1.5v11M1.5 5.5h11" stroke="currentColor" /></svg>
-                          Format
-                        </span>
-                        <span>9:16 · 1080×1920</span>
-                      </li>
-                      <li>
-                        <span>
-                          <svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="currentColor" /><path d="M7 1.5v11" stroke="currentColor" /></svg>
-                          Sous-titres
-                        </span>
-                        <span>Mot-à-mot</span>
-                      </li>
-                      <li>
-                        <span>
-                          <svg viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="3" fill="none" stroke="currentColor" /><path d="M7 1v2M7 11v2M1 7h2M11 7h2" stroke="currentColor" /></svg>
-                          Moteur
-                        </span>
-                        <span>Remotion 4K</span>
-                      </li>
-                    </ul>
-                    <div className="lp-bar">
-                      <div className="lp-t"><b /></div>
-                      <span>Rendu en cours…</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="lp-hand lp-rv" style={{ "--d": 2 } as StyleVars}>
-                  <div className="lp-hand-move" id="lp-hand-move">
-                    <span className="lp-hand-tag lp-tag-1">9:16 · 1080×1920</span>
-                    <div className="lp-phone">
-                      <div className="lp-phone-screen">
-                        <img
-                          src="/landing/clip-street.jpg"
-                          alt="Aperçu d'un clip vertical : danseur en tenue orange en plein soleil"
-                        />
-                        <div className="lp-clip-shade" />
-                        <div className="lp-phone-ui">
-                          <div className="lp-pc-top">
-                            <span className="lp-pc-badge">C&amp;G</span>
-                            <span>Neon Punch</span>
-                          </div>
-                          <div>
-                            <div className="lp-pc-title">Arrêtez de <em>tout</em> filmer</div>
-                            <div className="lp-pc-cap">Le meilleur contenu existe déjà</div>
-                            <div className="lp-pc-progress"><i /></div>
-                          </div>
-                        </div>
-                      </div>
-                      <div className="lp-phone-notch" />
-                    </div>
-                    <span className="lp-hand-tag lp-tag-2">Remotion 4K</span>
-                  </div>
-                </div>
-
-                <div className="lp-col">
-                  <div className="lp-g-card lp-rv" style={{ "--d": 3 } as StyleVars}>
-                    <div className="lp-lbl">Prêt à publier</div>
-                    <div className="lp-hero-vis">
-                      <img src="/landing/clip-podcast.jpg" alt="Vignette du clip final" />
-                      <div>
-                        <h3>La méthode exacte</h3>
-                        <em>Clip final · Podcast Clean</em>
-                        <ul className="lp-checks">
-                          <li><i />Rendu 1080×1920</li>
-                          <li><i />Sous-titres alignés</li>
-                          <li><i />Prêt pour TikTok</li>
-                        </ul>
-                      </div>
-                    </div>
-                    <Link to={studioHref} className="lp-view">Ouvrir le studio <Arrow /></Link>
-                  </div>
-
-                  <div
-                    className="lp-g-card lp-rv lp-match-card"
-                    id="lp-match-card"
-                    style={{ "--d": 4 } as StyleVars}
-                  >
-                    <div className="lp-lbl">Score hook-first</div>
-                    <div className="lp-match">
-                      <div>
-                        <h3>La méthode exacte</h3>
-                        <em>Accroche · Clarté · Rythme</em>
-                      </div>
-                    </div>
-                    <div className="lp-match-row">
-                      <div className="lp-ring">
-                        <svg viewBox="0 0 62 62" aria-hidden="true">
-                          <circle cx="31" cy="31" r="26" fill="none" stroke="rgba(42,26,18,.08)" strokeWidth="6" />
-                          <circle
-                            id="lp-ring-arc"
-                            className="lp-ring-arc"
-                            cx="31"
-                            cy="31"
-                            r="26"
-                            fill="none"
-                            stroke="#f2c94c"
-                            strokeWidth="6"
-                            strokeLinecap="round"
-                            strokeDasharray="163.4"
-                            strokeDashoffset="163.4"
-                          />
-                        </svg>
-                        <span><b data-count="92">0</b>%</span>
-                      </div>
-                      <img
-                        src="/landing/clip-creator.jpg"
-                        alt="Créateur filmant sur un toit au coucher du soleil"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <Link to={studioHref} className="lp-btn-dark lp-prod-btn">Créer mes clips</Link>
             </div>
           </div>
         </section>

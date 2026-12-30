@@ -363,7 +363,7 @@ app.get("/api/projects/:id", async (c) => {
   return json({ project: mapProject(row, true), clips });
 });
 
-// Bande de montage d'un projet : découpage réel de chaque clip (rush, titre, B-rolls, CTA, musique).
+// Montage d'un projet : découpage réel de chaque clip (rush, titre, B-rolls, CTA, musique).
 app.get("/api/projects/:id/assembly", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();

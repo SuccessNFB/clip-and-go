@@ -93,8 +93,8 @@ export default function AgentWorkflow({
       key: "assembly",
       icon: Layers,
       title: "Assemblage",
-      sub: "Titres, sous-titres, B-rolls, CTA et musique sur la timeline.",
-      detail: poolLine || (assembly?.hasManifest ? "Bande de montage prête" : "Préparation du montage"),
+      sub: "Titres, sous-titres, B-rolls, CTA et musique.",
+      detail: poolLine || (assembly?.hasManifest ? "Montage prêt" : "Préparation du montage"),
     },
     {
       key: "render",

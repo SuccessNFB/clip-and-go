@@ -1,4 +1,4 @@
-// Bande de montage et données de workflow d'un projet : reconstruit le découpage réel
+// Montage et données de workflow d'un projet : reconstruit le découpage réel
 // de chaque clip (rush, titre, coupes B-roll, CTA final, musique) à partir du manifeste
 // privé (manifest/<projet>) et, à défaut, du brief + des fichiers de la campagne.
 
