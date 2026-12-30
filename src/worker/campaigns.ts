@@ -567,6 +567,11 @@ export function parseGenerateOverrides(raw: unknown): { ok: true; value: Campaig
     if (!Number.isFinite(n)) return { ok: false, error: "Durée invalide." };
     out.maxDur = int(n, 60, 12, 120);
   }
+  if (body.qualityMin !== undefined) {
+    const n = Number(body.qualityMin);
+    if (!Number.isFinite(n)) return { ok: false, error: "Seuil qualité invalide." };
+    out.qualityMin = int(n, 0, 0, 100);
+  }
   if (body.sourceUrl !== undefined) {
     const link = str(body.sourceUrl).trim();
     if (link) {

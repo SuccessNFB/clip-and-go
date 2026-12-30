@@ -7222,6 +7222,11 @@ function parseGenerateOverrides(raw) {
     if (!Number.isFinite(n)) return { ok: false, error: "Dur\xE9e invalide." };
     out.maxDur = int(n, 60, 12, 120);
   }
+  if (body.qualityMin !== void 0) {
+    const n = Number(body.qualityMin);
+    if (!Number.isFinite(n)) return { ok: false, error: "Seuil qualit\xE9 invalide." };
+    out.qualityMin = int(n, 0, 0, 100);
+  }
   if (body.sourceUrl !== void 0) {
     const link = str(body.sourceUrl).trim();
     if (link) {

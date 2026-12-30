@@ -799,9 +799,18 @@ async function fetchDriveDirect(f, dest) {
   }
   if (!res.ok || !res.body) throw new Error(`Google Drive a refusé le téléchargement (${res.status})`);
   await mkdir(path.dirname(dest), { recursive: true });
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(dest));
-  const st = await stat(dest).catch(() => null);
-  if (!st || st.size < 1) throw new Error("fichier Drive vide");
+  try {
+    await pipeline(Readable.fromWeb(res.body), createWriteStream(dest));
+    const st = await stat(dest).catch(() => null);
+    if (!st || st.size < 1) throw new Error("fichier Drive vide");
+    if (Number(f.size) > 0 && st.size !== Number(f.size)) {
+      throw new Error(`téléchargement incomplet (${st.size}/${f.size} octets)`);
+    }
+  } catch (e) {
+    // Jamais de fichier tronqué laissé dans raw/ : il serait pris pour une vidéo locale au tour suivant.
+    await rm(dest, { force: true }).catch(() => {});
+    throw e;
+  }
   await sleep(300);
 }
 
@@ -866,7 +875,9 @@ async function materializeCampaignFiles(campaign, campDir, { skipVideo = false, 
     const eager = eagerNames
       ? eagerNames.has(f.name) || f.kind === "image"
       : f.kind !== "video";
-    if (!eager && remoteVideos) {
+    if (!eager) {
+      // Musique ou document hors brief : relié à la campagne mais inutile au rendu, pas téléchargé.
+      if (f.kind !== "video" || !remoteVideos) continue;
       remoteVideos.push({ id: f.id, name: f.name, size: Number(f.size || 0), chunkCount: chunks, driveId: f.driveId || "" });
       continue;
     }
