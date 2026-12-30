@@ -17,6 +17,8 @@ import type {
   CampaignGeneration,
   Clip,
   ClipWithProject,
+  DriveImportResult,
+  DriveScan,
   Project,
   ProjectOptions,
   StatusInfo,
@@ -119,6 +121,11 @@ export const api = {
       }),
   },
 
+  drive: {
+    scan: (url: string, opts: { readBriefs?: boolean; fresh?: boolean } = {}) =>
+      request<{ drive: DriveScan }>("/api/drive/scan", { method: "POST", json: { url, ...opts } }),
+  },
+
   agent: {
     plan: (input: AgentPlanInput) => request<{ plan: AgentPlan }>("/api/agent/plan", { method: "POST", json: input }),
     chat: (input: AgentChatInput) => request<AgentChatResponse>("/api/agent/chat", { method: "POST", json: input }),
@@ -177,6 +184,8 @@ export const api = {
       request<{ ok: boolean }>(`/api/campaigns/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}`, {
         method: "DELETE",
       }),
+    importDrive: (id: string, body: { url: string; fileId: string; startChunk?: number }) =>
+      request<DriveImportResult>(`/api/campaigns/${encodeURIComponent(id)}/drive/import`, { method: "POST", json: body }),
   },
 };
 

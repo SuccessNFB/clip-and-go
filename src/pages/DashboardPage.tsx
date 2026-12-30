@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, streamAgentChat, uploadCampaignFile } from "../lib/api";
 import { Icon, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
+import { findDriveUrl, importDriveIntoCampaign, nonDriveUrl } from "../lib/driveImport";
 import type { AgentChatResponse, AgentConversationState, AgentMemoryProfile, AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
 import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
 import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
@@ -193,15 +194,33 @@ export default function DashboardPage() {
   async function runPipeline(
     text: string,
     basePlan: AgentPlan,
-    choice: { campaignId?: string; createName?: string; mode: "existing" | "create"; sourceUrl?: string | null },
+    choice: {
+      campaignId?: string;
+      createName?: string;
+      mode: "existing" | "create";
+      sourceUrl?: string | null;
+      driveUrl?: string | null;
+    },
   ): Promise<boolean> {
     const promptText = text.trim();
     const files = attachmentsRef.current;
     const videos = files.filter((a) => a.kind === "video");
-    const explicitSource = typeof choice.sourceUrl === "string" ? choice.sourceUrl.trim().replace(/[),.;!?]+$/g, "") : "";
+    const rawExplicit = typeof choice.sourceUrl === "string" ? choice.sourceUrl.trim().replace(/[),.;!?]+$/g, "") : "";
+    // Dossier Google Drive : jamais traité comme une vidéo à télécharger ; il est importé dans le projet.
+    const driveUrl = (
+      (typeof choice.driveUrl === "string" ? choice.driveUrl.trim() : "") ||
+      findDriveUrl(promptText) ||
+      findDriveUrl(rawExplicit) ||
+      ""
+    ).trim();
+    // Un dossier Drive présent est LA source : le lien vidéo explicite est ignoré.
+    const explicitSource = driveUrl ? "" : rawExplicit && !findDriveUrl(rawExplicit) ? rawExplicit : "";
+    const promptLink = nonDriveUrl(promptText);
     const urlMatch = /^https?:\/\/[^\s<>"']+$/i.test(explicitSource)
       ? [explicitSource]
-      : promptText.match(/https?:\/\/[^\s<>"']+/i);
+      : promptLink
+        ? [promptLink]
+        : null;
     const prepFiles = files.map((a) => ({ key: a.id, name: a.file.name, kind: a.kind, pct: 0 }));
     const logoAtt = files.find((a) => a.id === logoFileIdRef.current && a.kind === "photo");
     const logoName = logoAtt ? sanitizeFileName(logoAtt.file.name) : "";
@@ -235,8 +254,8 @@ export default function DashboardPage() {
       notes = res.notes;
     }
 
-    // Lien seul (sans vidéo jointe) : montage depuis le lien.
-    if (!videos.length && urlMatch) {
+    // Lien seul (sans vidéo jointe) : montage depuis le lien. Un dossier Drive passe par le projet.
+    if (!videos.length && urlMatch && !driveUrl) {
       setPrep({ title: "Clipio prépare le montage", message: "Enregistrement du lien vidéo…", pct: 30, files: prepFiles });
       try {
         // Projet existant nommé ou choisi : le montage utilise son brief, son logo et ses options.
@@ -348,14 +367,15 @@ export default function DashboardPage() {
         hadVideos = detail.files.some((f) => f.folder === "raw" && f.kind === "video");
       } else {
         const name = (choice.createName || basePlan.create.name || "Nouveau projet").trim().slice(0, 90);
-        if (!videos.length) {
-          throw new ApiError("Ajoute au moins une vidéo (ou indique un lien vidéo) pour créer les clips.", 400);
+        if (!videos.length && !driveUrl) {
+          throw new ApiError("Ajoute au moins une vidéo (ou indique un lien vidéo ou un dossier Drive) pour créer les clips.", 400);
         }
         setPrep((p) => (p ? { ...p, message: `Création du projet « ${name} »…`, pct: 12 } : p));
         const created = await api.campaigns.create({
           name,
           notes,
           ...(logoName ? { logo: logoName } : {}),
+          ...(driveUrl ? { driveUrl } : {}),
           strict: true,
           voiceover: false,
           engine: "remotion",
@@ -387,6 +407,7 @@ export default function DashboardPage() {
         await api.campaigns.update(campaignId, {
           notes: merged,
           ...(logoName ? { logo: logoName } : {}),
+          ...(driveUrl ? { driveUrl } : {}),
           strict: true,
           voiceover: false,
           style: basePlan.style,
@@ -399,16 +420,39 @@ export default function DashboardPage() {
         });
       }
 
-      if (!hadVideos && !videos.length) {
-        throw new ApiError("Ce projet ne contient aucune vidéo. Ajoute au moins une vidéo pour créer les clips.", 400);
+      // 2 bis. Dossier Drive : chaque fichier est ouvert et importé (vidéos, CTA, B-roll, briefs).
+      let driveVideos = 0;
+      if (driveUrl) {
+        setPrep((p) => (p ? { ...p, message: "Analyse du dossier Drive…", pct: 16 } : p));
+        try {
+          const res = await importDriveIntoCampaign(campaignId, driveUrl, (info) => {
+            setPrep((p) => (p ? { ...p, message: info.message, pct: Math.round(16 + (info.pct / 100) * 44) } : p));
+          });
+          // Seules les vidéos principales comptent (un Drive de CTA / B-roll ne lance pas de clips).
+          driveVideos = res.scan.counts.mains;
+          for (const w of res.warnings.slice(0, 3)) toast(w, "error");
+        } catch (e) {
+          throw new ApiError((e as Error)?.message || "Import du Drive impossible.", 400);
+        }
+      }
+
+      if (!hadVideos && !videos.length && !driveVideos) {
+        throw new ApiError(
+          driveUrl
+            ? "Le dossier Drive ne contient aucune vidéo à clipper (seulement des CTA / B-roll ?). Ajoute au moins une vidéo avec dialogue."
+            : "Ce projet ne contient aucune vidéo. Ajoute au moins une vidéo pour créer les clips.",
+          400,
+        );
       }
 
       // 3. Envoi des vidéos, photos (logo) et audios dans raw/ ; briefs dans refs/.
+      const filesBase = driveUrl ? 62 : 18;
+      const filesSpan = driveUrl ? 22 : 64;
       let sent = 0;
       for (const a of files) {
         const folder = a.kind === "video" || a.kind === "photo" || a.kind === "audio" ? "raw" : "refs";
-        const basePct = 18 + (sent / Math.max(1, files.length)) * 64;
-        const span = 64 / Math.max(1, files.length);
+        const basePct = filesBase + (sent / Math.max(1, files.length)) * filesSpan;
+        const span = filesSpan / Math.max(1, files.length);
         setPrep((p) => (p ? { ...p, message: `Envoi de ${a.file.name}…`, pct: basePct } : p));
         await uploadCampaignFile(campaignId, folder, a.file, (pct) => {
           setPrep((p) =>
@@ -559,6 +603,7 @@ export default function DashboardPage() {
         campaignId: res.launch.mode === "existing" ? res.launch.campaignId : undefined,
         createName: res.launch.mode === "create" ? res.launch.createName : undefined,
         sourceUrl: res.state.sourceUrl,
+        driveUrl: res.state.driveUrl,
       });
     }
 
@@ -661,7 +706,7 @@ export default function DashboardPage() {
           </h1>
           <p className="home-sub">
             <span className="home-sub-full">
-              Dépose tes vidéos ou colle un lien : <b>Clipio</b> choisit les meilleurs moments et monte des clips <b>4K</b> prêts à publier.
+              Dépose tes vidéos, colle un lien ou un dossier <b>Drive</b> : <b>Clipio</b> ouvre chaque vidéo, comprend le brief et monte des clips <b>4K</b> prêts à publier.
             </span>
             <span className="home-sub-mobile">Vidéos ou lien → clips prêts à publier.</span>
           </p>

@@ -10,6 +10,10 @@ repère les meilleurs moments et lance le montage.
 - **Accueil / Clipio** : barre de prompt (chips Agent / Auto), pièces jointes vidéos (plusieurs, sans limite de taille),
   photos / logo, briefs en fichiers (.txt, .md, .pdf, .doc, .docx, .rtf, .odt — le texte des .txt, .md, PDF et DOCX est extrait et ajouté aux consignes), aperçu du plan avant lancement,
   réglages manuels, mode automatique. Les liens YouTube se collent directement (yt-dlp + PO token, sans cookies).
+  **Dossier Google Drive en entier** : collez le lien d'un dossier partagé « tous les utilisateurs disposant du lien » ;
+  Clipio ouvre le dossier et ses sous-dossiers, range chaque fichier (vidéos à clipper, CTA, B-roll, briefs, logo,
+  musique), lit le texte des briefs, importe le tout dans la campagne puis mixe : B-roll en coupes pendant la voix,
+  CTA à la fin de chaque clip.
 - **Espace chat Clipio** (`/studio/chat`, onglet « Chat ») : conversation séparée avec un vrai modèle de langage
   en streaming (Baseten), sans voix de synthèse. Clipio reste visible en permanence (humeur, bouche qui parle,
   statut live) et affiche son **activité** sous chaque réponse : demande comprise, marque et créateur analysés,
@@ -113,6 +117,7 @@ npm run build                    # tsc + vite build + api/index.js (bundle Verce
 npm run test:agent               # tests du plan d'agent et du recopy
 npm run test:brain               # cerveau Clipio : streaming, mémoire, marque, tendances, apprentissage
 npm run test:briefs              # extraction des briefs DOCX/.txt/.md et limites des consignes
+npm run test:drive               # dossier Google Drive : scan, rôles CTA/B-roll, briefs, mixage, chat
 npm run test:watchdog            # tests du watchdog (sandbox @vercel/sandbox simulée)
 npm run test:antibot             # détection anti-robot YouTube + relance sandbox fraîche (yt-dlp simulé)
 ```

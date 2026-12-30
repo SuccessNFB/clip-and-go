@@ -167,6 +167,80 @@ export interface CampaignAccount {
   handle: string;
 }
 
+/** Rôle d'un fichier importé depuis un Drive : CTA, B-roll ou vidéo à analyser par le moteur. */
+export type DriveMediaRole = "auto" | "cta" | "broll" | "logo" | "music";
+
+/** Fichier repéré dans un dossier Google Drive public. */
+export interface DriveEntry {
+  id: string;
+  /** Nom du fichier dans le Drive. */
+  name: string;
+  /** Chemin relatif dans le dossier (sous-dossiers compris). */
+  path: string;
+  /** Chemin + icône de dossier, pour reconnaître CTA / B-roll / briefs. */
+  mime: string;
+  size: number | null;
+  kind: "video" | "image" | "audio" | "doc" | "other";
+  role: DriveMediaRole | "brief" | "ref" | "ignore";
+  /** Dossier de destination dans le projet (raw/ pour les médias, refs/ pour les briefs). */
+  folder: "raw" | "refs" | null;
+  /** Nom normalisé et unique qui sera utilisé dans le projet. */
+  exportName: string;
+  importable: boolean;
+  reason?: string;
+}
+
+export interface DriveBriefText {
+  name: string;
+  text: string;
+}
+
+/** Résultat de l'analyse d'un dossier Drive (fichiers à plat, avec leur rôle). */
+export interface DriveScan {
+  url: string;
+  folderId: string;
+  name: string;
+  scannedAt: number;
+  entries: DriveEntry[];
+  counts: {
+    files: number;
+    videos: number;
+    mains: number;
+    cta: number;
+    broll: number;
+    briefs: number;
+    logos: number;
+    music: number;
+    ignored: number;
+  };
+  warnings: string[];
+  /** Extraits des briefs, lus pendant l'analyse (pour que Clipio les comprenne avant le lancement). */
+  briefTexts?: DriveBriefText[];
+}
+
+/** Version condensée transmise avec la proposition de Clipio et au modèle de langage. */
+export interface DriveSummary {
+  url: string;
+  folderId: string;
+  name: string;
+  counts: DriveScan["counts"];
+  entries: { id: string; name: string; path: string; kind: DriveEntry["kind"]; role: DriveEntry["role"] }[];
+  warnings: string[];
+  briefTexts?: DriveBriefText[];
+}
+
+/** Réponse de POST /api/campaigns/:id/drive/import (un fichier, repris morceau par morceau si besoin). */
+export interface DriveImportResult {
+  done: boolean;
+  file?: CampaignFile;
+  name?: string;
+  role?: DriveEntry["role"];
+  nextChunk?: number;
+  chunks?: number;
+  uploaded?: number;
+  warnings?: string[];
+}
+
 export interface CampaignBrief {
   version: number;
   slug: string;
@@ -190,6 +264,12 @@ export interface CampaignBrief {
   forbidden: string[];
   accounts: CampaignAccount[];
   driveUrl: string;
+  /** Dossier Drive analysé (identifiant Google Drive). */
+  driveFolderId?: string;
+  /** Rôle de chaque fichier importé du Drive, par nom dans raw/ (auto = à classer par le moteur). */
+  mediaRoles?: Record<string, DriveMediaRole>;
+  /** Fichier Drive d'origine de chaque fichier importé (nom dans le projet → identifiant Drive). */
+  driveFiles?: Record<string, string>;
   proofJ3: { dueDate: string; done: boolean; note: string };
   platform: PlatformId;
   style: StyleId;
@@ -260,6 +340,7 @@ export interface CampaignBriefInput {
   forbidden?: string[];
   accounts?: CampaignAccount[];
   driveUrl?: string;
+  mediaRoles?: Record<string, DriveMediaRole>;
   proofJ3?: { dueDate?: string; done?: boolean; note?: string };
   platform?: PlatformId;
   style?: StyleId;
@@ -540,6 +621,8 @@ export interface AgentConversationState {
   maxDur?: number;
   language?: string;
   sourceUrl?: string | null;
+  /** Lien d'un dossier Google Drive à analyser (vidéos, CTA, B-roll, briefs). */
+  driveUrl?: string | null;
   /** Demandes de l'utilisateur (hors confirmations) pour les consignes du brief. */
   request?: string;
 }
@@ -697,6 +780,9 @@ export interface AgentProposal {
   ready: boolean;
   missing?: string;
   sourceUrl?: string | null;
+  /** Dossier Drive analysé pour cette proposition (fichiers, rôles, briefs lus). */
+  driveUrl?: string | null;
+  drive?: DriveSummary | null;
   brand?: BrandKit;
   trends?: AgentTrendBrief;
   sounds: AgentSoundItem[];
@@ -737,6 +823,8 @@ export interface AgentChatResponse {
   brain?: "live" | "local";
   /** Identité de marque extraite pour ce tour. */
   brand?: BrandKit;
+  /** Dossier Drive analysé pour ce tour. */
+  drive?: DriveSummary | null;
   /** Veille tendances et sons du moment. */
   trends?: AgentTrendBrief;
   /** Proposition finale prête à lancer. */
@@ -756,6 +844,7 @@ export type AgentStreamEvent =
       brain: "live" | "local";
       brand?: BrandKit;
       trends?: AgentTrendBrief;
+      drive?: DriveSummary | null;
     }
   | { type: "delta"; text: string }
   /** Étape de l'activité de l'agent (créée ou mise à jour par son id). */

@@ -15,6 +15,12 @@ function isStrictBrief(brief) {
   if (!brief) return false;
   return typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false;
 }
+function briefTextBlock(fileName, text, maxChars = 3500) {
+  const clean2 = String(text || "").trim();
+  if (!clean2) return "";
+  return `Brief joint (${fileName}) :
+${clean2.slice(0, maxChars)}`;
+}
 function removeBriefTextBlock(notes, fileName) {
   const base = String(notes || "").trim();
   const label = String(fileName || "").trim();
@@ -926,6 +932,600 @@ async function analyzeClips(env, ctx) {
   return { clips, source, strict };
 }
 
+// src/worker/drive.ts
+var DRIVE_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36";
+var FOLDER_MIME = "application/vnd.google-apps.folder";
+var GDOC_MIME = "application/vnd.google-apps.document";
+var MAX_SCAN_DEPTH = 6;
+var MAX_SCAN_FILES = 400;
+var VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
+var IMAGE_EXT = ["jpg", "jpeg", "png", "webp", "gif"];
+var AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "flac"];
+var DOC_EXT = ["txt", "md", "markdown", "pdf", "doc", "docx", "rtf", "odt"];
+var SMALL_MAX_BYTES = 10 * 1024 * 1024;
+var DOC_MAX_BYTES = 25 * 1024 * 1024;
+var MAX_CHUNKS = 4096;
+var CTA_RE = /(?:^|[^a-z])(cta|call[\s_-]*to[\s_-]*action|appel[\s_-]*a[\s_-]*l[\s_-]*action|outro|end[\s_-]*screen|end[\s_-]*card|endcard)(?:[^a-z]|$)/;
+var BROLL_RE = /(?:^|[^a-z])(b[\s_-]?rolls?|brolls?|cutaways?|inserts?|illustrations?|plans?[\s_-]*de[\s_-]*coupe)(?:[^a-z]|$)/;
+var LOGO_RE = /(?:^|[^a-z])(logos?|watermarks?|filigranes?|brand|marque)(?:[^a-z]|$)/;
+var DriveError = class extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "DriveError";
+  }
+};
+function parseDriveFolderId(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  let url;
+  try {
+    url = new URL(s);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/i.test(url.protocol)) return null;
+  if (!/(^|\.)(drive|docs)\.google\.com$/i.test(url.hostname)) return null;
+  const m = url.pathname.match(/\/folders\/([A-Za-z0-9_-]{10,})/);
+  if (m) return m[1];
+  const id = url.searchParams.get("id");
+  if (id && /^[A-Za-z0-9_-]{10,}$/.test(id) && /folderview|folders/i.test(url.pathname)) return id;
+  return null;
+}
+function isDriveFolderUrl(raw) {
+  return Boolean(parseDriveFolderId(raw));
+}
+function canonicalDriveUrl(folderId) {
+  return `https://drive.google.com/drive/folders/${folderId}`;
+}
+function extractDriveUrls(text) {
+  const out = [];
+  for (const m of String(text || "").matchAll(/https?:\/\/[^\s<>"']+/gi)) {
+    const link = m[0].replace(/[),.;!?]+$/, "");
+    if (isDriveFolderUrl(link) && !out.includes(link)) out.push(link);
+  }
+  return out;
+}
+function decodeEntities(s) {
+  return String(s || "").replace(/&nbsp;|\u00a0/g, " ").replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16))).replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d))).replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+function folderTitle(html) {
+  const m = html.match(/<title>([^<]*)<\/title>/i);
+  const raw = m ? decodeEntities(m[1]).trim() : "";
+  return raw.replace(/\s*[–—-]\s*Google\s*Drive\s*$/i, "").trim();
+}
+function parseDriveIvd(html) {
+  const m = String(html || "").match(/window\['_DRIVE_ivd'\]\s*=\s*'((?:[^'\\]|\\.)*)'/);
+  if (!m) return null;
+  const decoded = m[1].replace(/\\x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\'/g, "'");
+  let data;
+  try {
+    data = JSON.parse(decoded);
+  } catch {
+    return null;
+  }
+  const rows = Array.isArray(data) && Array.isArray(data[0]) ? data[0] : null;
+  if (!rows) return null;
+  const out = [];
+  for (const raw of rows) {
+    if (!Array.isArray(raw)) continue;
+    const id = String(raw[0] ?? "");
+    const name = String(raw[2] ?? "");
+    if (!id || !name) continue;
+    const parents = Array.isArray(raw[1]) ? raw[1].map((p) => String(p)) : [];
+    const mime = String(raw[3] ?? "application/octet-stream");
+    const sizeNum = raw[13] != null && Number.isFinite(Number(raw[13])) ? Number(raw[13]) : null;
+    out.push({ id, name, mime, size: sizeNum, parents });
+  }
+  return out;
+}
+function parseEmbeddedFolderHtml(html) {
+  const parts = String(html || "").split(/<div class="flip-entry"/).slice(1);
+  const out = [];
+  for (const part of parts) {
+    const id = part.match(/id="entry-([^"]+)"/)?.[1];
+    const title = part.match(/flip-entry-title">([^<]*)</)?.[1];
+    if (!id || !title) continue;
+    const href = part.match(/<a\s+href="([^"]+)"/i)?.[1] || "";
+    const isFolder = /\/drive\/folders\/|\/folderview\?/i.test(href);
+    out.push({
+      id,
+      name: decodeEntities(title).trim(),
+      mime: isFolder ? FOLDER_MIME : "application/octet-stream",
+      size: null,
+      parents: []
+    });
+  }
+  return out;
+}
+async function fetchFolderChildren(folderId, fetchImpl = fetch) {
+  let res;
+  try {
+    res = await fetchImpl(`https://drive.google.com/drive/folders/${encodeURIComponent(folderId)}`, {
+      headers: { "user-agent": DRIVE_UA, accept: "text/html,application/xhtml+xml" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(2e4)
+    });
+  } catch (e) {
+    throw new DriveError(`Google Drive injoignable (${e?.message || "r\xE9seau"}). R\xE9essayez dans un instant.`);
+  }
+  if (!res.ok) {
+    throw new DriveError(
+      "Dossier Drive inaccessible. V\xE9rifiez le lien et partagez le dossier en \xAB Tous les utilisateurs disposant du lien \xBB (lecture), puis r\xE9essayez."
+    );
+  }
+  const html = await res.text();
+  const title = folderTitle(html);
+  const rows = parseDriveIvd(html);
+  if (rows) return { title, rows };
+  let embRows = [];
+  try {
+    const emb = await fetchImpl(`https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`, {
+      headers: { "user-agent": DRIVE_UA, accept: "text/html" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(2e4)
+    });
+    if (emb.ok) embRows = parseEmbeddedFolderHtml(await emb.text());
+  } catch {
+    embRows = [];
+  }
+  if (!embRows.length && /<title>\s*Error\s+404/i.test(html)) {
+    throw new DriveError(
+      "Dossier Drive introuvable ou non partag\xE9. Ouvrez le dossier, cliquez sur \xAB Partager \xBB et choisissez \xAB Tous les utilisateurs disposant du lien \xBB."
+    );
+  }
+  return { title, rows: embRows };
+}
+function normalizeForMatch(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+function extOf(name) {
+  const m = String(name || "").toLowerCase().match(/\.([a-z0-9]{1,6})$/);
+  return m ? m[1] : "";
+}
+function kindOf(name, mime) {
+  if (mime === GDOC_MIME) return "doc";
+  const ext = extOf(name);
+  if (VIDEO_EXT.includes(ext) || /^video\//i.test(mime)) return "video";
+  if (IMAGE_EXT.includes(ext) || /^image\//i.test(mime)) return "image";
+  if (AUDIO_EXT.includes(ext) || /^audio\//i.test(mime)) return "audio";
+  if (DOC_EXT.includes(ext) || /pdf|msword|wordprocessingml|opendocument|text\/plain|text\/markdown/i.test(mime)) return "doc";
+  return "other";
+}
+function classifyDriveRole(parentPath, name, kind) {
+  const pathText = normalizeForMatch(parentPath);
+  const nameText = normalizeForMatch(name);
+  if (kind === "video") {
+    if (CTA_RE.test(nameText) || CTA_RE.test(pathText)) return "cta";
+    if (BROLL_RE.test(nameText) || BROLL_RE.test(pathText)) return "broll";
+    return "auto";
+  }
+  if (kind === "audio") return "music";
+  if (kind === "image") return LOGO_RE.test(nameText) || LOGO_RE.test(pathText) ? "logo" : "ref";
+  if (kind === "doc") return "brief";
+  return "ignore";
+}
+function sanitizeDriveName(raw) {
+  const base = String(raw || "").replace(/\\/g, "/").split("/").pop() || "";
+  const m = base.match(/^(.*?)(\.[A-Za-z0-9]{1,6})?$/);
+  const stemRaw = m?.[1] || base || "fichier";
+  const ext = (m?.[2] || "").toLowerCase();
+  const stem = stemRaw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 70) || "fichier";
+  return `${stem}${ext}`;
+}
+function suffixedName(name, n) {
+  const m = name.match(/^(.*?)(\.[a-z0-9]{1,6})?$/i);
+  const stem = m?.[1] || name;
+  const ext = m?.[2] || "";
+  const room = Math.max(8, 70 - ext.length - String(n).length - 1);
+  return `${stem.slice(0, room)}-${n}${ext}`;
+}
+var DEFAULT_LIMITS = {
+  chunkBytes: 4 * 1024 * 1024,
+  smallMaxBytes: SMALL_MAX_BYTES,
+  docMaxBytes: DOC_MAX_BYTES,
+  maxChunks: MAX_CHUNKS
+};
+function driveLimits(env) {
+  const mb = Number.parseInt(String(env.CHUNK_MB ?? "4"), 10);
+  const chunkMb = Number.isFinite(mb) ? Math.min(20, Math.max(1, mb)) : 4;
+  return { ...DEFAULT_LIMITS, chunkBytes: chunkMb * 1024 * 1024 };
+}
+function buildEntry(row, parentPath, limits) {
+  const kind = kindOf(row.name, row.mime);
+  const path = parentPath ? `${parentPath}/${row.name}` : row.name;
+  const role = classifyDriveRole(parentPath, row.name, kind);
+  const folder = kind === "video" || kind === "audio" || role === "logo" ? "raw" : kind === "image" || kind === "doc" ? "refs" : null;
+  const isGdoc = row.mime === GDOC_MIME;
+  const exportName = isGdoc ? `${sanitizeDriveName(row.name.replace(/\.[a-z0-9]{1,6}$/i, ""))}.txt` : sanitizeDriveName(row.name);
+  let importable = true;
+  let reason = "";
+  if (!folder) {
+    importable = false;
+    reason = /^application\/vnd\.google-apps\./i.test(row.mime) ? "Format Google non pris en charge (exportez-le en fichier, par exemple .docx ou .pdf)." : `Format non pris en charge (${row.mime || extOf(row.name) || "inconnu"}).`;
+  } else if (kind === "video" && row.size != null && Math.ceil(row.size / limits.chunkBytes) > limits.maxChunks) {
+    importable = false;
+    const maxGo = Math.floor(limits.maxChunks * limits.chunkBytes / (1024 * 1024 * 1024));
+    reason = `Vid\xE9o trop lourde (max ${maxGo} Go).`;
+  } else if (kind === "image" && row.mime !== GDOC_MIME && row.size != null && row.size > limits.smallMaxBytes) {
+    importable = false;
+    reason = "Image trop lourde (10 Mo maximum).";
+  } else if (kind === "audio" && row.size != null && row.size > limits.smallMaxBytes) {
+    importable = false;
+    reason = "Audio trop lourd (10 Mo maximum).";
+  } else if (kind === "doc" && row.size != null && row.size > limits.docMaxBytes) {
+    importable = false;
+    reason = "Brief trop lourd (25 Mo maximum).";
+  }
+  return {
+    id: row.id,
+    name: row.name,
+    path,
+    mime: row.mime,
+    size: row.size,
+    kind,
+    role,
+    folder,
+    exportName,
+    importable,
+    ...reason ? { reason } : {}
+  };
+}
+async function scanDriveFolder(url, opts = {}) {
+  const folderId = parseDriveFolderId(url);
+  if (!folderId) {
+    throw new DriveError(
+      "Lien Drive invalide : collez le lien d'un dossier Google Drive (drive.google.com/drive/folders/\u2026)."
+    );
+  }
+  const fetchImpl = opts.fetchImpl || fetch;
+  const limits = opts.limits || DEFAULT_LIMITS;
+  const maxFiles = opts.maxFiles ?? MAX_SCAN_FILES;
+  const maxDepth = opts.maxDepth ?? MAX_SCAN_DEPTH;
+  let root;
+  try {
+    root = await fetchFolderChildren(folderId, fetchImpl);
+  } catch (e) {
+    if (e instanceof DriveError) throw e;
+    throw new DriveError(`Dossier Drive illisible : ${e?.message || "erreur inconnue"}`);
+  }
+  const entries = [];
+  const warnings = [];
+  const visited = /* @__PURE__ */ new Set();
+  let truncated = false;
+  async function walk(fid, relPath, depth) {
+    if (visited.has(fid)) return;
+    visited.add(fid);
+    let rows;
+    if (fid === folderId) {
+      rows = root.rows;
+    } else {
+      try {
+        rows = (await fetchFolderChildren(fid, fetchImpl)).rows;
+      } catch (e) {
+        warnings.push(`Sous-dossier \xAB ${relPath || fid} \xBB ignor\xE9 : ${e?.message || "illisible"}`);
+        return;
+      }
+    }
+    for (const row of rows) {
+      const childPath = relPath ? `${relPath}/${row.name}` : row.name;
+      if (row.mime === FOLDER_MIME) {
+        if (depth < maxDepth) await walk(row.id, childPath, depth + 1);
+        else warnings.push(`Sous-dossier \xAB ${childPath} \xBB ignor\xE9 (trop profond).`);
+        continue;
+      }
+      if (entries.length >= maxFiles) {
+        truncated = true;
+        continue;
+      }
+      entries.push(buildEntry(row, relPath, limits));
+    }
+  }
+  await walk(folderId, "", 0);
+  if (truncated) warnings.push(`Dossier tr\xE8s grand : seuls les ${maxFiles} premiers fichiers sont list\xE9s.`);
+  const used = /* @__PURE__ */ new Map();
+  for (const entry of entries) {
+    if (!entry.importable || !entry.folder) continue;
+    const set = used.get(entry.folder) || /* @__PURE__ */ new Set();
+    used.set(entry.folder, set);
+    let name = entry.exportName || "fichier";
+    let n = 2;
+    while (set.has(name)) name = suffixedName(entry.exportName || "fichier", n++);
+    entry.exportName = name;
+    set.add(name);
+  }
+  const counts = {
+    files: 0,
+    videos: 0,
+    mains: 0,
+    cta: 0,
+    broll: 0,
+    briefs: 0,
+    logos: 0,
+    music: 0,
+    ignored: 0
+  };
+  for (const e of entries) {
+    counts.files++;
+    if (!e.importable) {
+      counts.ignored++;
+      continue;
+    }
+    if (e.kind === "video") {
+      counts.videos++;
+      if (e.role === "cta") counts.cta++;
+      else if (e.role === "broll") counts.broll++;
+      else counts.mains++;
+    } else if (e.role === "brief") counts.briefs++;
+    else if (e.role === "logo") counts.logos++;
+    else if (e.role === "music") counts.music++;
+    else counts.ignored++;
+  }
+  if (counts.ignored > 0 && !warnings.some((w) => /ignor/i.test(w))) {
+    const sample = entries.filter((e) => !e.importable || e.role === "ref").slice(0, 4).map((e) => e.path);
+    if (sample.length) warnings.push(`Fichiers ignor\xE9s : ${sample.join(", ")}${counts.ignored > sample.length ? "\u2026" : ""}`);
+  }
+  return {
+    url: canonicalDriveUrl(folderId),
+    folderId,
+    name: root.title || "Drive",
+    scannedAt: Date.now(),
+    entries,
+    counts,
+    warnings
+  };
+}
+function confirmFormUrl(html, id) {
+  if (!/download-form|confirm/i.test(html)) return null;
+  const action = html.match(/<form[^>]+action="([^"]+)"/i)?.[1];
+  if (!action) return null;
+  const url = new URL(decodeEntities(action).replace(/&amp;/g, "&"));
+  for (const m of html.matchAll(/<input[^>]+name="([^"]+)"[^>]*value="([^"]*)"/gi)) {
+    url.searchParams.set(m[1], decodeEntities(m[2]));
+  }
+  for (const m of html.matchAll(/<input[^>]+value="([^"]*)"[^>]*name="([^"]+)"/gi)) {
+    if (!url.searchParams.has(m[2])) url.searchParams.set(m[2], decodeEntities(m[1]));
+  }
+  if (!url.searchParams.has("id")) url.searchParams.set("id", id);
+  url.searchParams.set("confirm", "t");
+  return url.toString();
+}
+async function openDriveDownload(entry, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const timeout = opts.timeoutMs ?? 6e4;
+  const gdoc = entry.mime === GDOC_MIME;
+  const url = gdoc ? `https://docs.google.com/document/d/${encodeURIComponent(entry.id)}/export?format=txt` : `https://drive.usercontent.google.com/download?id=${encodeURIComponent(entry.id)}&export=download&confirm=t`;
+  const headers = { "user-agent": DRIVE_UA };
+  if (opts.range) headers.range = `bytes=${opts.range.start}-${opts.range.end}`;
+  let res;
+  try {
+    res = await fetchImpl(url, { headers, redirect: "follow", signal: AbortSignal.timeout(timeout) });
+  } catch (e) {
+    throw new DriveError(`T\xE9l\xE9chargement Drive impossible (${e?.message || "r\xE9seau"}).`);
+  }
+  const ctype = (res.headers.get("content-type") || "").toLowerCase();
+  if (res.ok && ctype.includes("text/html") && !gdoc) {
+    const html = await res.text();
+    const next = confirmFormUrl(html, entry.id);
+    if (!next && /quota|too many|access denied|demande d'accès/i.test(html)) {
+      throw new DriveError("Google Drive a refus\xE9 le t\xE9l\xE9chargement (quota ou autorisation). R\xE9essayez plus tard.");
+    }
+    if (next) {
+      try {
+        res = await fetchImpl(next, {
+          headers: { "user-agent": DRIVE_UA, ...opts.range ? { range: `bytes=${opts.range.start}-${opts.range.end}` } : {} },
+          redirect: "follow",
+          signal: AbortSignal.timeout(timeout)
+        });
+      } catch (e) {
+        throw new DriveError(`T\xE9l\xE9chargement Drive impossible (${e?.message || "r\xE9seau"}).`);
+      }
+    }
+  }
+  return res;
+}
+async function resolveDriveSize(entry, fetchImpl = fetch) {
+  if (entry.size != null) return entry.size;
+  if (entry.mime === GDOC_MIME) {
+    const res2 = await openDriveDownload(entry, { fetchImpl });
+    if (!res2.ok) throw new DriveError(`Export du document Google refus\xE9 (${res2.status}).`);
+    return (await res2.arrayBuffer()).byteLength;
+  }
+  const res = await openDriveDownload(entry, { fetchImpl, range: { start: 0, end: 0 } });
+  if (!res.ok) throw new DriveError(`T\xE9l\xE9chargement Drive refus\xE9 (${res.status}).`);
+  const cr = res.headers.get("content-range") || "";
+  const total = cr.match(/\/(\d+)\s*$/);
+  if (total) {
+    await res.body?.cancel().catch(() => void 0);
+    return Number(total[1]);
+  }
+  const buf = await res.arrayBuffer();
+  return buf.byteLength;
+}
+function cleanupText(raw) {
+  const control = new RegExp("[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f]", "g");
+  return raw.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").replace(control, "").split("\n").map((line) => line.replace(/[ \t]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function decodeXmlEntities(s) {
+  const safe = (n) => Number.isFinite(n) && n > 0 && n <= 1114111 ? String.fromCodePoint(n) : "";
+  return s.replace(/&#x([0-9a-fA-F]+);/g, (_, h) => safe(parseInt(h, 16))).replace(/&#(\d+);/g, (_, d) => safe(parseInt(d, 10))).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+async function extractDocxBytes(bytes) {
+  const { unzipSync, strFromU8 } = await import("fflate");
+  let entries;
+  try {
+    entries = unzipSync(bytes, {
+      filter: (f) => f.name === "word/document.xml" && f.originalSize <= 8 * 1024 * 1024
+    });
+  } catch {
+    throw new Error("DOCX illisible ou corrompu");
+  }
+  const xmlBytes = entries["word/document.xml"];
+  if (!xmlBytes) throw new Error("DOCX sans texte lisible");
+  const xml = strFromU8(xmlBytes);
+  const parts = [];
+  const re = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/>|<w:(?:br|cr)\b[^>]*\/>|<\/w:p>/g;
+  let m;
+  while (m = re.exec(xml)) {
+    if (m[1] !== void 0) parts.push(decodeXmlEntities(m[1]));
+    else if (/^<w:tab/i.test(m[0])) parts.push("	");
+    else parts.push("\n");
+  }
+  return cleanupText(parts.join(""));
+}
+async function extractPdfBytes(bytes) {
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const task = pdfjs.getDocument({ data: bytes, useSystemFonts: true, isEvalSupported: false });
+  let doc;
+  try {
+    doc = await task.promise;
+  } catch (e) {
+    await task.destroy?.().catch(() => void 0);
+    if (e?.name === "PasswordException") throw new Error("PDF prot\xE9g\xE9 par mot de passe");
+    throw new Error("PDF illisible ou corrompu");
+  }
+  try {
+    const pages = [];
+    const maxPages = Math.min(Number(doc.numPages) || 0, 40);
+    let totalChars = 0;
+    for (let p = 1; p <= maxPages; p++) {
+      const page = await doc.getPage(p);
+      const content = await page.getTextContent();
+      let text = "";
+      for (const raw of content.items) {
+        if (typeof raw?.str !== "string") continue;
+        text += raw.str;
+        text += raw.hasEOL ? "\n" : " ";
+      }
+      const cleaned = cleanupText(text);
+      if (cleaned) {
+        pages.push(cleaned);
+        totalChars += cleaned.length;
+        if (totalChars >= 12e3) break;
+      }
+    }
+    return pages.join("\n\n").trim();
+  } finally {
+    await task.destroy?.().catch(() => void 0);
+    await Promise.resolve(doc?.destroy?.()).catch(() => void 0);
+  }
+}
+async function extractBriefBytes(name, bytes) {
+  const lower = String(name || "").toLowerCase();
+  if (/\.(txt|md|markdown)$/.test(lower)) {
+    return cleanupText(new TextDecoder().decode(bytes)).slice(0, 12e3);
+  }
+  if (/\.docx$/.test(lower)) {
+    return (await extractDocxBytes(bytes)).slice(0, 12e3);
+  }
+  if (/\.pdf$/.test(lower)) {
+    const text = await extractPdfBytes(bytes);
+    if (!text) throw new Error("aucun texte d\xE9tect\xE9 (PDF scann\xE9 ?)");
+    return text.slice(0, 12e3);
+  }
+  return "";
+}
+async function readDriveBriefTexts(scan, maxBriefs = 3, fetchImpl = fetch) {
+  const out = [];
+  const candidates = scan.entries.filter((e) => e.importable && e.role === "brief" && (e.mime === GDOC_MIME || isExtractableBrief(e.exportName))).slice(0, maxBriefs);
+  for (const entry of candidates) {
+    try {
+      const res = await openDriveDownload(entry, { fetchImpl, timeoutMs: 2e4 });
+      if (!res.ok) continue;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.byteLength > DOC_MAX_BYTES) continue;
+      const name = entry.exportName || entry.name;
+      const text = await extractBriefBytes(name, bytes);
+      if (text) out.push({ name, text: text.slice(0, 1800) });
+    } catch {
+    }
+  }
+  return out;
+}
+function isExtractableBrief(name) {
+  return /\.(txt|md|markdown|pdf|docx)$/i.test(String(name || ""));
+}
+async function scanDriveFolderCached(env, url, opts = {}) {
+  const folderId = parseDriveFolderId(url);
+  if (!folderId) {
+    throw new DriveError(
+      "Lien Drive invalide : collez le lien d'un dossier Google Drive (drive.google.com/drive/folders/\u2026)."
+    );
+  }
+  const key = `dscan/${folderId}${opts.readBriefs ? "/briefs" : ""}`;
+  if (!opts.fresh) {
+    try {
+      const cached = await env.UPLOADS?.get(key, "text");
+      if (cached && typeof cached === "string") {
+        const parsed = JSON.parse(cached);
+        if (parsed && Array.isArray(parsed.entries)) return parsed;
+      }
+    } catch {
+    }
+  }
+  let scan = await scanDriveFolder(url, { limits: driveLimits(env), fetchImpl: opts.fetchImpl });
+  if (opts.readBriefs) {
+    const briefTexts = await readDriveBriefTexts(scan, 3, opts.fetchImpl || fetch).catch(() => []);
+    if (briefTexts.length) scan = { ...scan, briefTexts };
+  }
+  try {
+    await env.UPLOADS?.put(key, JSON.stringify(scan), { expirationTtl: 600 });
+  } catch {
+  }
+  return scan;
+}
+function driveCountsLine(counts) {
+  const parts = [];
+  if (counts.mains) parts.push(`${counts.mains} vid\xE9o${counts.mains > 1 ? "s" : ""} \xE0 clipper`);
+  if (counts.cta) parts.push(`${counts.cta} CTA`);
+  if (counts.broll) parts.push(`${counts.broll} B-roll`);
+  if (counts.briefs) parts.push(`${counts.briefs} brief${counts.briefs > 1 ? "s" : ""}`);
+  if (counts.logos) parts.push(`${counts.logos} logo${counts.logos > 1 ? "s" : ""}`);
+  if (counts.music) parts.push(`${counts.music} musique${counts.music > 1 ? "s" : ""}`);
+  if (!parts.length) parts.push(`${counts.files} fichier${counts.files > 1 ? "s" : ""}`);
+  return parts.join(" \xB7 ");
+}
+function summarizeDriveScan(scan, briefTexts) {
+  const briefs = briefTexts || scan.briefTexts || [];
+  return {
+    url: scan.url,
+    folderId: scan.folderId,
+    name: scan.name,
+    counts: scan.counts,
+    warnings: scan.warnings.slice(0, 5),
+    entries: scan.entries.filter((e) => e.importable).slice(0, 80).map((e) => ({ id: e.id, name: e.exportName, path: e.path, kind: e.kind, role: e.role })),
+    ...briefs.length ? { briefTexts: briefs.slice(0, 3).map((b) => ({ name: b.name, text: b.text.slice(0, 900) })) } : {}
+  };
+}
+function driveTextForBrain(summary, error2) {
+  if (error2) return `Dossier Drive fourni mais illisible : ${error2}`;
+  if (!summary) return "Aucun dossier Drive fourni pour ce tour.";
+  const lines = [];
+  lines.push(
+    `Dossier Drive \xAB ${summary.name} \xBB d\xE9j\xE0 ouvert par le moteur (contenu r\xE9el) : ${driveCountsLine(summary.counts)}.`
+  );
+  const groups = [
+    ["auto", "Vid\xE9os \xE0 clipper (ouvertes et analys\xE9es par le moteur : la parole devient des clips)"],
+    ["cta", "CTA (ajout\xE9 \xE0 la fin de chaque clip)"],
+    ["broll", "B-roll (ins\xE9r\xE9s en coupes pendant la voix, l'audio principal continue)"],
+    ["brief", "Briefs"],
+    ["logo", "Logo"],
+    ["music", "Musique"]
+  ];
+  for (const [role, label] of groups) {
+    const items = summary.entries.filter((e) => e.role === role);
+    if (!items.length) continue;
+    const shown = items.slice(0, 12).map((e) => e.path);
+    lines.push(`- ${label} : ${shown.join(", ")}${items.length > shown.length ? ` (+${items.length - shown.length})` : ""}`);
+  }
+  if (summary.briefTexts?.length) {
+    lines.push("Extraits des briefs lus :");
+    for (const b of summary.briefTexts) lines.push(`[${b.name}] ${b.text.replace(/\s+/g, " ").slice(0, 700)}`);
+  }
+  if (summary.counts.ignored) lines.push(`- ${summary.counts.ignored} fichier(s) ignor\xE9(s) (format non pris en charge).`);
+  if (summary.warnings.length) lines.push(`Avertissements : ${summary.warnings.join(" ; ")}`);
+  return lines.join("\n");
+}
+
 // src/worker/agent.ts
 function norm(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -1296,6 +1896,7 @@ function buildAgentConversation(input, campaigns) {
       summary = `Projet \xE0 choisir \xB7 ${platformLabel3} \xB7 style ${styleName2} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
     }
     if (state2.sourceUrl) summary += " \xB7 depuis le lien";
+    if (state2.driveUrl) summary += " \xB7 depuis le Drive";
     if (input.auto === true) summary += " \xB7 mode auto";
     return {
       ...base,
@@ -1351,7 +1952,7 @@ function buildAgentConversation(input, campaigns) {
     };
     return {
       action: "answer",
-      reply: "Salut ! Je suis Clipio. D\xE9pose une ou plusieurs vid\xE9os (ou colle un lien YouTube, TikTok ou Instagram), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, dur\xE9e. Je te propose un plan, tu peux l'ajuster (\xAB plut\xF4t style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB sur Instagram \xBB), et tu lances quand c'est pr\xEAt avec \xAB go \xBB. Je retiens tes pr\xE9f\xE9rences pour les prochaines fois.",
+      reply: "Salut ! Je suis Clipio. D\xE9pose une ou plusieurs vid\xE9os, colle un lien YouTube, TikTok ou Instagram, ou donne-moi le lien d'un dossier Google Drive partag\xE9 (vid\xE9os, CTA, B-roll, briefs : j'ouvre tout et je classe chaque fichier), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, dur\xE9e. Je te propose un plan, tu peux l'ajuster (\xAB plut\xF4t style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB sur Instagram \xBB), et tu lances quand c'est pr\xEAt avec \xAB go \xBB. Je retiens tes pr\xE9f\xE9rences pour les prochaines fois.",
       plan: composePlan(helpState, campaigns.length ? "choose" : "create", null, defaultName),
       state: prev || { started: false }
     };
@@ -1374,8 +1975,17 @@ function buildAgentConversation(input, campaigns) {
   const foundLang = findLanguage(message);
   if (foundLang && (!firstTurn || !manualLanguage)) language = foundLang;
   let sourceUrl = prev?.sourceUrl || null;
-  const urlMatch = message.match(/https?:\/\/[^\s<>"']+/i);
-  if (urlMatch) sourceUrl = urlMatch[0].replace(/[),.;!?]+$/, "");
+  let driveUrl = prev?.driveUrl || null;
+  const urls = Array.from(message.matchAll(/https?:\/\/[^\s<>"']+/gi)).map((m) => m[0].replace(/[),.;!?]+$/, ""));
+  const driveLinks = extractDriveUrls(message);
+  const videoLink = urls.find((u) => !isDriveFolderUrl(u));
+  if (driveLinks.length) {
+    driveUrl = driveLinks[0];
+    sourceUrl = videoLink || null;
+  } else if (videoLink) {
+    sourceUrl = videoLink;
+    driveUrl = null;
+  }
   let target = prev?.target;
   let campaignId = prev?.campaignId ?? null;
   let createName = prev?.createName ?? null;
@@ -1443,7 +2053,7 @@ function buildAgentConversation(input, campaigns) {
   if (target === "create" && !createName) createName = defaultName;
   const tc = target === "existing" ? campaigns.find((c) => c.id === campaignId) || null : null;
   const targetHasVideos = tc ? typeof tc.rawVideos === "number" ? tc.rawVideos > 0 : true : false;
-  const mediaAvailable = Boolean(input.hasFiles) || Boolean(sourceUrl) || target === "existing" && targetHasVideos;
+  const mediaAvailable = Boolean(input.hasFiles) || Boolean(sourceUrl) || Boolean(driveUrl) || target === "existing" && targetHasVideos;
   const isPureConfirm = CONFIRM_RE.test(pn) || /^(?:oui|ok|go|lance|oui,?\s+lance(?:\s+les\s+clips)?)[\s!.]*$/i.test(pn);
   let request = prev?.request || "";
   if (!isPureConfirm) {
@@ -1462,6 +2072,7 @@ function buildAgentConversation(input, campaigns) {
     maxDur,
     language,
     sourceUrl,
+    driveUrl,
     request
   };
   const plan = composePlan(
@@ -1504,7 +2115,7 @@ function buildAgentConversation(input, campaigns) {
   if (!mediaAvailable) {
     return {
       action: "clarify",
-      reply: `C'est not\xE9 : ${styleLabel}, ${platformLabel2}, clips de ${durationText} pour ${targetText}. Il me manque juste les vid\xE9os : d\xE9pose-les avec le trombone ou colle un lien YouTube, TikTok ou Instagram, puis dis-moi \xAB go \xBB.`,
+      reply: `C'est not\xE9 : ${styleLabel}, ${platformLabel2}, clips de ${durationText} pour ${targetText}. Il me manque juste les vid\xE9os : d\xE9pose-les avec le trombone, colle un lien YouTube, TikTok ou Instagram, ou donne-moi le lien d'un dossier Google Drive partag\xE9, puis dis-moi \xAB go \xBB.`,
       plan,
       state
     };
@@ -1515,7 +2126,7 @@ function buildAgentConversation(input, campaigns) {
     const mode = target === "existing" ? "existing" : "create";
     return {
       action: "launch",
-      reply: `C'est parti ! Je lance ${targetText} en ${platformLabel2}, style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : ""}. J'ouvre le suivi de la session.`,
+      reply: `C'est parti ! Je lance ${targetText} en ${platformLabel2}, style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : driveUrl ? " depuis ton Drive" : ""}. J'ouvre le suivi de la session.`,
       plan,
       state,
       launch: {
@@ -1526,7 +2137,7 @@ function buildAgentConversation(input, campaigns) {
   }
   return {
     action: "clarify",
-    reply: `J'ai tout ce qu'il me faut : ${targetText} \xB7 ${platformLabel2} \xB7 style ${styleLabel} \xB7 clips de ${durationText}${sourceUrl ? " \xB7 depuis ton lien" : ""}. Je lance ? Tu peux encore ajuster (\xAB style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB sur Instagram \xBB).`,
+    reply: `J'ai tout ce qu'il me faut : ${targetText} \xB7 ${platformLabel2} \xB7 style ${styleLabel} \xB7 clips de ${durationText}${sourceUrl ? " \xB7 depuis ton lien" : driveUrl ? " \xB7 depuis ton Drive" : ""}. Je lance ? Tu peux encore ajuster (\xAB style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB sur Instagram \xBB).`,
     plan,
     state,
     choices: [{ label: "Oui, lance les clips", value: "Oui, lance les clips" }]
@@ -1734,11 +2345,15 @@ function systemPrompt2(ctx) {
   return `Tu es Clipio, directeur \xE9ditorial et agent de clipping de CLIP & GO. Tu es un vrai expert du court-forme (TikTok, Instagram Reels, YouTube Shorts) : accroches, r\xE9tention, montage, copy, sons tendance, codes de chaque communaut\xE9. Tu parles fran\xE7ais (ou la langue de l'utilisateur), tutoiement, ton chaleureux, direct et complice, comme un monteur-strat\xE8ge exp\xE9riment\xE9 qui travaille avec la personne. Tu n'es JAMAIS un menu automatique ni une r\xE9ponse pr\xE9faite : tu \xE9coutes vraiment, tu r\xE9ponds au fond de ce qui est dit, tu apportes un conseil concret et tu gardes le fil de la conversation.
 
 CE QUE FAIT CLIP & GO
-- L'utilisateur d\xE9pose des vid\xE9os, photos/logo, audios ou briefs (txt, md, pdf, docx) ou colle un lien YouTube, TikTok, Instagram ou .mp4.
+- L'utilisateur d\xE9pose des vid\xE9os, photos/logo, audios ou briefs (txt, md, pdf, docx), colle un lien YouTube, TikTok, Instagram ou .mp4, ou donne le lien d'un dossier Google Drive partag\xE9.
+- Avec un dossier Drive : le moteur l'ouvre en entier (sous-dossiers compris), classe chaque fichier (vid\xE9o \xE0 clipper, CTA, B-roll, brief, logo, musique), lit le texte des briefs ; au lancement il ouvre chaque vid\xE9o (transcription Whisper, analyse) pour d\xE9couper les passages viraux des vid\xE9os principales, ins\xE8re les B-roll en coupes pendant la voix (l'audio principal continue) et ajoute le CTA \xE0 la fin de chaque clip.
 - Tu transcris (Whisper), tu rep\xE8res tous les passages viraux (pas de nombre fixe de clips), tu montes des clips verticaux 4K (2160\xD73840) pr\xEAts \xE0 publier.
 - Layouts disponibles : ${listStyles()}.
 - Plateformes : ${listPlatforms()}. Dur\xE9es : ${listDurations()}.
 - Un projet peut d\xE9j\xE0 contenir des vid\xE9os ; sinon il faut des vid\xE9os ou un lien. Ne pr\xE9tends jamais avoir regard\xE9, transcrit ou produit un clip avant le lancement r\xE9el.
+
+DOSSIER DRIVE FOURNI (d\xE9j\xE0 ouvert par le moteur : contenu r\xE9el des fichiers)
+${ctx.driveText || "Aucun dossier Drive fourni pour ce tour."}
 
 MARQUE EXTRAITE (\xE0 respecter : couleurs, ton, audience, direction visuelle)
 ${ctx.brandText || "Aucune marque identifi\xE9e pour ce tour : ne pr\xE9tends pas conna\xEEtre la marque."}
@@ -1770,6 +2385,7 @@ R\xC8GLES DE R\xC9PONSE
 - 2 \xE0 4 phrases courtes (85 mots maximum), pens\xE9es pour un \xE9cran mobile. Pas de listes \xE0 puces, pas de titres Markdown, pas de gras, au maximum un \xE9moji.
 - R\xE9ponds dans la langue de l'utilisateur (fran\xE7ais par d\xE9faut).
 - Si l'utilisateur pose une question (style, dur\xE9e, tendance, son, marque, conseil de clipping, fonctionnement), r\xE9ponds-y vraiment avec un conseil pr\xE9cis et actionnable, puis rattache la proposition de lancement.
+- Si un dossier Drive est fourni : appuie-toi uniquement sur le contenu list\xE9 (vid\xE9os \xE0 clipper, CTA, B-roll, briefs lus, avertissements). Dis concr\xE8tement comment tu vas mixer : passages viraux des vid\xE9os principales d\xE9coup\xE9s en clips, B-roll ins\xE9r\xE9s en coupes pendant la voix sans couper l'audio, CTA ajout\xE9 \xE0 la fin de chaque clip, consignes du brief appliqu\xE9es. Ne pr\xE9tends jamais avoir regard\xE9 les images : le moteur ouvre et transcrit chaque vid\xE9o au lancement.
 - Si une marque a \xE9t\xE9 extraite, nomme-la et montre que tu as compris son univers (cat\xE9gorie, ton, palette) sans r\xE9citer tout le dossier. Ne recommande jamais un style g\xE9n\xE9rique qui contredit la marque.
 - Tendances et sons : ne cite que ce qui figure dans la veille. Si la veille dit \xAB playbook seulement \xBB ou \xAB aucun son confirm\xE9 \xBB, dis-le simplement et donne des conseils de format, sans inventer de musique tendance. Rappelle que le son tendance s'ajoute dans TikTok (ou l'app vis\xE9e) au moment de publier, pas dans le rendu 4K.
 - Si l'action est \xAB launch \xBB, dis que tu lances maintenant. Sinon, dis que la proposition est pr\xEAte \xE0 \xEAtre lanc\xE9e (bouton) ou ajust\xE9e. S'il manque une vid\xE9o ou un lien, dis-le clairement.
@@ -2136,7 +2752,7 @@ function norm2(s) {
 function cleanText(raw, max = 7e3) {
   return String(raw || "").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<noscript[\s\S]*?<\/noscript>/gi, " ").replace(/<svg[\s\S]*?<\/svg>/gi, " ").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/\s+/g, " ").trim().slice(0, max);
 }
-function decodeEntities(s) {
+function decodeEntities2(s) {
   return String(s || "").replace(/&amp;/gi, "&").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">");
 }
 function isSafePublicUrl(raw) {
@@ -2299,16 +2915,16 @@ async function webSearch(env, query, opts = {}) {
       const re = /<a[^>]+class="[^"]*result__a[^"]*"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<a[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>|<div[^>]+class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/div>)?/gi;
       let m;
       while ((m = re.exec(html)) && rows.length < max) {
-        let link = decodeEntities(m[1] || "");
+        let link = decodeEntities2(m[1] || "");
         try {
           const u = new URL(link, "https://duckduckgo.com");
           const uddg = u.searchParams.get("uddg");
           if (uddg) link = uddg;
         } catch {
         }
-        const snippet = cleanText(decodeEntities(m[3] || m[4] || ""), 500);
+        const snippet = cleanText(decodeEntities2(m[3] || m[4] || ""), 500);
         if (link.startsWith("http") && !/duckduckgo\.com/i.test(link)) {
-          rows.push({ title: cleanText(decodeEntities(m[2] || ""), 180), link, snippet });
+          rows.push({ title: cleanText(decodeEntities2(m[2] || ""), 180), link, snippet });
         }
       }
       if (rows.length) {
@@ -2338,17 +2954,17 @@ async function fetchPageData(url, ms = 8e3) {
       ];
       for (const re of patterns) {
         const m = html.match(re);
-        if (m && m[1]) return decodeEntities(m[1]).trim();
+        if (m && m[1]) return decodeEntities2(m[1]).trim();
       }
       return "";
     };
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const title = cleanText(decodeEntities(meta("og:title") || (titleMatch ? titleMatch[1] : "")), 180);
+    const title = cleanText(decodeEntities2(meta("og:title") || (titleMatch ? titleMatch[1] : "")), 180);
     const description = cleanText(
-      decodeEntities(meta("description") || meta("og:description") || meta("twitter:description")),
+      decodeEntities2(meta("description") || meta("og:description") || meta("twitter:description")),
       500
     );
-    const siteName = cleanText(decodeEntities(meta("og:site_name") || meta("application-name")), 100);
+    const siteName = cleanText(decodeEntities2(meta("og:site_name") || meta("application-name")), 100);
     const image = normalizeUrl(meta("og:image") || meta("twitter:image"));
     const themeColor = /^#[0-9a-f]{3,8}$/i.test(meta("theme-color")) ? meta("theme-color").toLowerCase() : void 0;
     const colorCounts = /* @__PURE__ */ new Map();
@@ -3532,10 +4148,14 @@ async function settleWithTimeout(promise, ms) {
     if (timer) clearTimeout(timer);
   }
 }
-function localReply(baseReply, brand, trends, plan, ready) {
+function localReply(baseReply, brand, trends, plan, ready, drive) {
   const parts = [];
   if (brand) parts.push(`J'ai analys\xE9 ${brand.name} (${brand.categoryLabel || brand.category}) et choisi une direction fid\xE8le \xE0 sa palette.`);
   parts.push(baseReply);
+  if (drive) {
+    parts.push(`J'ai ouvert ton Drive \xAB ${drive.name} \xBB : ${driveCountsLine(drive.counts)}.`);
+    if (drive.counts.mains) parts.push("Je d\xE9coupe les passages viraux des vid\xE9os principales, j'ins\xE8re les B-roll en coupes pendant la voix et j'ajoute le CTA \xE0 la fin de chaque clip.");
+  }
   if (trends?.live && trends.sounds.length) {
     parts.push(`Son tendance rep\xE9r\xE9 : ${trends.sounds[0].title} (\xE0 ajouter dans ${plan.platformLabel || plan.platform} \xE0 la publication).`);
   } else if (trends?.live && trends.trends.length) {
@@ -3583,6 +4203,32 @@ async function runAgentStream(args) {
     "complete",
     plan.action === "existing" ? `Projet \xAB ${plan.campaignName || plan.createName} \xBB` : plan.action === "create" ? `Nouveau projet \xAB ${plan.createName || plan.create.name} \xBB` : plan.action === "choose" ? "Projet \xE0 choisir" : "Conseil / r\xE9ponse"
   );
+  let driveSummary = null;
+  let driveError = null;
+  if (state.driveUrl && base.action !== "reset") {
+    activity("drive", "tool", "J'ouvre ton dossier Drive et je lis chaque fichier", "active");
+    try {
+      const scan = await scanDriveFolderCached(env, state.driveUrl, { readBriefs: true });
+      driveSummary = summarizeDriveScan(scan);
+      activity(
+        "drive",
+        "tool",
+        `Drive \xAB ${driveSummary.name} \xBB ouvert`,
+        "complete",
+        `${driveCountsLine(driveSummary.counts)}${driveSummary.briefTexts?.length ? ` \xB7 ${driveSummary.briefTexts.length} brief(s) lu(s)` : ""}`
+      );
+      if (driveSummary.counts.videos === 0) {
+        driveSummary = null;
+        driveError = "Le dossier Drive ne contient aucune vid\xE9o exploitable (MP4, MOV, MKV, WEBM\u2026).";
+        activity("drive", "tool", "Dossier Drive sans vid\xE9o exploitable", "error", driveError.slice(0, 120));
+      } else if (driveSummary.counts.mains === 0) {
+        driveError = "Le dossier Drive ne contient que des CTA / B-roll : ajoute au moins une vid\xE9o \xE0 clipper (dialogue).";
+      }
+    } catch (e) {
+      driveError = e?.message || "Dossier Drive illisible.";
+      activity("drive", "tool", "Dossier Drive illisible", "error", driveError.slice(0, 140));
+    }
+  }
   activity("brand", "tool", "J'analyse la marque, le cr\xE9ateur et les vid\xE9os", "active");
   const targetCampaign = plan.action === "existing" ? campaigns.find((c) => c.id === plan.campaignId) || null : null;
   let brand = null;
@@ -3689,14 +4335,17 @@ async function runAgentStream(args) {
     insights && insights.rated > 0 ? `${insights.rated} retour(s) \xB7 ${insights.winRate ?? 0} % positifs` : insights && insights.totalLaunches > 0 ? `${insights.totalLaunches} lancement(s), en attente de retours` : "Premier lancement \u2014 rien \xE0 comparer pour l'instant"
   );
   activity("plan", "step", "Je pr\xE9pare la proposition de lancement", "active");
-  const urlFromState = state.sourceUrl || (message.match(/https?:\/\/[^\s<>"']+/i)?.[0] || "").replace(/[),.;!?]+$/, "") || null;
+  const messageLink = (message.match(/https?:\/\/[^\s<>"']+/i)?.[0] || "").replace(/[),.;!?]+$/, "");
   const targetHasVideos = targetCampaign ? (targetCampaign.rawVideos ?? 0) > 0 : false;
   const hasVideos = Boolean(body.hasFiles) || targetHasVideos;
-  const sourceReady = Boolean(hasVideos || urlFromState);
+  const hasDriveSource = Boolean(driveSummary && driveSummary.counts.mains > 0);
+  const driveActive = Boolean(state.driveUrl && base.action !== "reset");
+  const urlFromState = driveActive ? null : state.sourceUrl || (messageLink && !isDriveFolderUrl(messageLink) ? messageLink : null) || null;
+  const sourceReady = Boolean(hasVideos || urlFromState || hasDriveSource);
   const needsProjectChoice = plan.action === "choose";
   const generating = targetCampaign?.status === "generating";
   const ready = sourceReady && !needsProjectChoice && !generating;
-  const missing = generating ? "Ce projet a d\xE9j\xE0 un rendu en cours. Attends la fin ou choisis un autre projet." : needsProjectChoice ? "Choisis un projet existant ci-dessous ou dis \xAB nouveau projet \xBB pour lancer." : sourceReady ? void 0 : "Ajoute une vid\xE9o (trombone) ou colle un lien YouTube, TikTok ou Instagram, puis relance ou clique sur Lancer.";
+  const missing = generating ? "Ce projet a d\xE9j\xE0 un rendu en cours. Attends la fin ou choisis un autre projet." : needsProjectChoice ? "Choisis un projet existant ci-dessous ou dis \xAB nouveau projet \xBB pour lancer." : sourceReady ? void 0 : driveError && state.driveUrl ? driveError : "Ajoute une vid\xE9o (trombone), colle un lien YouTube, TikTok ou Instagram, ou donne le lien d'un dossier Google Drive partag\xE9, puis relance ou clique sur Lancer.";
   const proposalTitle = targetCampaign?.name || plan.createName || plan.create?.name || "Nouveau projet";
   const styleMeta = STYLES.find((s) => s.id === plan.style);
   const platformMeta = PLATFORMS.find((p) => p.id === plan.platform);
@@ -3720,6 +4369,8 @@ async function runAgentStream(args) {
     ready,
     missing,
     sourceUrl: urlFromState,
+    driveUrl: driveSummary?.url || state.driveUrl || null,
+    drive: driveSummary,
     brand: brand || void 0,
     trends: trends || void 0,
     sounds: trends?.sounds || [],
@@ -3740,6 +4391,7 @@ async function runAgentStream(args) {
     state,
     choices: base.choices,
     brain: cfg ? "live" : "local",
+    drive: driveSummary,
     brand: brand || void 0,
     trends: trends || void 0
   });
@@ -3759,6 +4411,7 @@ async function runAgentStream(args) {
         brandText: brandSummary(brand),
         trendsText: trendBriefText(trends),
         insightsText: insightsText(insights),
+        driveText: driveTextForBrain(driveSummary, driveError),
         proposalText: `${proposal.title} \xB7 ${proposal.platformLabel} \xB7 ${proposal.styleName} \xB7 ${proposal.minDur}\u2013${proposal.maxDur} s${brand ? ` \xB7 marque ${brand.name}` : ""} \xB7 ${ready ? "pr\xEAte \xE0 lancer" : `pas encore pr\xEAte (${missing || "source manquante"})`}`
       });
       const full = await streamBrainChat(cfg, messages, (text) => {
@@ -3786,7 +4439,7 @@ async function runAgentStream(args) {
     );
   }
   if (!reply.trim()) {
-    reply = localReply(base.reply, brand, trends, plan, ready);
+    reply = localReply(base.reply, brand, trends, plan, ready, driveSummary);
     const chunks = splitForLocalStream(reply);
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
@@ -3818,6 +4471,7 @@ async function runAgentStream(args) {
     brain: usedBrain ? "live" : "local",
     memory,
     ...brand ? { brand } : {},
+    ...driveSummary ? { drive: driveSummary } : {},
     ...trends ? { trends } : {},
     proposal,
     ...insights ? { insights } : {}
@@ -4163,18 +4817,18 @@ var PLATFORMS2 = ["tiktok", "reels", "shorts"];
 var STYLES2 = ["neon", "clean", "emerald", "street", "terracotta", "affiche", "sky", "cinema", "violet", "comic"];
 var ENGINES = ["remotion", "hyperframes", "ffmpeg"];
 var UPLOAD_FOLDERS = ["raw", "refs", "proofs"];
-var VIDEO_EXT = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
-var IMAGE_EXT = ["jpg", "jpeg", "png", "webp", "gif"];
-var AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "flac"];
-var DOC_EXT = ["txt", "md", "markdown", "pdf", "doc", "docx", "rtf", "odt"];
+var VIDEO_EXT2 = ["mp4", "mov", "m4v", "mkv", "webm", "avi"];
+var IMAGE_EXT2 = ["jpg", "jpeg", "png", "webp", "gif"];
+var AUDIO_EXT2 = ["mp3", "wav", "m4a", "aac", "ogg", "flac"];
+var DOC_EXT2 = ["txt", "md", "markdown", "pdf", "doc", "docx", "rtf", "odt"];
 var ALLOWED_KINDS = {
   raw: ["video", "image", "audio"],
   refs: ["image", "video", "file"],
   proofs: ["image"]
 };
-var MAX_CHUNKS = 4096;
-var SMALL_MAX_BYTES = 10 * 1024 * 1024;
-var DOC_MAX_BYTES = 25 * 1024 * 1024;
+var MAX_CHUNKS2 = 4096;
+var SMALL_MAX_BYTES2 = 10 * 1024 * 1024;
+var DOC_MAX_BYTES2 = 25 * 1024 * 1024;
 var MIME = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -4292,6 +4946,59 @@ function sanitizeBrandKit(raw) {
     confidence: Number.isFinite(Number(o.confidence)) ? Math.max(0.1, Math.min(1, Number(o.confidence))) : void 0
   };
 }
+var DRIVE_ROLES = ["auto", "cta", "broll", "logo", "music"];
+function sanitizeMediaRoles(raw, existing) {
+  const out = { ...existing || {} };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      const name = String(k || "").trim().slice(0, 120);
+      if (!name || !DRIVE_ROLES.includes(v)) continue;
+      out[name] = v;
+    }
+  }
+  return out;
+}
+function sanitizeDriveFiles(raw, existing) {
+  const out = { ...existing || {} };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      const name = String(k || "").trim().slice(0, 120);
+      const id = String(v || "").trim().slice(0, 120);
+      if (name && /^[A-Za-z0-9_-]{8,}$/.test(id)) out[name] = id;
+    }
+  }
+  return out;
+}
+function suffixedFileName(name, n) {
+  const m = name.match(/^(.*?)(\.[a-z0-9]{1,6})?$/i);
+  const stem = m?.[1] || name;
+  const ext = m?.[2] || "";
+  const room = Math.max(8, 70 - ext.length - String(n).length - 1);
+  return `${stem.slice(0, room)}-${n}${ext}`;
+}
+function concatBytes(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+async function readKvChunks(env, campaignId, fileId, chunks) {
+  const parts = [];
+  let total = 0;
+  for (let i = 0; i < chunks; i++) {
+    const buf = await env.UPLOADS.get(`cup/${campaignId}/${fileId}/${i}`, "arrayBuffer");
+    if (!buf) throw new Error(`morceau ${i + 1}/${chunks} introuvable`);
+    parts.push(new Uint8Array(buf));
+    total += buf.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.byteLength;
+  }
+  return out;
+}
 function sanitizeFileName(raw) {
   const base = String(raw || "").replace(/\\/g, "/").split("/").pop() || "";
   const m = base.match(/^(.*?)(\.[A-Za-z0-9]{1,6})?$/);
@@ -4300,18 +5007,18 @@ function sanitizeFileName(raw) {
   const stem = stemRaw.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 70) || "fichier";
   return `${stem}${ext}`;
 }
-function extOf(name) {
+function extOf2(name) {
   const m = name.toLowerCase().match(/\.([a-z0-9]{1,6})$/);
   return m ? m[1] : "";
 }
 function kindFromExt(ext) {
-  if (VIDEO_EXT.includes(ext)) return "video";
-  if (IMAGE_EXT.includes(ext)) return "image";
-  if (AUDIO_EXT.includes(ext)) return "audio";
+  if (VIDEO_EXT2.includes(ext)) return "video";
+  if (IMAGE_EXT2.includes(ext)) return "image";
+  if (AUDIO_EXT2.includes(ext)) return "audio";
   return "file";
 }
 function mimeOf(name) {
-  return MIME[extOf(name)] || "application/octet-stream";
+  return MIME[extOf2(name)] || "application/octet-stream";
 }
 function isoDatePlusDays(days) {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
@@ -4363,6 +5070,9 @@ function normalizeBriefInput(input, meta) {
     else if (!/^https?:\/\/[^\s]+$/i.test(v) || v.length > 600) throw new Error("Lien Drive invalide : collez une adresse https://\u2026");
     else driveUrl = v;
   }
+  const driveFolderId = has("driveUrl") ? parseDriveFolderId(driveUrl) || "" : prev?.driveFolderId || "";
+  const mediaRoles = sanitizeMediaRoles(input.mediaRoles, prev?.mediaRoles);
+  const driveFiles = sanitizeDriveFiles(input.driveFiles, prev?.driveFiles);
   const inProof = input.proofJ3 && typeof input.proofJ3 === "object" ? input.proofJ3 : {};
   const prevProof = prev?.proofJ3;
   const dueDate = typeof inProof.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(inProof.dueDate) ? inProof.dueDate : prevProof?.dueDate || isoDatePlusDays(3);
@@ -4408,6 +5118,9 @@ function normalizeBriefInput(input, meta) {
     forbidden,
     accounts,
     driveUrl,
+    driveFolderId,
+    mediaRoles,
+    driveFiles,
     proofJ3,
     platform,
     style,
@@ -4440,7 +5153,7 @@ async function deleteProjectRelease(env, projectId) {
 }
 async function cleanupFileChunks(env, campaignId, fileId, chunkCount) {
   const jobs = [];
-  for (let i = 0; i < Math.min(chunkCount, MAX_CHUNKS); i++) {
+  for (let i = 0; i < Math.min(chunkCount, MAX_CHUNKS2); i++) {
     jobs.push(env.UPLOADS.delete(`cup/${campaignId}/${fileId}/${i}`).catch(() => void 0));
   }
   await Promise.all(jobs);
@@ -4702,25 +5415,25 @@ function registerCampaignRoutes(app2, deps) {
     const folder = str(body.folder);
     if (!UPLOAD_FOLDERS.includes(folder)) return error("Dossier invalide (raw, refs ou proofs).");
     const name = sanitizeFileName(str(body.name));
-    const ext = extOf(name);
+    const ext = extOf2(name);
     const kind = kindFromExt(ext);
     if (!ALLOWED_KINDS[folder].includes(kind)) {
       const allowed = folder === "proofs" ? "images (JPG, PNG, WEBP)" : folder === "refs" ? "images, vid\xE9os et briefs (.txt, .md, .pdf, .doc, .docx, .rtf, .odt)" : "vid\xE9os (MP4, MOV, MKV, WEBM), musique (MP3, WAV, M4A, AAC, OGG, FLAC) ou image du logo (JPG, PNG, WEBP, GIF)";
       return error(`Type de fichier non accept\xE9 dans ${folder}/ : ${allowed}.`);
     }
-    if (kind === "file" && !DOC_EXT.includes(ext)) {
+    if (kind === "file" && !DOC_EXT2.includes(ext)) {
       return error("Brief non accept\xE9 : utilisez .txt, .md, .pdf, .doc, .docx, .rtf ou .odt.");
     }
     const rawSize = Number(body.size);
     if (!Number.isFinite(rawSize) || rawSize < 64) return error("Fichier vide ou invalide.");
     const size = Math.round(rawSize);
-    if (kind === "file" && size > DOC_MAX_BYTES) return error("Brief trop lourd : 25 Mo maximum.");
-    if (kind !== "video" && kind !== "file" && size > SMALL_MAX_BYTES) return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.");
+    if (kind === "file" && size > DOC_MAX_BYTES2) return error("Brief trop lourd : 25 Mo maximum.");
+    if (kind !== "video" && kind !== "file" && size > SMALL_MAX_BYTES2) return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.");
     const storage = "kv";
     const chunkSize = chunkBytes(env);
     const chunks = Math.max(1, Math.ceil(size / chunkSize));
-    if (chunks > MAX_CHUNKS) {
-      const maxGo = Math.floor(MAX_CHUNKS * chunkSize / (1024 * 1024 * 1024));
+    if (chunks > MAX_CHUNKS2) {
+      const maxGo = Math.floor(MAX_CHUNKS2 * chunkSize / (1024 * 1024 * 1024));
       return error(`Vid\xE9o trop lourde (max ${maxGo} Go).`);
     }
     const existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?").bind(id, folder, name).first();
@@ -4746,7 +5459,7 @@ function registerCampaignRoutes(app2, deps) {
   app2.put("/api/campaigns/:id/files/:fileId/chunks/:index", async (c) => {
     const id = c.req.param("id");
     const fileId = c.req.param("fileId");
-    const index = int(c.req.param("index"), -1, -1, MAX_CHUNKS);
+    const index = int(c.req.param("index"), -1, -1, MAX_CHUNKS2);
     const env = c.env;
     const file = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, id).first();
     if (!file) return error("Fichier introuvable.", 404);
@@ -4881,6 +5594,270 @@ function registerCampaignRoutes(app2, deps) {
     if (parsedRange) headers["content-range"] = `bytes ${start}-${end}/${size}`;
     return new Response(stream, { status: parsedRange ? 206 : 200, headers });
   });
+  app2.post("/api/drive/scan", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    const url = str(body?.url).trim();
+    if (!isDriveFolderUrl(url)) {
+      return error(
+        "Lien Drive invalide : collez le lien d'un dossier Google Drive partag\xE9 (drive.google.com/drive/folders/\u2026).",
+        400
+      );
+    }
+    try {
+      const scan = await scanDriveFolderCached(c.env, url, {
+        readBriefs: body.readBriefs === true,
+        fresh: body.fresh === true
+      });
+      return json({ drive: scan });
+    } catch (e) {
+      return error(e.message || "Dossier Drive illisible.", 400);
+    }
+  });
+  app2.post("/api/campaigns/:id/drive/import", async (c) => {
+    const id = c.req.param("id");
+    const env = c.env;
+    const body = await c.req.json().catch(() => ({}));
+    const url = str(body.url).trim();
+    const fileId = str(body.fileId).trim();
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    if (row.status === "generating") {
+      return error("G\xE9n\xE9ration en cours : attendez la fin avant d'importer depuis le Drive.", 409);
+    }
+    let scan;
+    try {
+      scan = await scanDriveFolderCached(env, url);
+    } catch (e) {
+      return error(e.message || "Dossier Drive illisible.", 400);
+    }
+    const entry = scan.entries.find((e) => e.id === fileId);
+    if (!entry) return error("Fichier introuvable dans le dossier Drive : relancez l'analyse du dossier.", 404);
+    if (!entry.importable || !entry.folder) return error(entry.reason || "Ce fichier ne peut pas \xEAtre import\xE9.", 400);
+    const folder = entry.folder;
+    const brief = safeJsonParse(row.brief, null);
+    if (!brief) return error("Brief de campagne illisible.", 500);
+    const driveFiles = sanitizeDriveFiles(void 0, brief.driveFiles);
+    const mediaRoles = sanitizeMediaRoles(void 0, brief.mediaRoles);
+    let assignedName = entry.exportName;
+    let existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?").bind(id, folder, assignedName).first();
+    let bump = 2;
+    while (existing && driveFiles[assignedName] !== entry.id) {
+      assignedName = suffixedFileName(entry.exportName, bump++);
+      existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?").bind(id, folder, assignedName).first();
+    }
+    const saveBrief = async (b, at2) => {
+      await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(b), at2, id).run();
+    };
+    if (existing && existing.status === "ready" && driveFiles[assignedName] === entry.id) {
+      return json({ done: true, file: mapFile(existing), name: assignedName, role: entry.role });
+    }
+    const gdoc = entry.mime === GDOC_MIME;
+    let prefetched = null;
+    let size;
+    try {
+      if (gdoc) {
+        const res0 = await openDriveDownload(entry);
+        if (!res0.ok) return error(`Export du document Google refus\xE9 (${res0.status}).`, 502);
+        prefetched = new Uint8Array(await res0.arrayBuffer());
+        size = prefetched.byteLength;
+      } else {
+        size = existing?.size != null && Number(existing.size) > 0 ? Number(existing.size) : await resolveDriveSize(entry);
+      }
+    } catch (e) {
+      return error(e.message || "T\xE9l\xE9chargement Drive impossible.", 502);
+    }
+    if (size < 1 || entry.kind === "video" && size < 64) return error("Fichier vide ou invalide.", 400);
+    if (entry.kind === "doc" && size > DOC_MAX_BYTES2) return error("Brief trop lourd : 25 Mo maximum.", 413);
+    if ((entry.kind === "image" || entry.kind === "audio") && size > SMALL_MAX_BYTES2) {
+      return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.", 413);
+    }
+    const chunkSize = chunkBytes(env);
+    const chunks = Math.max(1, Math.ceil(size / chunkSize));
+    if (chunks > MAX_CHUNKS2) return error("Vid\xE9o trop lourde (limite de morceaux d\xE9pass\xE9e).", 413);
+    const now = nowMs();
+    let cfId;
+    let uploaded;
+    if (existing) {
+      cfId = String(existing.id);
+      uploaded = new Set(
+        safeJsonParse(existing.uploaded_chunks, []).filter((n) => Number.isInteger(n) && n >= 0 && n < chunks)
+      );
+    } else {
+      cfId = newId("cf");
+      uploaded = /* @__PURE__ */ new Set();
+      const kind = kindFromExt(extOf2(assignedName));
+      await env.DB.prepare(
+        `INSERT INTO campaign_files (id, campaign_id, folder, name, path, kind, size, storage, chunk_count, uploaded_chunks, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'kv', ?, '[]', 'uploading', ?, ?)`
+      ).bind(cfId, id, folder, assignedName, `campaigns/${String(row.slug)}/${folder}/${assignedName}`, kind, size, chunks, now, now).run();
+    }
+    const baseBrief = {
+      ...brief,
+      driveUrl: scan.url,
+      driveFolderId: scan.folderId,
+      driveFiles: { ...driveFiles, [assignedName]: entry.id },
+      mediaRoles
+    };
+    await saveBrief(baseBrief, now);
+    const persistProgress = async () => {
+      await env.DB.prepare("UPDATE campaign_files SET uploaded_chunks = ?, size = ?, chunk_count = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify([...uploaded].sort((a, b) => a - b)), size, chunks, nowMs(), cfId).run();
+    };
+    const putChunk = async (index, bytes) => {
+      const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      await env.UPLOADS.put(`cup/${id}/${cfId}/${index}`, copy);
+      uploaded.add(index);
+    };
+    let startChunk = 0;
+    while (uploaded.has(startChunk) && startChunk < chunks) startChunk++;
+    if (startChunk < chunks) {
+      const started = Date.now();
+      const timeBudgetMs = 2e5;
+      const rangeStart = startChunk * chunkSize;
+      const rangeEnd = Math.min(size - 1, chunks * chunkSize - 1);
+      const expected = rangeEnd - rangeStart + 1;
+      let index = startChunk;
+      let pending = new Uint8Array(0);
+      let collected = 0;
+      let skip = 0;
+      let timedOut = false;
+      let ended = false;
+      let reader = null;
+      let prefetchedOffset = rangeStart;
+      if (!prefetched) {
+        let res;
+        try {
+          res = await openDriveDownload(entry, { range: { start: rangeStart, end: rangeEnd } });
+        } catch (e) {
+          return error(e.message || "T\xE9l\xE9chargement Drive impossible.", 502);
+        }
+        if (!res.ok) return error(`Google Drive a refus\xE9 le t\xE9l\xE9chargement (${res.status}).`, 502);
+        const ctype = (res.headers.get("content-type") || "").toLowerCase();
+        if (ctype.includes("text/html")) {
+          return error("Google Drive n'a pas renvoy\xE9 le fichier (dossier non public ou quota atteint).", 502);
+        }
+        if (res.status === 200 && rangeStart > 0) skip = rangeStart;
+        if (!res.body) return error("Flux de t\xE9l\xE9chargement Drive vide.", 502);
+        reader = res.body.getReader();
+      }
+      while (!ended) {
+        if (Date.now() - started > timeBudgetMs) {
+          timedOut = true;
+          break;
+        }
+        let value;
+        if (prefetched) {
+          if (prefetchedOffset > rangeEnd || prefetchedOffset >= prefetched.length) {
+            ended = true;
+            break;
+          }
+          value = prefetched.subarray(prefetchedOffset, Math.min(prefetched.length, prefetchedOffset + 256 * 1024));
+          prefetchedOffset += value.length;
+        } else {
+          const r = await reader.read();
+          if (r.done) {
+            ended = true;
+            break;
+          }
+          value = r.value;
+        }
+        if (!value || !value.length) continue;
+        let chunk = value;
+        if (skip > 0) {
+          const drop = Math.min(skip, chunk.length);
+          chunk = chunk.subarray(drop);
+          skip -= drop;
+          if (!chunk.length) continue;
+        }
+        if (collected + chunk.length > expected) chunk = chunk.subarray(0, Math.max(0, expected - collected));
+        if (!chunk.length) {
+          ended = true;
+          break;
+        }
+        collected += chunk.length;
+        pending = pending.length ? concatBytes(pending, chunk) : chunk.slice();
+        while (index < chunks && pending.length >= chunkSize) {
+          await putChunk(index, pending.subarray(0, chunkSize));
+          pending = pending.subarray(chunkSize);
+          index++;
+        }
+        if (collected >= expected) {
+          ended = true;
+          break;
+        }
+      }
+      if (reader) {
+        try {
+          await reader.cancel();
+        } catch {
+        }
+      }
+      if (timedOut) {
+        await persistProgress();
+        return json({ done: false, nextChunk: index, chunks, uploaded: index });
+      }
+      if (collected < expected) {
+        await persistProgress();
+        return error(`T\xE9l\xE9chargement Drive incomplet (${collected}/${expected} octets). R\xE9essayez.`, 502);
+      }
+      while (index < chunks && pending.length > 0) {
+        const part = pending.subarray(0, Math.min(chunkSize, pending.length));
+        await putChunk(index, part);
+        pending = pending.subarray(part.length);
+        index++;
+      }
+      if (uploaded.size < chunks) {
+        await persistProgress();
+        return error("Import Drive incomplet : morceaux manquants. Relancez l'import.", 502);
+      }
+    }
+    const at = nowMs();
+    await env.DB.prepare(
+      "UPDATE campaign_files SET status='ready', storage='kv', uploaded_chunks=?, size=?, chunk_count=?, updated_at=? WHERE id=?"
+    ).bind(JSON.stringify([...uploaded].sort((a, b) => a - b)), size, chunks, at, cfId).run();
+    const finalRoles = sanitizeMediaRoles(void 0, baseBrief.mediaRoles);
+    if (folder === "raw" && DRIVE_ROLES.includes(entry.role)) {
+      finalRoles[assignedName] = entry.role;
+    }
+    let notes = baseBrief.notes || "";
+    let logo = baseBrief.logo || "";
+    let music = baseBrief.music || "";
+    const warnings = [];
+    if (entry.role === "logo" && !logo) logo = assignedName;
+    if (entry.role === "music" && !music) music = assignedName;
+    if (folder === "refs" && kindFromExt(extOf2(assignedName)) === "file") {
+      try {
+        const bytes = await readKvChunks(env, id, cfId, chunks);
+        const text = await extractBriefBytes(assignedName, bytes);
+        const header = `Brief joint (${assignedName}) :`;
+        if (text && !notes.includes(header)) {
+          const block = briefTextBlock(assignedName, text, 3500);
+          if (block && notes.length < 6e3) notes = `${notes ? `${notes}
+
+` : ""}${block}`.trim().slice(0, 6e3);
+        }
+      } catch (e) {
+        warnings.push(
+          `Texte de ${assignedName} non extrait : ${e?.message || "document illisible"}. Le fichier reste joint.`
+        );
+      }
+    }
+    const finalBrief = {
+      ...baseBrief,
+      notes,
+      logo,
+      music,
+      mediaRoles: finalRoles,
+      driveFiles: { ...driveFiles, [assignedName]: entry.id },
+      driveUrl: scan.url,
+      driveFolderId: scan.folderId,
+      updatedAt: new Date(at).toISOString()
+    };
+    await saveBrief(finalBrief, at);
+    const finalRow = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ?").bind(cfId).first();
+    return json(
+      { done: true, file: mapFile(finalRow || {}), name: assignedName, role: entry.role, warnings }
+    );
+  });
   app2.post("/api/campaigns/:id/generate", async (c) => {
     const id = c.req.param("id");
     const env = c.env;
@@ -4931,7 +5908,7 @@ function registerCampaignRoutes(app2, deps) {
   app2.get("/api/runner/campaigns/:campaignId/files/:fileId/chunk", async (c) => {
     const campaignId = c.req.param("campaignId");
     const fileId = c.req.param("fileId");
-    const index = int(c.req.query("index"), 0, 0, MAX_CHUNKS);
+    const index = int(c.req.query("index"), 0, 0, MAX_CHUNKS2);
     const data = await c.env.UPLOADS.get(`cup/${campaignId}/${fileId}/${index}`, "arrayBuffer");
     if (!data) return error("Morceau de fichier introuvable.", 404);
     return new Response(data, {

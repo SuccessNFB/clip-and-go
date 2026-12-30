@@ -16,6 +16,7 @@ import type {
   StyleId,
 } from "../shared/types";
 import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
+import { extractDriveUrls, isDriveFolderUrl } from "./drive";
 
 function norm(s: string): string {
   return String(s || "")
@@ -455,6 +456,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
       summary = `Projet à choisir · ${platformLabel} · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
     }
     if (state.sourceUrl) summary += " · depuis le lien";
+    if (state.driveUrl) summary += " · depuis le Drive";
     if (input.auto === true) summary += " · mode auto";
     return {
       ...base,
@@ -518,7 +520,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     return {
       action: "answer",
       reply:
-        "Salut ! Je suis Clipio. Dépose une ou plusieurs vidéos (ou colle un lien YouTube, TikTok ou Instagram), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, durée. Je te propose un plan, tu peux l'ajuster (« plutôt style podcast », « 30 à 60 s », « sur Instagram »), et tu lances quand c'est prêt avec « go ». Je retiens tes préférences pour les prochaines fois.",
+        "Salut ! Je suis Clipio. Dépose une ou plusieurs vidéos, colle un lien YouTube, TikTok ou Instagram, ou donne-moi le lien d'un dossier Google Drive partagé (vidéos, CTA, B-roll, briefs : j'ouvre tout et je classe chaque fichier), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, durée. Je te propose un plan, tu peux l'ajuster (« plutôt style podcast », « 30 à 60 s », « sur Instagram »), et tu lances quand c'est prêt avec « go ». Je retiens tes préférences pour les prochaines fois.",
       plan: composePlan(helpState, campaigns.length ? "choose" : "create", null, defaultName),
       state: prev || { started: false },
     };
@@ -546,8 +548,21 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
   if (foundLang && (!firstTurn || !manualLanguage)) language = foundLang;
 
   let sourceUrl: string | null = prev?.sourceUrl || null;
-  const urlMatch = message.match(/https?:\/\/[^\s<>"']+/i);
-  if (urlMatch) sourceUrl = urlMatch[0].replace(/[),.;!?]+$/, "");
+  // Lien de dossier Google Drive : il n'est jamais traité comme une vidéo à télécharger ;
+  // le moteur ouvre le dossier et en extrait les vidéos, CTA, B-roll et briefs.
+  let driveUrl: string | null = prev?.driveUrl || null;
+  const urls = Array.from(message.matchAll(/https?:\/\/[^\s<>"']+/gi)).map((m) => m[0].replace(/[),.;!?]+$/, ""));
+  const driveLinks = extractDriveUrls(message);
+  const videoLink = urls.find((u) => !isDriveFolderUrl(u));
+  if (driveLinks.length) {
+    // Un lien Drive donné dans ce message devient LA source : il remplace un ancien lien vidéo.
+    driveUrl = driveLinks[0];
+    sourceUrl = videoLink || null;
+  } else if (videoLink) {
+    // Nouveau lien vidéo sans Drive dans ce message : il remplace le dossier Drive précédent.
+    sourceUrl = videoLink;
+    driveUrl = null;
+  }
 
   let target: AgentConversationState["target"] = prev?.target;
   let campaignId: string | null = prev?.campaignId ?? null;
@@ -623,7 +638,8 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
 
   const tc = target === "existing" ? campaigns.find((c) => c.id === campaignId) || null : null;
   const targetHasVideos = tc ? (typeof tc.rawVideos === "number" ? tc.rawVideos > 0 : true) : false;
-  const mediaAvailable = Boolean(input.hasFiles) || Boolean(sourceUrl) || (target === "existing" && targetHasVideos);
+  const mediaAvailable =
+    Boolean(input.hasFiles) || Boolean(sourceUrl) || Boolean(driveUrl) || (target === "existing" && targetHasVideos);
 
   // --- Texte de la demande (consignes du brief) : on cumule les demandes, pas les « go ». ---
   const isPureConfirm = CONFIRM_RE.test(pn) || /^(?:oui|ok|go|lance|oui,?\s+lance(?:\s+les\s+clips)?)[\s!.]*$/i.test(pn);
@@ -646,6 +662,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     maxDur,
     language,
     sourceUrl,
+    driveUrl,
     request,
   };
 
@@ -702,7 +719,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
   if (!mediaAvailable) {
     return {
       action: "clarify",
-      reply: `C'est noté : ${styleLabel}, ${platformLabel}, clips de ${durationText} pour ${targetText}. Il me manque juste les vidéos : dépose-les avec le trombone ou colle un lien YouTube, TikTok ou Instagram, puis dis-moi « go ».`,
+      reply: `C'est noté : ${styleLabel}, ${platformLabel}, clips de ${durationText} pour ${targetText}. Il me manque juste les vidéos : dépose-les avec le trombone, colle un lien YouTube, TikTok ou Instagram, ou donne-moi le lien d'un dossier Google Drive partagé, puis dis-moi « go ».`,
       plan,
       state,
     };
@@ -719,7 +736,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     const mode: "existing" | "create" = target === "existing" ? "existing" : "create";
     return {
       action: "launch",
-      reply: `C'est parti ! Je lance ${targetText} en ${platformLabel}, style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : ""}. J'ouvre le suivi de la session.`,
+      reply: `C'est parti ! Je lance ${targetText} en ${platformLabel}, style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : driveUrl ? " depuis ton Drive" : ""}. J'ouvre le suivi de la session.`,
       plan,
       state,
       launch: {
@@ -732,7 +749,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
   // 5. Tout est prêt mais l'utilisateur n'a pas encore confirmé : Clipio propose et demande « go ».
   return {
     action: "clarify",
-    reply: `J'ai tout ce qu'il me faut : ${targetText} · ${platformLabel} · style ${styleLabel} · clips de ${durationText}${sourceUrl ? " · depuis ton lien" : ""}. Je lance ? Tu peux encore ajuster (« style podcast », « 30 à 60 s », « sur Instagram »).`,
+    reply: `J'ai tout ce qu'il me faut : ${targetText} · ${platformLabel} · style ${styleLabel} · clips de ${durationText}${sourceUrl ? " · depuis ton lien" : driveUrl ? " · depuis ton Drive" : ""}. Je lance ? Tu peux encore ajuster (« style podcast », « 30 à 60 s », « sur Instagram »).`,
     plan,
     state,
     choices: [{ label: "Oui, lance les clips", value: "Oui, lance les clips" }],

@@ -23,7 +23,9 @@ import {
   applyProjectRunSettings,
   buildCutPlan,
   listRawVideos,
+  looksLikeCtaText,
   normalizeBrief,
+  resolveVideoRole,
   remapWords,
   resolveRawFile,
   transcribeWithWhisperX,
@@ -814,6 +816,11 @@ async function processCampaignJob(project) {
     const transcriptSources = [];
     // Rushes ignorés (sans audio, illisibles, trop longs…) : tracés dans le manifeste privé.
     const skippedRaw = [];
+    // Classement des vidéos (import Drive ou noms CTA / B-roll) : chaque vidéo est ouverte
+    // (probe puis transcription) ; CTA et B-roll sont mis de côté pour le mixage.
+    const brollAssets = [];
+    let ctaAsset = null;
+    const inventory = [];
 
     // Toutes les vidéos du projet sont traitées, sans plafond (ni 4 vidéos, ni 10 clips).
     for (let vi = 0; vi < rawVideos.length; vi++) {
@@ -835,10 +842,55 @@ async function processCampaignJob(project) {
         skippedRaw.push({ file: raw.name, reason: "trop longue" });
         continue;
       }
+      // Rôle déclaré pour les fichiers du Drive (brief.mediaRoles / brief.driveFiles) : CTA et B-roll
+      // ne deviennent jamais des clips. Un fichier d'un projet classique (sans Drive) reste une
+      // vidéo à clipper, même si son nom contient « cta » ou « b-roll ».
+      const fromDrive = Boolean(brief.driveFiles && Object.prototype.hasOwnProperty.call(brief.driveFiles, raw.name));
+      const role = resolveVideoRole(raw.name, brief.mediaRoles, fromDrive);
+      const briefMeta = { durationSec: Math.round(meta.duration * 10) / 10, width: meta.width, height: meta.height, hasAudio: meta.hasAudio };
+      if (role === "asset") {
+        inventory.push({ file: raw.name, role: "asset", use: "ignoré", ...briefMeta });
+        continue;
+      }
+      if (role === "broll") {
+        if (meta.duration < 0.8) {
+          skippedRaw.push({ file: raw.name, reason: "B-roll trop court" });
+          inventory.push({ file: raw.name, role: "broll", use: "ignoré (trop court)", ...briefMeta });
+          continue;
+        }
+        brollAssets.push({ name: raw.name, path: raw.path, meta });
+        inventory.push({ file: raw.name, role: "broll", use: "b-roll", ...briefMeta });
+        log(`raw/${raw.name} : B-roll (${fmtDur(meta.duration)}) — utilisé en coupes pendant la voix`);
+        continue;
+      }
+      if (role === "cta") {
+        if (meta.duration < 0.8) {
+          skippedRaw.push({ file: raw.name, reason: "CTA trop court" });
+          inventory.push({ file: raw.name, role: "cta", use: "ignoré (trop court)", ...briefMeta });
+          continue;
+        }
+        if (ctaAsset) {
+          inventory.push({ file: raw.name, role: "cta", use: "ignoré (un autre CTA est déjà retenu)", ...briefMeta });
+          log(`raw/${raw.name} : CTA supplémentaire ignoré (${ctaAsset.name} déjà retenu)`);
+          continue;
+        }
+        ctaAsset = { name: raw.name, path: raw.path, meta };
+        inventory.push({ file: raw.name, role: "cta", use: "cta", ...briefMeta });
+        log(`raw/${raw.name} : CTA (${fmtDur(meta.duration)}) — ajouté à la fin de chaque clip`);
+        continue;
+      }
       if (!meta.hasAudio) {
-        lastError = new UserError(`raw/${raw.name} n'a pas de piste audio : impossible de transcrire et de synchroniser les sous-titres.`);
-        log(lastError.message);
-        skippedRaw.push({ file: raw.name, reason: "sans piste audio" });
+        // Vidéo du Drive sans piste audio : ouverte et utilisée comme B-roll si elle est courte.
+        if (fromDrive && meta.duration >= 0.8 && meta.duration <= 300) {
+          brollAssets.push({ name: raw.name, path: raw.path, meta });
+          inventory.push({ file: raw.name, role: "broll", use: "b-roll (sans parole)", ...briefMeta, hasAudio: false });
+          log(`raw/${raw.name} : sans piste audio → B-roll (${fmtDur(meta.duration)})`);
+        } else {
+          lastError = new UserError(`raw/${raw.name} n'a pas de piste audio : impossible de transcrire et de synchroniser les sous-titres.`);
+          log(lastError.message);
+          skippedRaw.push({ file: raw.name, reason: "sans piste audio" });
+          inventory.push({ file: raw.name, role: "auto", use: "ignoré (sans audio)", ...briefMeta });
+        }
         continue;
       }
 
@@ -861,11 +913,29 @@ async function processCampaignJob(project) {
         transcriptSource = lastTranscriptEngine === "local" ? "whisper-local" : "workers-ai";
       }
       if (!words || words.length < 12) {
-        lastError = new UserError(`Pas assez de parole détectée dans raw/${raw.name}.`);
-        log(lastError.message);
-        skippedRaw.push({ file: raw.name, reason: "pas assez de parole" });
+        // Courte vidéo du Drive sans parole : B-roll (utilisée en coupe) ; sinon ignorée.
+        if (fromDrive && meta.duration >= 0.8 && meta.duration <= 120) {
+          brollAssets.push({ name: raw.name, path: raw.path, meta });
+          inventory.push({ file: raw.name, role: "broll", use: "b-roll (sans parole)", ...briefMeta, transcript: transcriptSource });
+          log(`raw/${raw.name} : pas de parole → B-roll (${fmtDur(meta.duration)})`);
+        } else {
+          lastError = new UserError(`Pas assez de parole détectée dans raw/${raw.name}.`);
+          log(lastError.message);
+          skippedRaw.push({ file: raw.name, reason: "pas assez de parole" });
+          inventory.push({ file: raw.name, role: "auto", use: "ignoré (pas assez de parole)", ...briefMeta, transcript: transcriptSource });
+        }
         continue;
       }
+      // Appel à l'action court (lien en bio, abonne-toi…) : CTA repéré en ouvrant une vidéo du Drive.
+      if (fromDrive && looksLikeCtaText(words.map((w) => w.w).join(" "), meta.duration, words.length)) {
+        if (!ctaAsset) {
+          ctaAsset = { name: raw.name, path: raw.path, meta };
+          inventory.push({ file: raw.name, role: "cta", use: "cta (repéré dans la transcription)", ...briefMeta, transcript: transcriptSource });
+          log(`raw/${raw.name} : appel à l'action détecté → CTA (${fmtDur(meta.duration)})`);
+          continue;
+        }
+      }
+      inventory.push({ file: raw.name, role: "auto", use: "clips", ...briefMeta, transcript: transcriptSource });
 
       // 4. Coupe des passages vides (méthode video-use) : silences + mots parasites, audio original intact.
       let sourceUsed = raw.path;
@@ -952,6 +1022,8 @@ async function processCampaignJob(project) {
             audioMix,
             logoDataUrl,
             brand: brief.brandKit || null,
+            // Mixage : B-roll en coupes pendant la voix + CTA à la fin du clip.
+            mix: { broll: brollAssets, cta: ctaAsset },
             log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
           });
           rendered.push({
@@ -968,7 +1040,7 @@ async function processCampaignJob(project) {
             score: clip.score,
           });
           log(
-            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, audio original${musicPath ? " + musique" : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""})`,
+            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, audio original${musicPath ? " + musique" : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""}${res.broll ? ` + ${res.broll} coupe(s) B-roll` : ""}${res.cta ? " + CTA" : ""})`,
           );
           await rm(path.join(dir, `base-${clip.idx}.mp4`), { force: true }).catch(() => {});
           await rm(path.join(dir, `base-mix-${clip.idx}.mp4`), { force: true }).catch(() => {});
@@ -982,7 +1054,12 @@ async function processCampaignJob(project) {
     }
 
     if (!rendered.length) {
-      throw new Error(`Aucun clip n'a pu être rendu. ${lastError ? String(lastError.message).slice(0, 300) : ""}`);
+      const hasMain = inventory.some((x) => x.use === "clips");
+      throw new Error(
+        hasMain
+          ? `Aucun clip n'a pu être rendu. ${lastError ? String(lastError.message).slice(0, 300) : ""}`
+          : "Aucune vidéo principale exploitable : le projet ne contient que des CTA / B-roll ou des vidéos sans parole. Ajoutez au moins une vidéo avec dialogue à clipper.",
+      );
     }
 
     await progress(id, "rendering", 93, `Publication de ${rendered.length} clip(s) prêts à poster`, 1200);
@@ -1041,6 +1118,15 @@ async function processCampaignJob(project) {
       skipped: skippedRaw,
       language: brief.language,
       sourceUrl: linkedUrl || null,
+      // Dossier Drive + inventaire des vidéos ouvertes (rôle de chacune) + mixage appliqué.
+      drive: brief.driveUrl || null,
+      inventory,
+      mixing: {
+        broll: brollAssets.map((b) => b.name),
+        cta: ctaAsset ? ctaAsset.name : null,
+        clipsWithBroll: rendered.filter((r) => r.broll > 0).length,
+        clipsWithCta: rendered.filter((r) => r.cta).length,
+      },
       graphics: {
         engine: rendered[0]?.engine || null,
         engines: rendered.map((r) => r.engine),

@@ -14,14 +14,26 @@ import type {
   CampaignFolder,
   CampaignGenerateOptions,
   CampaignStatus,
+  DriveImportResult,
+  DriveMediaRole,
+  DriveScan,
   EngineId,
   PlatformId,
   StyleId,
 } from "../shared/types";
-import { isStrictBrief, removeBriefTextBlock } from "../shared/types";
+import { briefTextBlock, isStrictBrief, removeBriefTextBlock } from "../shared/types";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 import { ghHeaders, githubRepo } from "./github";
 import { parseByteRange } from "./range";
+import {
+  GDOC_MIME,
+  extractBriefBytes,
+  isDriveFolderUrl,
+  openDriveDownload,
+  parseDriveFolderId,
+  resolveDriveSize,
+  scanDriveFolderCached,
+} from "./drive";
 
 const PLATFORMS: PlatformId[] = ["tiktok", "reels", "shorts"];
 const STYLES: StyleId[] = ["neon", "clean", "emerald", "street", "terracotta", "affiche", "sky", "cinema", "violet", "comic"];
@@ -202,6 +214,68 @@ function sanitizeBrandKit(raw: unknown): BrandKit | null {
   };
 }
 
+const DRIVE_ROLES: DriveMediaRole[] = ["auto", "cta", "broll", "logo", "music"];
+
+/** Rôles des fichiers importés du Drive (nom dans raw/ → rôle), validés. */
+function sanitizeMediaRoles(raw: unknown, existing?: Record<string, DriveMediaRole>): Record<string, DriveMediaRole> {
+  const out: Record<string, DriveMediaRole> = { ...(existing || {}) };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const name = String(k || "").trim().slice(0, 120);
+      if (!name || !DRIVE_ROLES.includes(v as DriveMediaRole)) continue;
+      out[name] = v as DriveMediaRole;
+    }
+  }
+  return out;
+}
+
+/** Origine Drive de chaque fichier importé (nom dans le projet → identifiant du fichier Drive). */
+function sanitizeDriveFiles(raw: unknown, existing?: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = { ...(existing || {}) };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const name = String(k || "").trim().slice(0, 120);
+      const id = String(v || "").trim().slice(0, 120);
+      if (name && /^[A-Za-z0-9_-]{8,}$/.test(id)) out[name] = id;
+    }
+  }
+  return out;
+}
+
+function suffixedFileName(name: string, n: number): string {
+  const m = name.match(/^(.*?)(\.[a-z0-9]{1,6})?$/i);
+  const stem = m?.[1] || name;
+  const ext = m?.[2] || "";
+  const room = Math.max(8, 70 - ext.length - String(n).length - 1);
+  return `${stem.slice(0, room)}-${n}${ext}`;
+}
+
+function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+/** Assemble les morceaux d'un fichier déjà stockés dans Neon (documents à lire pour extraire le texte). */
+async function readKvChunks(env: Env, campaignId: string, fileId: string, chunks: number): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for (let i = 0; i < chunks; i++) {
+    const buf = (await env.UPLOADS.get(`cup/${campaignId}/${fileId}/${i}`, "arrayBuffer")) as ArrayBuffer | null;
+    if (!buf) throw new Error(`morceau ${i + 1}/${chunks} introuvable`);
+    parts.push(new Uint8Array(buf));
+    total += buf.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.byteLength;
+  }
+  return out;
+}
+
 function sanitizeFileName(raw: string): string {
   const base = String(raw || "").replace(/\\/g, "/").split("/").pop() || "";
   const m = base.match(/^(.*?)(\.[A-Za-z0-9]{1,6})?$/);
@@ -319,6 +393,11 @@ function normalizeBriefInput(
     else if (!/^https?:\/\/[^\s]+$/i.test(v) || v.length > 600) throw new Error("Lien Drive invalide : collez une adresse https://…");
     else driveUrl = v;
   }
+  // Dossier Drive analysé + rôles (CTA, B-roll, vidéo à analyser) des fichiers importés.
+  // Ces champs sont gérés par l'import Drive : un enregistrement du brief depuis l'interface les conserve.
+  const driveFolderId = has("driveUrl") ? parseDriveFolderId(driveUrl) || "" : prev?.driveFolderId || "";
+  const mediaRoles = sanitizeMediaRoles(input.mediaRoles, prev?.mediaRoles);
+  const driveFiles = sanitizeDriveFiles(input.driveFiles, prev?.driveFiles);
 
   const inProof = (input.proofJ3 && typeof input.proofJ3 === "object" ? input.proofJ3 : {}) as Record<string, unknown>;
   const prevProof = prev?.proofJ3;
@@ -376,6 +455,9 @@ function normalizeBriefInput(
     forbidden,
     accounts,
     driveUrl,
+    driveFolderId,
+    mediaRoles,
+    driveFiles,
     proofJ3,
     platform,
     style,
@@ -938,6 +1020,303 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     };
     if (parsedRange) headers["content-range"] = `bytes ${start}-${end}/${size}`;
     return new Response(stream, { status: parsedRange ? 206 : 200, headers });
+  });
+
+  // --- Analyser un dossier Google Drive (partagé en lecture) : fichiers, rôles, briefs ---
+  app.post("/api/drive/scan", async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const url = str(body?.url).trim();
+    if (!isDriveFolderUrl(url)) {
+      return error(
+        "Lien Drive invalide : collez le lien d'un dossier Google Drive partagé (drive.google.com/drive/folders/…).",
+        400,
+      );
+    }
+    try {
+      const scan = await scanDriveFolderCached(c.env, url, {
+        readBriefs: body.readBriefs === true,
+        fresh: body.fresh === true,
+      });
+      return json({ drive: scan });
+    } catch (e) {
+      return error((e as Error).message || "Dossier Drive illisible.", 400);
+    }
+  });
+
+  // --- Importer un fichier du Drive dans la campagne ---
+  // Un appel télécharge le fichier et l'écrit par morceaux dans le stockage privé. Si le temps
+  // serveur est dépassé, la réponse indique `done:false` + `nextChunk` : le client rappelle avec
+  // `startChunk` pour reprendre exactement où l'envoi s'est arrêté (gros fichiers).
+  app.post("/api/campaigns/:id/drive/import", async (c) => {
+    const id = c.req.param("id");
+    const env = c.env;
+    const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+    const url = str(body.url).trim();
+    const fileId = str(body.fileId).trim();
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    if (row.status === "generating") {
+      return error("Génération en cours : attendez la fin avant d'importer depuis le Drive.", 409);
+    }
+    let scan: DriveScan;
+    try {
+      scan = await scanDriveFolderCached(env, url);
+    } catch (e) {
+      return error((e as Error).message || "Dossier Drive illisible.", 400);
+    }
+    const entry = scan.entries.find((e) => e.id === fileId);
+    if (!entry) return error("Fichier introuvable dans le dossier Drive : relancez l'analyse du dossier.", 404);
+    if (!entry.importable || !entry.folder) return error(entry.reason || "Ce fichier ne peut pas être importé.", 400);
+    const folder = entry.folder;
+    const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
+    if (!brief) return error("Brief de campagne illisible.", 500);
+    const driveFiles = sanitizeDriveFiles(undefined, brief.driveFiles);
+    const mediaRoles = sanitizeMediaRoles(undefined, brief.mediaRoles);
+
+    // Nom de destination : nom normalisé du Drive. Si un AUTRE fichier porte déjà ce nom dans le
+    // projet, on ajoute -2, -3… (aucun écrasement). Un fichier déjà importé est reconnu par son
+    // identifiant Drive et repris (ou renvoyé tel quel s'il est prêt).
+    let assignedName = entry.exportName;
+    let existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?")
+      .bind(id, folder, assignedName)
+      .first<Row>();
+    let bump = 2;
+    while (existing && driveFiles[assignedName] !== entry.id) {
+      assignedName = suffixedFileName(entry.exportName, bump++);
+      existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?")
+        .bind(id, folder, assignedName)
+        .first<Row>();
+    }
+    const saveBrief = async (b: CampaignBrief, at: number) => {
+      await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(b), at, id).run();
+    };
+    if (existing && existing.status === "ready" && driveFiles[assignedName] === entry.id) {
+      return json({ done: true, file: mapFile(existing), name: assignedName, role: entry.role } satisfies DriveImportResult);
+    }
+
+    // Taille du fichier (listing Drive, export Google Docs ou plage 0-0).
+    const gdoc = entry.mime === GDOC_MIME;
+    let prefetched: Uint8Array | null = null;
+    let size: number;
+    try {
+      if (gdoc) {
+        const res0 = await openDriveDownload(entry);
+        if (!res0.ok) return error(`Export du document Google refusé (${res0.status}).`, 502);
+        prefetched = new Uint8Array(await res0.arrayBuffer());
+        size = prefetched.byteLength;
+      } else {
+        size = existing?.size != null && Number(existing.size) > 0 ? Number(existing.size) : await resolveDriveSize(entry);
+      }
+    } catch (e) {
+      return error((e as Error).message || "Téléchargement Drive impossible.", 502);
+    }
+    // Un petit brief texte peut faire moins de 64 octets : seuls les fichiers vides sont refusés
+    // (et les vidéos minuscules, illisibles).
+    if (size < 1 || (entry.kind === "video" && size < 64)) return error("Fichier vide ou invalide.", 400);
+    if (entry.kind === "doc" && size > DOC_MAX_BYTES) return error("Brief trop lourd : 25 Mo maximum.", 413);
+    if ((entry.kind === "image" || entry.kind === "audio") && size > SMALL_MAX_BYTES) {
+      return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.", 413);
+    }
+    const chunkSize = chunkBytes(env);
+    const chunks = Math.max(1, Math.ceil(size / chunkSize));
+    if (chunks > MAX_CHUNKS) return error("Vidéo trop lourde (limite de morceaux dépassée).", 413);
+
+    const now = nowMs();
+    let cfId: string;
+    let uploaded: Set<number>;
+    if (existing) {
+      cfId = String(existing.id);
+      uploaded = new Set(
+        safeJsonParse<number[]>(existing.uploaded_chunks, []).filter((n) => Number.isInteger(n) && n >= 0 && n < chunks),
+      );
+    } else {
+      cfId = newId("cf");
+      uploaded = new Set();
+      const kind: CampaignFileKind = kindFromExt(extOf(assignedName));
+      await env.DB.prepare(
+        `INSERT INTO campaign_files (id, campaign_id, folder, name, path, kind, size, storage, chunk_count, uploaded_chunks, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'kv', ?, '[]', 'uploading', ?, ?)`,
+      )
+        .bind(cfId, id, folder, assignedName, `campaigns/${String(row.slug)}/${folder}/${assignedName}`, kind, size, chunks, now, now)
+        .run();
+    }
+    // Mémorise le lien Drive et l'origine du fichier dès le premier passage (reprise fiable).
+    const baseBrief: CampaignBrief = {
+      ...brief,
+      driveUrl: scan.url,
+      driveFolderId: scan.folderId,
+      driveFiles: { ...driveFiles, [assignedName]: entry.id },
+      mediaRoles,
+    };
+    await saveBrief(baseBrief, now);
+
+    const persistProgress = async () => {
+      await env.DB.prepare("UPDATE campaign_files SET uploaded_chunks = ?, size = ?, chunk_count = ?, updated_at = ? WHERE id = ?")
+        .bind(JSON.stringify([...uploaded].sort((a, b) => a - b)), size, chunks, nowMs(), cfId)
+        .run();
+    };
+    const putChunk = async (index: number, bytes: Uint8Array) => {
+      const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+      await env.UPLOADS.put(`cup/${id}/${cfId}/${index}`, copy);
+      uploaded.add(index);
+    };
+
+    let startChunk = 0;
+    while (uploaded.has(startChunk) && startChunk < chunks) startChunk++;
+    if (startChunk < chunks) {
+      const started = Date.now();
+      const timeBudgetMs = 200000;
+      const rangeStart = startChunk * chunkSize;
+      const rangeEnd = Math.min(size - 1, chunks * chunkSize - 1);
+      const expected = rangeEnd - rangeStart + 1;
+      let index = startChunk;
+      let pending: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
+      let collected = 0;
+      let skip = 0;
+      let timedOut = false;
+      let ended = false;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+      let prefetchedOffset = rangeStart;
+
+      if (!prefetched) {
+        let res: Response;
+        try {
+          res = await openDriveDownload(entry, { range: { start: rangeStart, end: rangeEnd } });
+        } catch (e) {
+          return error((e as Error).message || "Téléchargement Drive impossible.", 502);
+        }
+        if (!res.ok) return error(`Google Drive a refusé le téléchargement (${res.status}).`, 502);
+        const ctype = (res.headers.get("content-type") || "").toLowerCase();
+        if (ctype.includes("text/html")) {
+          return error("Google Drive n'a pas renvoyé le fichier (dossier non public ou quota atteint).", 502);
+        }
+        if (res.status === 200 && rangeStart > 0) skip = rangeStart; // plage ignorée : on saute le début
+        if (!res.body) return error("Flux de téléchargement Drive vide.", 502);
+        reader = res.body.getReader();
+      }
+
+      while (!ended) {
+        if (Date.now() - started > timeBudgetMs) {
+          timedOut = true;
+          break;
+        }
+        let value: Uint8Array | undefined;
+        if (prefetched) {
+          if (prefetchedOffset > rangeEnd || prefetchedOffset >= prefetched.length) {
+            ended = true;
+            break;
+          }
+          value = prefetched.subarray(prefetchedOffset, Math.min(prefetched.length, prefetchedOffset + 256 * 1024));
+          prefetchedOffset += value.length;
+        } else {
+          const r = await reader!.read();
+          if (r.done) {
+            ended = true;
+            break;
+          }
+          value = r.value;
+        }
+        if (!value || !value.length) continue;
+        let chunk = value;
+        if (skip > 0) {
+          const drop = Math.min(skip, chunk.length);
+          chunk = chunk.subarray(drop);
+          skip -= drop;
+          if (!chunk.length) continue;
+        }
+        if (collected + chunk.length > expected) chunk = chunk.subarray(0, Math.max(0, expected - collected));
+        if (!chunk.length) {
+          ended = true;
+          break;
+        }
+        collected += chunk.length;
+        pending = pending.length ? concatBytes(pending, chunk) : chunk.slice();
+        while (index < chunks && pending.length >= chunkSize) {
+          await putChunk(index, pending.subarray(0, chunkSize));
+          pending = pending.subarray(chunkSize);
+          index++;
+        }
+        if (collected >= expected) {
+          ended = true;
+          break;
+        }
+      }
+      if (reader) {
+        try {
+          await reader.cancel();
+        } catch {
+          // Flux déjà terminé.
+        }
+      }
+      if (timedOut) {
+        await persistProgress();
+        return json({ done: false, nextChunk: index, chunks, uploaded: index } satisfies DriveImportResult);
+      }
+      if (collected < expected) {
+        await persistProgress();
+        return error(`Téléchargement Drive incomplet (${collected}/${expected} octets). Réessayez.`, 502);
+      }
+      // Dernier morceau, plus court que chunkSize.
+      while (index < chunks && pending.length > 0) {
+        const part = pending.subarray(0, Math.min(chunkSize, pending.length));
+        await putChunk(index, part);
+        pending = pending.subarray(part.length);
+        index++;
+      }
+      if (uploaded.size < chunks) {
+        await persistProgress();
+        return error("Import Drive incomplet : morceaux manquants. Relancez l'import.", 502);
+      }
+    }
+
+    // Finalisation : fichier prêt, rôle mémorisé, texte du brief extrait et ajouté aux consignes.
+    const at = nowMs();
+    await env.DB.prepare(
+      "UPDATE campaign_files SET status='ready', storage='kv', uploaded_chunks=?, size=?, chunk_count=?, updated_at=? WHERE id=?",
+    )
+      .bind(JSON.stringify([...uploaded].sort((a, b) => a - b)), size, chunks, at, cfId)
+      .run();
+    const finalRoles = sanitizeMediaRoles(undefined, baseBrief.mediaRoles);
+    if (folder === "raw" && DRIVE_ROLES.includes(entry.role as DriveMediaRole)) {
+      finalRoles[assignedName] = entry.role as DriveMediaRole;
+    }
+    let notes = baseBrief.notes || "";
+    let logo = baseBrief.logo || "";
+    let music = baseBrief.music || "";
+    const warnings: string[] = [];
+    if (entry.role === "logo" && !logo) logo = assignedName;
+    if (entry.role === "music" && !music) music = assignedName;
+    if (folder === "refs" && kindFromExt(extOf(assignedName)) === "file") {
+      try {
+        const bytes = await readKvChunks(env, id, cfId, chunks);
+        const text = await extractBriefBytes(assignedName, bytes);
+        const header = `Brief joint (${assignedName}) :`;
+        if (text && !notes.includes(header)) {
+          const block = briefTextBlock(assignedName, text, 3500);
+          if (block && notes.length < 6000) notes = `${notes ? `${notes}\n\n` : ""}${block}`.trim().slice(0, 6000);
+        }
+      } catch (e) {
+        warnings.push(
+          `Texte de ${assignedName} non extrait : ${(e as Error)?.message || "document illisible"}. Le fichier reste joint.`,
+        );
+      }
+    }
+    const finalBrief: CampaignBrief = {
+      ...baseBrief,
+      notes,
+      logo,
+      music,
+      mediaRoles: finalRoles,
+      driveFiles: { ...driveFiles, [assignedName]: entry.id },
+      driveUrl: scan.url,
+      driveFolderId: scan.folderId,
+      updatedAt: new Date(at).toISOString(),
+    };
+    await saveBrief(finalBrief, at);
+    const finalRow = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ?").bind(cfId).first<Row>();
+    return json(
+      { done: true, file: mapFile(finalRow || {}), name: assignedName, role: entry.role, warnings } satisfies DriveImportResult,
+    );
   });
 
   // --- Lancer une génération : seul le brief.json + raw/ de la campagne seront lus ---

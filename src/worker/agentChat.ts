@@ -18,9 +18,11 @@ import type {
   BrandKit,
   Campaign,
   AgentTrendBrief,
+  DriveSummary,
 } from "../shared/types";
 import { PLATFORMS, STYLES } from "../shared/types";
 import { buildAgentConversation, extractExplicitPreferences, learnFromMessage } from "./agent";
+import { driveCountsLine, driveTextForBrain, isDriveFolderUrl, scanDriveFolderCached, summarizeDriveScan } from "./drive";
 import {
   brainConfig,
   buildClipioMessages,
@@ -106,10 +108,15 @@ function localReply(
   trends: AgentTrendBrief | null | undefined,
   plan: AgentPlan,
   ready: boolean,
+  drive?: DriveSummary | null,
 ): string {
   const parts: string[] = [];
   if (brand) parts.push(`J'ai analysé ${brand.name} (${brand.categoryLabel || brand.category}) et choisi une direction fidèle à sa palette.`);
   parts.push(baseReply);
+  if (drive) {
+    parts.push(`J'ai ouvert ton Drive « ${drive.name} » : ${driveCountsLine(drive.counts)}.`);
+    if (drive.counts.mains) parts.push("Je découpe les passages viraux des vidéos principales, j'insère les B-roll en coupes pendant la voix et j'ajoute le CTA à la fin de chaque clip.");
+  }
   if (trends?.live && trends.sounds.length) {
     parts.push(`Son tendance repéré : ${trends.sounds[0].title} (à ajouter dans ${plan.platformLabel || plan.platform} à la publication).`);
   } else if (trends?.live && trends.trends.length) {
@@ -198,6 +205,34 @@ export async function runAgentStream(
           ? "Projet à choisir"
           : "Conseil / réponse",
   );
+
+  // --- 1 bis. Dossier Google Drive : ouverture réelle, classement des fichiers, lecture des briefs ---
+  let driveSummary: DriveSummary | null = null;
+  let driveError: string | null = null;
+  if (state.driveUrl && base.action !== "reset") {
+    activity("drive", "tool", "J'ouvre ton dossier Drive et je lis chaque fichier", "active");
+    try {
+      const scan = await scanDriveFolderCached(env, state.driveUrl, { readBriefs: true });
+      driveSummary = summarizeDriveScan(scan);
+      activity(
+        "drive",
+        "tool",
+        `Drive « ${driveSummary.name} » ouvert`,
+        "complete",
+        `${driveCountsLine(driveSummary.counts)}${driveSummary.briefTexts?.length ? ` · ${driveSummary.briefTexts.length} brief(s) lu(s)` : ""}`,
+      );
+      if (driveSummary.counts.videos === 0) {
+        driveSummary = null;
+        driveError = "Le dossier Drive ne contient aucune vidéo exploitable (MP4, MOV, MKV, WEBM…).";
+        activity("drive", "tool", "Dossier Drive sans vidéo exploitable", "error", driveError.slice(0, 120));
+      } else if (driveSummary.counts.mains === 0) {
+        driveError = "Le dossier Drive ne contient que des CTA / B-roll : ajoute au moins une vidéo à clipper (dialogue).";
+      }
+    } catch (e) {
+      driveError = (e as Error)?.message || "Dossier Drive illisible.";
+      activity("drive", "tool", "Dossier Drive illisible", "error", driveError.slice(0, 140));
+    }
+  }
 
   // --- 2. Marque & créateur : vraie recherche + extraction complète ---
   activity("brand", "tool", "J'analyse la marque, le créateur et les vidéos", "active");
@@ -322,10 +357,17 @@ export async function runAgentStream(
 
   // --- 6. Proposition finale (exactement ce que la personne a écrit) ---
   activity("plan", "step", "Je prépare la proposition de lancement", "active");
-  const urlFromState = state.sourceUrl || (message.match(/https?:\/\/[^\s<>"']+/i)?.[0] || "").replace(/[),.;!?]+$/, "") || null;
+  const messageLink = (message.match(/https?:\/\/[^\s<>"']+/i)?.[0] || "").replace(/[),.;!?]+$/, "");
   const targetHasVideos = targetCampaign ? (targetCampaign.rawVideos ?? 0) > 0 : false;
   const hasVideos = Boolean(body.hasFiles) || targetHasVideos;
-  const sourceReady = Boolean(hasVideos || urlFromState);
+  // Dossier Drive déjà ouvert et contenant au moins une vidéo principale : c'est une source valide.
+  const hasDriveSource = Boolean(driveSummary && driveSummary.counts.mains > 0);
+  // Quand un dossier Drive est fourni, il est LA source : un ancien lien vidéo n'est jamais réutilisé.
+  const driveActive = Boolean(state.driveUrl && base.action !== "reset");
+  const urlFromState = driveActive
+    ? null
+    : state.sourceUrl || (messageLink && !isDriveFolderUrl(messageLink) ? messageLink : null) || null;
+  const sourceReady = Boolean(hasVideos || urlFromState || hasDriveSource);
   const needsProjectChoice = plan.action === "choose";
   const generating = targetCampaign?.status === "generating";
   const ready = sourceReady && !needsProjectChoice && !generating;
@@ -335,7 +377,9 @@ export async function runAgentStream(
       ? "Choisis un projet existant ci-dessous ou dis « nouveau projet » pour lancer."
       : sourceReady
         ? undefined
-        : "Ajoute une vidéo (trombone) ou colle un lien YouTube, TikTok ou Instagram, puis relance ou clique sur Lancer.";
+        : driveError && state.driveUrl
+          ? driveError
+          : "Ajoute une vidéo (trombone), colle un lien YouTube, TikTok ou Instagram, ou donne le lien d'un dossier Google Drive partagé, puis relance ou clique sur Lancer.";
   const proposalTitle = targetCampaign?.name || plan.createName || plan.create?.name || "Nouveau projet";
   const styleMeta = STYLES.find((s) => s.id === plan.style);
   const platformMeta = PLATFORMS.find((p) => p.id === plan.platform);
@@ -359,6 +403,8 @@ export async function runAgentStream(
     ready,
     missing,
     sourceUrl: urlFromState,
+    driveUrl: driveSummary?.url || state.driveUrl || null,
+    drive: driveSummary,
     brand: brand || undefined,
     trends: trends || undefined,
     sounds: trends?.sounds || [],
@@ -386,6 +432,7 @@ export async function runAgentStream(
     state,
     choices: base.choices,
     brain: cfg ? "live" : "local",
+    drive: driveSummary,
     brand: brand || undefined,
     trends: trends || undefined,
   });
@@ -407,6 +454,7 @@ export async function runAgentStream(
         brandText: brandSummary(brand),
         trendsText: trendBriefText(trends),
         insightsText: insightsText(insights),
+        driveText: driveTextForBrain(driveSummary, driveError),
         proposalText: `${proposal.title} · ${proposal.platformLabel} · ${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brand ? ` · marque ${brand.name}` : ""} · ${ready ? "prête à lancer" : `pas encore prête (${missing || "source manquante"})`}`,
       });
       const full = await streamBrainChat(cfg, messages, (text) => {
@@ -435,7 +483,7 @@ export async function runAgentStream(
   }
 
   if (!reply.trim()) {
-    reply = localReply(base.reply, brand, trends, plan, ready);
+    reply = localReply(base.reply, brand, trends, plan, ready, driveSummary);
     const chunks = splitForLocalStream(reply);
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
@@ -471,6 +519,7 @@ export async function runAgentStream(
     brain: usedBrain ? "live" : "local",
     memory,
     ...(brand ? { brand } : {}),
+    ...(driveSummary ? { drive: driveSummary } : {}),
     ...(trends ? { trends } : {}),
     proposal,
     ...(insights ? { insights } : {}),

@@ -73,6 +73,43 @@ Le nom du fichier est normalisé (minuscules, tirets, extension conservée). Dé
 le remplace. Supprimer un fichier le retire du stockage Neon et de la campagne ; supprimer un brief retire aussi son
 texte des consignes.
 
+## Dossier Google Drive en entier
+
+Collez le lien d'un dossier Google Drive (Accueil ou Chat, ou champ Drive du projet). Le dossier doit être partagé
+en **« Tous les utilisateurs disposant du lien »** (lecture). Aucune clé API n'est nécessaire : Clipio ouvre la page
+publique du dossier, parcourt les sous-dossiers (6 niveaux, 400 fichiers max) et classe chaque fichier :
+
+| Dossier ou nom du fichier | Rôle | Destination |
+| --- | --- | --- |
+| Vidéo générique (nom sans indice) | `auto` : vidéo à clipper, ouverte par le moteur | `raw/` |
+| Dossier ou nom `CTA`, `call to action`, `outro`, `end card` | `cta` : ajouté à la fin de chaque clip | `raw/` |
+| Dossier ou nom `B-roll`, `broll`, `cutaway`, `insert`, `illustration` | `broll` : inséré en coupes pendant la voix | `raw/` |
+| Documents `.txt`, `.md`, `.pdf`, `.docx` et Google Docs | `brief` : texte lu et ajouté aux consignes | `refs/` |
+| Image `logo`, `watermark`, `brand` | `logo` : filigrane des clips | `raw/` |
+| Audio (MP3, WAV, M4A…) | `music` : musique de fond si `brief.music` est vide | `raw/` |
+| Autres images | `ref` : référence | `refs/` |
+
+Les autres formats (tableurs, archives…) sautent avec un avertissement. Les Google Docs sont exportés en `.txt`.
+Les noms sont rendus uniques (`interview-1-2.mp4`) : aucun fichier n'en écrase un autre. Le dossier est mémorisé
+dans `brief.driveUrl` (et `brief.driveFolderId`), les rôles dans `brief.mediaRoles` (nom de fichier → rôle), les
+identifiants Drive dans `brief.driveFiles` (nom → identifiant).
+
+**Classement par le moteur (à l'ouverture de chaque vidéo du Drive)** : une vidéo sans rôle CTA / B-roll est
+ouverte et analysée. Sans piste audio (5 min max) ou sans parole (moins de 12 mots, 2 min max) → **B-roll**. Vidéo
+de 20 s max avec au moins deux formulations d'appel à l'action (« lien en bio », « abonne-toi », « code promo »…) →
+**CTA**. Sinon elle devient des **clips**. Un seul CTA est retenu (le premier) ; tous les B-roll servent en rotation.
+Un projet qui ne contient que des CTA / B-roll est refusé avec un message clair (il faut au moins une vidéo à clipper).
+
+Ce classement par nom ou par contenu ne s'applique **qu'aux fichiers importés du Drive** (`brief.driveFiles` / `brief.mediaRoles`) :
+dans un projet classique (sans Drive), toutes les vidéos de `raw/` restent des vidéos à clipper, même si leur nom contient
+`cta`, `outro`, `b-roll` ou `insert`. Au lancement, un dossier Drive fourni est la seule source : aucun ancien lien vidéo
+n'est envoyé au rendu.
+
+**Mixage** : les coupes B-roll sont posées **par-dessus** la vidéo (pleine image, 2,2 s vers 18 % du clip, puis
+2 s vers 62 % si le clip dure au moins 26 s), pendant que l'audio principal continue : la timeline, les sous-titres
+et le titre ne bougent pas. Le CTA (15 s max) est ajouté **à la fin** de chaque clip fini ; s'il est muet, une piste
+silencieuse est ajoutée. Le manifeste privé du rendu garde l'inventaire (`inventory`) et le mixage appliqué (`mixing`).
+
 ## Le brief (`brief.json`)
 
 Exemple de fichier pré-rempli :
@@ -94,6 +131,7 @@ Exemple de fichier pré-rempli :
   "forbidden": ["promesse de gain facile"],
   "accounts": [{ "network": "tiktok", "handle": "@mon-compte" }],
   "driveUrl": "https://drive.google.com/drive/folders/VOTRE_DOSSIER_DRIVE",
+  "mediaRoles": { "cta-fin.mp4": "cta", "drone-plage.mp4": "broll" },
   "proofJ3": { "dueDate": "2026-12-31", "done": false, "note": "Captures TikTok à J+3" },
   "platform": "tiktok",
   "style": "neon",
@@ -118,7 +156,9 @@ Exemple de fichier pré-rempli :
 | `logo` | Nom du logo (image PNG, JPG ou WEBP ≤ 600 Ko déposée dans `raw/`, ou bouton **Définir logo** qui redimensionne et compresse l'image du projet). Affiché sur la page campagne et incrusté en filigrane des clips en moteur Remotion (défaut), à la place du filigrane CLIP & GO. |
 | `forbidden` | Sujets et promesses interdits : le LLM doit les éviter, et un clip qui les mentionne est écarté. |
 | `accounts` | Comptes de diffusion (`{network, handle}`) : transmis au LLM pour le ton. |
-| `driveUrl` | Lien du dossier Drive de travail (information, conservé dans le brief). |
+| `driveUrl` | Lien du dossier Google Drive de travail : ses fichiers sont listés, classés et importés dans le projet avant le rendu (voir « Dossier Google Drive en entier »). |
+| `mediaRoles` | Rôles des vidéos importées du Drive : `{ "fichier.mp4": "cta" \| "broll" \| "auto" \| "logo" \| "music" }`. |
+| `driveFiles` | Identifiants Drive des fichiers importés (`{ "fichier.mp4": "<id Drive>" }`), renseigné par l'import. |
 | `proofJ3` | Preuve à J+3 : `dueDate` (date attendue, pré-remplie à +3 jours), `done` (fournie), `note`. Les captures se déposent dans `proofs/`. |
 | `platform`, `style`, `engine`, `language`, `minDur`, `maxDur` | Réglages de rendu (TikTok/Reels/Shorts, 10 styles, `remotion` par défaut, `hyperframes` ou `ffmpeg`, langue, durées). Passés aussi au lancement des clips (sans modifier le brief). `clipCount` reste accepté pour les anciens briefs mais il est ignoré (0 = auto, tous les passages viraux). |
 | `cutSilences` | `true` : coupe les passages vides (silences ≥ 0,55 s + mots parasites) avant l'analyse. |

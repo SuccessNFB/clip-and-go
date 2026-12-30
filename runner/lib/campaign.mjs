@@ -62,6 +62,56 @@ function rawBasename(v) {
   return base.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 120);
 }
 
+const CTA_NAME_RE =
+  /(?:^|[^a-z0-9])(cta|call[\s_-]*to[\s_-]*action|appel[\s_-]*a[\s_-]*l[\s_-]*action|outro|end[\s_-]*screen|end[\s_-]*card|endcard)(?=$|[^a-z0-9])/i;
+const BROLL_NAME_RE =
+  /(?:^|[^a-z0-9])(b[\s_-]?rolls?|brolls?|cutaways?|inserts?|illustrations?|plans?[\s_-]*de[\s_-]*coupe)(?=$|[^a-z0-9])/i;
+const CTA_SPEECH_RE =
+  /\b(lien (?:est )?en bio|dans la bio|abonne[- ]toi|abonnes[- ]toi|rejoins[- ]moi|suis[- ]moi|clique(?:z)? (?:sur|ici)|code promo|rendez-vous (?:sur|en)|direction (?:le lien|ma chaîne)|active la cloche|commente (?:le mot|sous))\b/gi;
+
+// Rôle d'un fichier vidéo : indiqué par le Drive (brief.mediaRoles) ou par son nom ;
+// « auto » = vidéo principale à classer par le moteur en l'ouvrant (parole, silence, CTA).
+export function roleFromFileName(name) {
+  const base = String(name || "");
+  if (CTA_NAME_RE.test(base)) return "cta";
+  if (BROLL_NAME_RE.test(base)) return "broll";
+  return "auto";
+}
+
+export function resolveVideoRole(name, mediaRoles, fromDrive = false) {
+  const map = mediaRoles && typeof mediaRoles === "object" ? mediaRoles : {};
+  const explicit = map[name];
+  if (explicit === "cta" || explicit === "broll") return explicit;
+  if (explicit === "music" || explicit === "logo") return "asset";
+  if (explicit === "auto") return "auto";
+  // Heuristique de nom réservée aux fichiers importés du Drive : une vidéo d'un projet classique
+  // (« outro-interview.mp4 », « insert-plateau.mov »…) reste toujours une vidéo à clipper.
+  if (fromDrive) return roleFromFileName(name);
+  return "auto";
+}
+
+/**
+ * Vrai si la transcription ressemble à un appel à l'action (CTA) : vidéo courte (20 s max)
+ * avec au moins deux formulations fortes (lien en bio, abonne-toi, code promo…).
+ */
+export function looksLikeCtaText(text, durationSec, wordCount) {
+  const t = String(text || "");
+  if (!t || !Number.isFinite(durationSec) || durationSec > 20 || durationSec < 1) return false;
+  if (!Number.isFinite(wordCount) || wordCount > 110) return false;
+  const found = new Set((t.match(CTA_SPEECH_RE) || []).map((m) => m.toLowerCase().trim()));
+  return found.size >= 2;
+}
+
+function sanitizeMediaRoles(v) {
+  const out = {};
+  if (!v || typeof v !== "object" || Array.isArray(v)) return out;
+  for (const [k, role] of Object.entries(v)) {
+    const name = String(k || "").slice(0, 120);
+    if (name && ["auto", "cta", "broll", "logo", "music"].includes(role)) out[name] = role;
+  }
+  return out;
+}
+
 /** Normalise le contenu de brief.json (valeurs par défaut sûres). */
 export function normalizeBrief(raw, fallbackSlug = "") {
   const b = raw && typeof raw === "object" ? raw : {};
@@ -105,6 +155,9 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     maxDur,
     sfx: b.sfx !== false,
     cutSilences: b.cutSilences !== false,
+    // Rôles des fichiers importés du Drive (CTA, B-roll, vidéo à analyser) + lien du dossier.
+    mediaRoles: sanitizeMediaRoles(b.mediaRoles),
+    driveUrl: /^https?:\/\//i.test(String(b.driveUrl || "")) ? String(b.driveUrl).slice(0, 600) : "",
     brandKit: sanitizeBrand(b.brandKit),
   };
 }

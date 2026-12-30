@@ -16,6 +16,12 @@ automatique ou non, et comment le vérifier.
 si la source est verticale (ratio < 0,85), redimensionnement `cover` en 2160×3840 ; sinon fond flouté + vidéo
 centrée. Aucun recadrage par suivi de visage ou IA n'existe dans le code.
 
+**Mixage B-roll / CTA** : déterministe aussi (`buildBrollWindows()`, `prepareBaseClip()`, `appendCta()` dans
+`runner/lib/render.mjs`). Le rôle vient du dossier / nom du fichier importé du Drive, ou bien de la transcription
+du rush (moins de 12 mots → B-roll ; 20 s max avec au moins deux formulations d'appel à l'action → CTA, uniquement
+pour les vidéos venues du Drive ; ailleurs, rien ne change) : aucune analyse d'image par IA. Le B-roll est posé en
+couche pleine image pendant la voix (l'audio du rush continue), le CTA est concaténé à la fin du clip.
+
 ## 2. Ce qui utilise de l'IA (et ce qui change en campagne stricte)
 
 | Étape | Campagne stricte (`"strict": true`) | Campagne non stricte |

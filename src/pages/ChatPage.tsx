@@ -21,6 +21,7 @@ import {
 import { api, ApiError, streamAgentChat, uploadCampaignFile } from "../lib/api";
 import { Icon, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
+import { driveCountsLabel, findDriveUrl, importDriveIntoCampaign, nonDriveUrl } from "../lib/driveImport";
 import type {
   AgentActivityItem,
   AgentChatResponse,
@@ -459,12 +460,14 @@ export default function ChatPage() {
     if (prep) return false;
     const files = attachmentsRef.current;
     const videos = files.filter((a) => a.kind === "video");
-    const requestUrl = (proposal.request.match(/https?:\/\/[^\s<>"']+/i)?.[0] || "").replace(/[),.;!?]+$/, "");
-    const sourceUrl = (proposal.sourceUrl || requestUrl || "").trim();
+    // Dossier Google Drive : ses vidéos, CTA, B-roll et briefs sont importés dans le projet.
+    // Quand un Drive est fourni, il est LA source : aucun lien vidéo n'est envoyé à côté.
+    const driveUrl = (proposal.driveUrl || findDriveUrl(proposal.request) || "").trim();
+    const sourceUrl = (driveUrl ? "" : proposal.sourceUrl || nonDriveUrl(proposal.request) || "").trim();
     const useUrl = !videos.length && sourceUrl ? sourceUrl : null;
     const mode = proposal.mode;
-    if (mode === "create" && !videos.length && !useUrl) {
-      setError("Ajoute au moins une vidéo (ou indique un lien vidéo) pour lancer exactement cette proposition.");
+    if (mode === "create" && !videos.length && !useUrl && !driveUrl) {
+      setError("Ajoute au moins une vidéo (ou indique un lien vidéo ou un dossier Drive) pour lancer exactement cette proposition.");
       return false;
     }
     const logoAtt = files.find((a) => a.id === logoIdRef.current && a.kind === "photo");
@@ -509,6 +512,7 @@ export default function ChatPage() {
         await api.campaigns.update(campaignId, {
           notes: merged,
           ...(logoName ? { logo: logoName } : {}),
+          ...(driveUrl ? { driveUrl } : {}),
           strict: true,
           voiceover: false,
           style: proposal.style,
@@ -526,6 +530,7 @@ export default function ChatPage() {
           name,
           notes,
           ...(logoName ? { logo: logoName } : {}),
+          ...(driveUrl ? { driveUrl } : {}),
           strict: true,
           voiceover: false,
           engine: "remotion",
@@ -543,16 +548,39 @@ export default function ChatPage() {
         campaignName = created.campaign.name;
       }
 
-      if (!hadVideos && !videos.length && !useUrl) {
-        throw new ApiError("Ce projet ne contient aucune vidéo. Ajoute au moins une vidéo pour créer les clips.", 400);
+      // 2 bis. Dossier Drive : chaque fichier est ouvert et importé (vidéos, CTA, B-roll, briefs).
+      let driveVideos = 0;
+      if (driveUrl) {
+        setPrep((p) => (p ? { ...p, message: "Analyse du dossier Drive…", pct: 15 } : p));
+        try {
+          const res = await importDriveIntoCampaign(campaignId, driveUrl, (info) => {
+            setPrep((p) => (p ? { ...p, message: info.message, pct: Math.round(15 + (info.pct / 100) * 45) } : p));
+          });
+          // Seules les vidéos principales comptent (un Drive de CTA / B-roll ne lance pas de clips).
+          driveVideos = res.scan.counts.mains;
+          for (const w of res.warnings.slice(0, 3)) toast(w, "error");
+        } catch (e) {
+          throw new ApiError((e as Error)?.message || "Import du Drive impossible.", 400);
+        }
+      }
+
+      if (!hadVideos && !videos.length && !useUrl && !driveVideos) {
+        throw new ApiError(
+          driveUrl
+            ? "Le dossier Drive ne contient aucune vidéo à clipper (seulement des CTA / B-roll ?). Ajoute au moins une vidéo avec dialogue."
+            : "Ce projet ne contient aucune vidéo. Ajoute au moins une vidéo pour créer les clips.",
+          400,
+        );
       }
 
       // 3. Envoi des fichiers (raw/ pour médias, refs/ pour briefs).
+      const filesBase = driveUrl ? 62 : 18;
+      const filesSpan = driveUrl ? 22 : 64;
       let sent = 0;
       for (const a of files) {
         const folder = a.kind === "video" || a.kind === "photo" || a.kind === "audio" ? "raw" : "refs";
-        const basePct = 18 + (sent / Math.max(1, files.length)) * 64;
-        const span = 64 / Math.max(1, files.length);
+        const basePct = filesBase + (sent / Math.max(1, files.length)) * filesSpan;
+        const span = filesSpan / Math.max(1, files.length);
         setPrep((p) => (p ? { ...p, message: `Envoi de ${a.file.name}…`, pct: basePct } : p));
         await uploadCampaignFile(campaignId, folder, a.file, (pct) => {
           setPrep((p) =>
@@ -922,9 +950,11 @@ function ProposalCard({
   attachmentsCount: number;
 }) {
   const brand = proposal.brand;
-  const requestUrl = (proposal.request.match(/https?:\/\/[^\s<>"']+/i)?.[0] || "").replace(/[),.;!?]+$/, "");
-  const blocked = /déjà un rendu|Choisis un projet/i.test(proposal.missing || "");
-  const explicitSource = attachmentsCount > 0 || Boolean(proposal.sourceUrl || requestUrl);
+  const requestUrl = nonDriveUrl(proposal.request) || "";
+  const hasDrive = Boolean(proposal.driveUrl || findDriveUrl(proposal.request));
+  // Drive illisible ou sans vidéo à clipper : le bouton reste bloqué (la raison est affichée).
+  const blocked = /déjà un rendu|Choisis un projet/i.test(proposal.missing || "") || (hasDrive && proposal.ready === false);
+  const explicitSource = attachmentsCount > 0 || Boolean(proposal.sourceUrl || requestUrl || hasDrive);
   // Un projet existant avec vidéos reste lançable ; un nouveau projet exige une source au moment du clic.
   const canLaunch = !blocked && (explicitSource || (proposal.ready && proposal.mode === "existing"));
   const styleMeta = STYLES.find((s) => s.id === proposal.style);
@@ -955,6 +985,14 @@ function ProposalCard({
             {proposal.mode === "existing" ? "Projet existant" : "Nouveau projet"} · {proposal.title}
           </b>
         </div>
+        {proposal.drive && (
+          <div className="cs-prop-row">
+            <span>Drive</span>
+            <b>
+              {proposal.drive.name} · {driveCountsLabel(proposal.drive.counts)}
+            </b>
+          </div>
+        )}
         <div className="cs-prop-row">
           <span>Plateforme</span>
           <b>{proposal.platformLabel || platformMeta?.label || proposal.platform}</b>
