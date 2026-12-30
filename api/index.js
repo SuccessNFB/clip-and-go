@@ -8128,7 +8128,7 @@ function registerCampaignRoutes(app2, deps) {
   app2.get("/api/runner/campaigns/:campaignId/files", async (c) => {
     const campaignId = c.req.param("campaignId");
     const { results } = await c.env.DB.prepare(
-      "SELECT id, folder, name, kind, storage, size, chunk_count FROM campaign_files WHERE campaign_id = ? AND status = 'ready' ORDER BY folder, name"
+      "SELECT id, folder, name, kind, storage, size, path, chunk_count FROM campaign_files WHERE campaign_id = ? AND status = 'ready' ORDER BY folder, name"
     ).bind(campaignId).all();
     const cs = chunkBytes(c.env);
     return json({
@@ -8142,7 +8142,9 @@ function registerCampaignRoutes(app2, deps) {
           kind: String(r.kind),
           storage,
           size: Math.max(0, Number(r.size ?? 0)),
-          chunkCount
+          chunkCount,
+          // Fichier relié au Drive : identifiant Drive pour un téléchargement direct en un appel.
+          driveId: storage === "drive" ? String(r.path || "").replace(/^drive:/, "") : ""
         };
       })
     });

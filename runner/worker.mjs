@@ -753,11 +753,68 @@ async function processJob(project) {
 // campagne, servis par l'API du Worker depuis le stockage privé (D1 + KV).
 // ---------------------------------------------------------------------------
 
-/** Télécharge un fichier de campagne morceau par morceau (stockage privé ou Drive relié). */
+const DRIVE_UA =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36";
+
+function driveEntities(s) {
+  return String(s || "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+}
+
+/** URL du formulaire de confirmation Google (gros fichiers) avec tous ses champs cachés. */
+function driveConfirmFormUrl(html, id) {
+  if (!/download-form|confirm/i.test(html)) return null;
+  const action = html.match(/<form[^>]+action="([^"]+)"/i)?.[1];
+  if (!action) return null;
+  const url = new URL(driveEntities(action).replace(/&amp;/g, "&"));
+  for (const m of html.matchAll(/<input[^>]+name="([^"]+)"[^>]*value="([^"]*)"/gi)) {
+    url.searchParams.set(m[1], driveEntities(m[2]));
+  }
+  for (const m of html.matchAll(/<input[^>]+value="([^"]*)"[^>]*name="([^"]+)"/gi)) {
+    if (!url.searchParams.has(m[2])) url.searchParams.set(m[2], driveEntities(m[1]));
+  }
+  if (!url.searchParams.has("id")) url.searchParams.set("id", id);
+  url.searchParams.set("confirm", "t");
+  return url.toString();
+}
+
+/**
+ * Télécharge un fichier du Drive en UN seul appel (jamais de plages répétées : Google limite
+ * alors le fichier). Un refus temporaire (quota) est signalé par l'erreur « Drive : … ».
+ */
+async function fetchDriveDirect(f, dest) {
+  const headers = { "user-agent": DRIVE_UA };
+  const base = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(f.driveId)}&export=download&confirm=t`;
+  let res = await fetch(base, { headers, redirect: "follow" });
+  let ctype = (res.headers.get("content-type") || "").toLowerCase();
+  if (res.ok && ctype.includes("text/html")) {
+    const html = await res.text();
+    if (/quota exceeded|too many users|access denied|demande d'accès/i.test(html)) {
+      throw new Error("Google Drive limite temporairement ce fichier (quota)");
+    }
+    const next = driveConfirmFormUrl(html, f.driveId);
+    if (!next) throw new Error("Google Drive a refusé le téléchargement");
+    res = await fetch(next, { headers, redirect: "follow" });
+    ctype = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok || ctype.includes("text/html")) throw new Error("Google Drive a refusé le téléchargement");
+  }
+  if (!res.ok || !res.body) throw new Error(`Google Drive a refusé le téléchargement (${res.status})`);
+  await mkdir(path.dirname(dest), { recursive: true });
+  await pipeline(Readable.fromWeb(res.body), createWriteStream(dest));
+  const st = await stat(dest).catch(() => null);
+  if (!st || st.size < 1) throw new Error("fichier Drive vide");
+  await sleep(300);
+}
+
+/** Télécharge un fichier de campagne (lien Drive direct, ou stockage privé morceau par morceau). */
 async function fetchCampaignChunks(campaignId, f, dest, { quiet = false } = {}) {
+  await mkdir(path.dirname(dest), { recursive: true });
+  if (f.driveId) {
+    await fetchDriveDirect(f, dest);
+    if (!quiet) log(`raw/${f.name} récupéré depuis le Drive`);
+    return true;
+  }
   const chunks = Number(f.chunkCount || 0);
   if (!chunks) return false;
-  await mkdir(path.dirname(dest), { recursive: true });
   await writeFile(dest, new Uint8Array(0));
   for (let i = 0; i < chunks; i++) {
     let ok = false;
@@ -810,10 +867,14 @@ async function materializeCampaignFiles(campaign, campDir, { skipVideo = false, 
       ? eagerNames.has(f.name) || f.kind === "image"
       : f.kind !== "video";
     if (!eager && remoteVideos) {
-      remoteVideos.push({ id: f.id, name: f.name, size: Number(f.size || 0), chunkCount: chunks });
+      remoteVideos.push({ id: f.id, name: f.name, size: Number(f.size || 0), chunkCount: chunks, driveId: f.driveId || "" });
       continue;
     }
-    await fetchCampaignChunks(campaign.id, { id: f.id, name: f.name, chunkCount: chunks }, dest);
+    try {
+      await fetchCampaignChunks(campaign.id, { id: f.id, name: f.name, chunkCount: chunks, driveId: f.driveId || "" }, dest);
+    } catch (e) {
+      log(`asset raw/${f.name} non téléchargé : ${e.message}`);
+    }
   }
   return files;
 }
@@ -1005,6 +1066,7 @@ async function processCampaignJob(project) {
     const ctaAssets = [];
     let yielded = false;
     let lastTalkMs = 0;
+    const driveBlockedMains = [];
     const sessionStartedAt = workerState.startedAt || Date.now();
     const likelyMain = (name) => {
       const fd = Boolean(brief.driveFiles && Object.prototype.hasOwnProperty.call(brief.driveFiles, name));
@@ -1062,7 +1124,19 @@ async function processCampaignJob(project) {
             1800,
           ).catch(() => {});
         }
-        await fetchCampaignChunks(campaign.id, raw.remote, dest);
+        try {
+          await fetchCampaignChunks(campaign.id, raw.remote, dest);
+        } catch (e) {
+          // Google Drive limite parfois un fichier précis (quota temporaire) : on continue avec
+          // les autres fichiers ; un talk non téléchargé est retenté à la prochaine session.
+          log(`raw/${raw.name} indisponible pour l'instant : ${e.message}`);
+          skippedRaw.push({ file: raw.name, reason: "Drive temporairement indisponible" });
+          if (likelyMain(raw.name)) {
+            driveBlockedMains.push(raw.name);
+            inventory.push({ file: raw.name, role: "auto", use: "en attente (Drive indisponible)" });
+          }
+          continue;
+        }
         raw.path = dest;
         raw.remote = null;
       }
@@ -1387,6 +1461,17 @@ async function processCampaignJob(project) {
         // Analyse avec clips mais aucun rendu réussi : talk non marqué, retenté plus tard.
         log(`talk raw/${raw.name} : aucun clip rendu — talk laissé pour une prochaine session`);
       }
+    }
+
+    if (!yielded && driveBlockedMains.length) {
+      // Des talks du Drive sont momentanément refusés par Google (quota temporaire) : on garde
+      // les clips déjà publiés et le projet repasse en file pour réessayer plus tard.
+      const doneCount = doneSet.size;
+      const pct = Math.min(96, Math.max(9, Math.round(8 + (80 * Math.min(mainTotal, doneCount)) / mainTotal)));
+      const stage = `En attente de ${driveBlockedMains.length} talk(s) — Google Drive limite le téléchargement, nouvelle tentative dans 10 min (${Math.min(doneCount, mainTotal)}/${mainTotal} talk(s) traité(s))`;
+      log(`${driveBlockedMains.length} talk(s) momentanément indisponible(s) côté Drive — nouvelle tentative dans 10 min`);
+      await api(`/api/runner/projects/${id}/yield`, { method: "POST", body: { stage, progress: pct } });
+      return "partial";
     }
 
     if (yielded) {
@@ -1973,6 +2058,12 @@ export async function startWorker() {
           break;
         }
         if (outcome === "partial") {
+          if (MAX_RUN_SECONDS === 0) {
+            // Moteur local permanent : on laisse passer 10 min avant de retenter (quota Drive).
+            log("campagne mise en pause — nouvelle tentative dans 10 min");
+            await pause(10 * 60 * 1000);
+            continue;
+          }
           log("campagne mise en pause (talks suivants) — reprise dans une nouvelle session");
           break;
         }
