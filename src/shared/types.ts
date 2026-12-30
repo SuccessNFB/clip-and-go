@@ -465,10 +465,20 @@ export interface CampaignGeneration {
   maxDur?: number;
 }
 
+export interface CampaignGenerationSummary {
+  id: string;
+  title: string;
+  status: string;
+  clips: number;
+  createdAt: number;
+}
+
 export interface CampaignDetail {
   campaign: Campaign & { brief: CampaignBrief };
   files: CampaignFile[];
   generation: CampaignGeneration | null;
+  /** Toutes les générations de la campagne (talks précédents + talks suivants). */
+  generations?: CampaignGenerationSummary[];
 }
 
 export interface AutomationNotificationClip {

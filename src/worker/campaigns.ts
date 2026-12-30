@@ -26,7 +26,7 @@ import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
 import { ghHeaders, githubRepo } from "./github";
 import { MAX_ACTIVE_PROJECTS } from "./constants";
 import { automationQualityMin, getSettings } from "./settings";
-import { getCampaignClipped, unclippedCampaignMainVideos } from "./checkpoint";
+import { addCampaignClipped, getCampaignClipped, isCampaignMainVideo, unclippedCampaignMainVideos } from "./checkpoint";
 import { parseByteRange } from "./range";
 import {
   GDOC_MIME,
@@ -620,6 +620,40 @@ export async function createCampaignGeneration(
     };
   }
 
+  // Campagnes déjà clippées avant l'arrivée du point de reprise : les talks déjà présents dans
+  // la campagne avant la dernière génération terminée sont marqués « déjà clippés », pour
+  // qu'une nouvelle génération (talks suivants importés du Drive) ne les refasse pas.
+  if (!overrides.regenerateAll && !sourceUrl) {
+    try {
+      const already = await getCampaignClipped(env, id);
+      if (!already.length) {
+        const legacy = await env.DB.prepare(
+          `SELECT p.updated_at AS updated_at FROM projects p
+           WHERE p.campaign_id = ? AND p.status = 'done'
+             AND EXISTS (SELECT 1 FROM clips c WHERE c.project_id = p.id AND c.video_url IS NOT NULL)
+           ORDER BY p.updated_at DESC LIMIT 1`,
+        )
+          .bind(id)
+          .first<Row>();
+        const legacyAt = Number(legacy?.updated_at ?? 0);
+        if (legacyAt > 0) {
+          const { results: oldFiles } = await env.DB.prepare(
+            "SELECT name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' AND created_at <= ?",
+          )
+            .bind(id, legacyAt)
+            .all<{ name?: string }>();
+          const briefObj = brief as unknown as Record<string, unknown>;
+          for (const f of oldFiles || []) {
+            const name = str(f?.name).trim();
+            if (name && isCampaignMainVideo(name, briefObj)) await addCampaignClipped(env, id, name);
+          }
+        }
+      }
+    } catch {
+      // Marquage au mieux : sans lui, la génération traite simplement tous les talks.
+    }
+  }
+
   // Seuil qualité : réglage de l'agent automatique (90 par défaut), surchargeable au lancement.
   const settings = await getSettings(env);
   const qualityMin = int(overrides.qualityMin, automationQualityMin(settings), 0, 100);
@@ -761,10 +795,32 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
         };
       }
     }
+    // Toutes les générations de la campagne : les clips des talks précédents restent
+    // accessibles depuis la campagne après l'ajout et le rendu des talks suivants.
+    let generations: { id: string; title: string; status: string; clips: number; createdAt: number }[] = [];
+    try {
+      const { results: genRows } = await c.env.DB.prepare(
+        `SELECT p.id, p.title, p.status, p.created_at,
+           (SELECT COUNT(*) FROM clips cl WHERE cl.project_id = p.id AND cl.video_url IS NOT NULL) AS clips
+         FROM projects p WHERE p.campaign_id = ? ORDER BY p.created_at DESC LIMIT 20`,
+      )
+        .bind(id)
+        .all<Row>();
+      generations = (genRows || []).map((r) => ({
+        id: String(r.id),
+        title: String(r.title ?? ""),
+        status: String(r.status ?? ""),
+        clips: Number(r.clips ?? 0),
+        createdAt: Number(r.created_at ?? 0),
+      }));
+    } catch {
+      generations = [];
+    }
     return json({
       campaign: { ...mapCampaign(row), brief },
       files: (results || []).map(mapFile),
       generation,
+      generations,
     });
   });
 
@@ -1425,10 +1481,19 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       if (clipped.length) {
         const unclipped = await unclippedCampaignMainVideos(env, id, brief as unknown as Record<string, unknown>);
         if (!unclipped.length) {
-          return error(
-            "Tous les talks de ce projet ont déjà leurs clips. Importez les talks suivants du Drive (ou ajoutez une vidéo) pour en produire de nouveaux.",
-            400,
-          );
+          const published = await env.DB.prepare(
+            "SELECT COUNT(*) AS n FROM clips WHERE video_url IS NOT NULL AND project_id IN (SELECT id FROM projects WHERE campaign_id = ?)",
+          )
+            .bind(id)
+            .first<{ n?: number }>();
+          if (Number(published?.n ?? 0) > 0) {
+            return error(
+              "Tous les talks de ce projet ont déjà leurs clips. Importez les talks suivants du Drive (ou ajoutez une vidéo) pour en produire de nouveaux.",
+              400,
+            );
+          }
+          // Aucun clip publié (seuil qualité trop haut, rendus en échec…) : on relance tous les talks.
+          parsed.value.regenerateAll = true;
         }
       }
     }

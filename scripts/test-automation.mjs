@@ -42,6 +42,7 @@ function makeState() {
     files: [],
     projects: [],
     fetched: [],
+    clips: [],
     dispatch: { ok: true, detail: "Rendu lancé dans le cloud Vercel." },
     dispatchCalls: 0,
     nextId: 1,
@@ -107,6 +108,19 @@ function makeEnv(state, over = {}) {
         if (sql.includes("SELECT id, name, status, created_at FROM campaigns")) {
           return { results: state.campaigns.map((c) => ({ id: c.id, name: c.name, status: c.status, created_at: c.created_at })) };
         }
+        if (sql.includes("SELECT name FROM campaign_files WHERE campaign_id = ?") && sql.includes("created_at <= ?")) {
+          const rows = state.files
+            .filter(
+              (f) =>
+                f.campaign_id === binds[0] &&
+                f.folder === "raw" &&
+                f.kind === "video" &&
+                f.status === "ready" &&
+                Number(f.created_at ?? 0) <= Number(binds[1]),
+            )
+            .map((f) => ({ name: f.name || `${f.id}.mov` }));
+          return { results: rows };
+        }
         if (sql.includes("SELECT name FROM campaign_files WHERE campaign_id = ?")) {
           const rows = state.files
             .filter((f) => f.campaign_id === binds[0] && f.folder === "raw" && f.kind === "video" && f.status === "ready")
@@ -141,6 +155,17 @@ function makeEnv(state, over = {}) {
               (f) => f.campaign_id === binds[0] && f.folder === "raw" && f.kind === "video" && f.status === "ready",
             ).length,
           };
+        }
+        if (sql.includes("SELECT p.updated_at AS updated_at FROM projects p")) {
+          const done = state.projects
+            .filter(
+              (p) =>
+                p.campaign_id === binds[0] &&
+                p.status === "done" &&
+                state.clips.some((c) => c.project_id === p.id && c.video_url),
+            )
+            .sort((a, b) => Number(b.updated_at || 0) - Number(a.updated_at || 0));
+          return done.length ? { updated_at: done[0].updated_at } : null;
         }
         if (sql.includes("SELECT id FROM campaign_files WHERE campaign_id = ?")) {
           const f = state.files.find(
@@ -398,6 +423,26 @@ try {
     const kept = CP.sanitizeCheckpoint({ nextIdx: 8 }, merged);
     assert.equal(kept.totalClips, 3);
     assert.deepEqual(kept.doneVideos, ["video0.mov"]);
+  });
+
+  await check("campagne déjà clippée avant le point de reprise : les anciens talks sont marqués clippés, seuls les nouveaux sont rendus", async () => {
+    const state = useState(makeState());
+    const env = makeEnv(state);
+    addCampaign(state, "cmp1", { name: "Alpha" });
+    addRawVideo(state, "cmp1", 2);
+    state.files[0].created_at = 1000; // talk 1-4 déjà là avant la génération précédente
+    state.files[1].created_at = 5000; // talk suivant importé du Drive après
+    state.files[0].name = "talk-1.mov";
+    state.files[1].name = "talk-5.mov";
+    state.projects.push({ id: "prj_old", campaign_id: "cmp1", status: "done", updated_at: 2000 });
+    state.clips.push({ id: "clip_old", project_id: "prj_old", idx: 0, video_url: "https://exemple.test/clip.mp4" });
+    await A.updateAutomationConfig(env, { enabled: true });
+    await A.setCampaignAutomation(env, "cmp1", true);
+    const res = await A.runAutomation(env, makeDeps(state), { reason: "manual", force: true });
+    assert.equal(res.launched.length, 1);
+    assert.deepEqual(JSON.parse(state.settings.campaign_clipped_cmp1), ["talk-1.mov"], "seul l'ancien talk (présent avant la génération terminée) est marqué clippé");
+    const newProject = state.projects.find((p) => p.status === "queued");
+    assert.equal(JSON.parse(newProject.options).skipClipped, true);
   });
 
   await check("seuil qualité personnalisé : transmis au projet, seuil 0 = comportement historique", async () => {

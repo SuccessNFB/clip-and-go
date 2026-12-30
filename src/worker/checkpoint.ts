@@ -178,10 +178,23 @@ export async function addCampaignClipped(env: Bindings, campaignId: string, name
 }
 
 /**
+ * Vrai si le fichier raw/ est une vidéo principale (talk) : ni CTA, ni B-roll, ni musique/logo.
+ * Un fichier d'un projet classique (sans Drive, sans rôle déclaré) reste une vidéo à clipper.
+ */
+export function isCampaignMainVideo(name: string, brief: Record<string, unknown> | null): boolean {
+  const roles =
+    brief && brief.mediaRoles && typeof brief.mediaRoles === "object" ? (brief.mediaRoles as Record<string, unknown>) : {};
+  const driveFiles =
+    brief && brief.driveFiles && typeof brief.driveFiles === "object" ? (brief.driveFiles as Record<string, unknown>) : {};
+  const declared = str(roles[name]).trim();
+  const role = declared || (Object.prototype.hasOwnProperty.call(driveFiles, name) ? "auto" : "");
+  return !role || role === "auto";
+}
+
+/**
  * Vidéos principales (talks) d'une campagne qui n'ont encore aucun clip :
- * les fichiers raw/ vidéo qui ne sont ni CTA, ni B-roll, ni musique/logo, et absents de la
- * liste des talks déjà clippés. Sert à l'agent quotidien pour ne pas relancer une campagne
- * dont tous les talks sont déjà traités.
+ * les fichiers raw/ vidéo principaux absents de la liste des talks déjà clippés.
+ * Sert à l'agent quotidien pour ne pas relancer une campagne dont tous les talks sont traités.
  */
 export async function unclippedCampaignMainVideos(
   env: Bindings,
@@ -200,18 +213,11 @@ export async function unclippedCampaignMainVideos(
   } catch {
     return [];
   }
-  const roles =
-    brief && brief.mediaRoles && typeof brief.mediaRoles === "object" ? (brief.mediaRoles as Record<string, unknown>) : {};
-  const driveFiles =
-    brief && brief.driveFiles && typeof brief.driveFiles === "object" ? (brief.driveFiles as Record<string, unknown>) : {};
   const out: string[] = [];
   for (const row of rows) {
     const name = str(row?.name).trim();
     if (!name || clipped.has(name)) continue;
-    const declared = str(roles[name]).trim();
-    const role = declared || (Object.prototype.hasOwnProperty.call(driveFiles, name) ? "auto" : "");
-    // Un fichier d'un projet classique (sans Drive, sans rôle déclaré) reste une vidéo à clipper.
-    if (role && role !== "auto") continue;
+    if (!isCampaignMainVideo(name, brief)) continue;
     if (!out.includes(name)) out.push(name);
   }
   return out;

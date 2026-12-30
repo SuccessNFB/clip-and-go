@@ -360,7 +360,7 @@ export default function CampaignPage() {
 
   async function importMoreDriveTalks() {
     if (!detail || driveBusy || genActive) return;
-    const url = (detail.campaign.brief.driveUrl || "").trim();
+    const url = driveUrl;
     if (!url) return;
     setDriveBusy(true);
     setDriveMsg("Analyse du dossier Drive…");
@@ -728,6 +728,26 @@ export default function CampaignPage() {
             )}
           </div>
         )}
+
+        {(() => {
+          const gens = (detail?.generations || []).filter((g) => g.clips > 0);
+          if (gens.length <= 1) return null;
+          const total = gens.reduce((n, g) => n + g.clips, 0);
+          return (
+            <div className="cf-gens">
+              <b>Clips déjà prêts dans cette campagne ({total})</b>
+              <ul>
+                {gens.map((g) => (
+                  <li key={g.id}>
+                    <Link to={`/studio/session/${g.id}`} className="link-inline">
+                      {g.clips} clip(s) — {new Date(g.createdAt).toLocaleDateString("fr-FR")}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })()}
 
         {dirty && (
           <p className="cf-warn">

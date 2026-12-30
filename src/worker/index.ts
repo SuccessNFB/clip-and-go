@@ -49,12 +49,12 @@ import {
 import { engineState } from "./engine";
 import { automationQualityMin, deleteSetting, getSettings, setSetting } from "./settings";
 import {
-  addCampaignClipped,
+  campaignClippedKey,
+  checkpointKey,
   deleteProjectCheckpoint,
   getCampaignClipped,
   getProjectCheckpoint,
   sanitizeCheckpoint,
-  saveProjectCheckpoint,
 } from "./checkpoint";
 import { MAX_AUTO_ATTEMPTS, maybeWatchdog, requeueStaleProjects, runWatchdog } from "./watchdog";
 export type { Bindings } from "./env";
@@ -1361,6 +1361,7 @@ app.post("/api/runner/projects/:id/checkpoint", async (c) => {
   if (doneVideo && !merged.doneVideos.includes(doneVideo)) merged.doneVideos.push(doneVideo);
   const rendered = Array.isArray(body.clips) ? body.clips : [];
   let count = 0;
+  const batch: D1Prepared[] = [];
   if (rendered.length) {
     const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?")
       .bind(id)
@@ -1368,20 +1369,25 @@ app.post("/api/runner/projects/:id/checkpoint", async (c) => {
     const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
     const up = clipUpsertStatements(env, id, rendered, existingByIdx, now);
     count = up.count;
-    up.stmts.push(
-      env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?").bind(now + 30 * 60 * 1000, now, id),
-    );
-    await env.DB.batch(up.stmts);
-  } else {
-    await env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?")
-      .bind(now + 30 * 60 * 1000, now, id)
-      .run();
+    batch.push(...up.stmts);
   }
-  const saved = await saveProjectCheckpoint(env, id, merged);
+  batch.push(
+    env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?").bind(now + 30 * 60 * 1000, now, id),
+  );
+  merged.updatedAt = now;
+  // Clips + point de reprise + liste des talks clippés dans le MÊME batch atomique : un arrêt
+  // de la sandbox ne peut pas laisser des clips publiés sans point de reprise (ou l'inverse).
+  const settingUpsert =
+    "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at";
+  batch.push(env.DB.prepare(settingUpsert).bind(checkpointKey(id), JSON.stringify(merged), now));
   if (doneVideo && row.source_type === "campaign" && row.campaign_id) {
-    await addCampaignClipped(env, String(row.campaign_id), doneVideo);
+    const cid = String(row.campaign_id);
+    const clipped = await getCampaignClipped(env, cid);
+    if (!clipped.includes(doneVideo)) clipped.push(doneVideo);
+    batch.push(env.DB.prepare(settingUpsert).bind(campaignClippedKey(cid), JSON.stringify(clipped.slice(-2000)), now));
   }
-  return json({ ok: true, clips: count, checkpoint: saved });
+  await env.DB.batch(batch);
+  return json({ ok: true, clips: count, checkpoint: merged });
 });
 
 // Fin de session de rendu : le projet retourne en file (même campagne, même projet) et la

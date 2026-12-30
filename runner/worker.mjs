@@ -931,7 +931,7 @@ async function processCampaignJob(project) {
         lastError = new Error(`raw/${raw.name} illisible : ${e.message}`);
         log(lastError.message);
         skippedRaw.push({ file: raw.name, reason: "illisible" });
-        await markVideoDone(raw.name);
+        if (likelyMain(raw.name)) await markVideoDone(raw.name);
         continue;
       }
       if (!firstDuration) firstDuration = meta.duration;
@@ -940,7 +940,7 @@ async function processCampaignJob(project) {
         lastError = new UserError(`Vidéo raw/${raw.name} trop longue (${fmtDur(meta.duration)}). Limite : ${MAX_SOURCE_MIN} minutes.`);
         log(lastError.message);
         skippedRaw.push({ file: raw.name, reason: "trop longue" });
-        await markVideoDone(raw.name);
+        if (likelyMain(raw.name)) await markVideoDone(raw.name);
         continue;
       }
       // Rôle déclaré pour les fichiers du Drive (brief.mediaRoles / brief.driveFiles) : CTA et B-roll
@@ -1273,6 +1273,10 @@ async function processCampaignJob(project) {
       const file = x && typeof x === "object" ? x.file : null;
       return !file || all.findIndex((y) => y && typeof y === "object" && y.file === file) === i;
     });
+    const skippedUnique = skippedRaw.filter((x, i, all) => {
+      const file = x && typeof x === "object" ? x.file : null;
+      return !file || all.findIndex((y) => y && typeof y === "object" && y.file === file) === i;
+    });
     await progress(
       id,
       "rendering",
@@ -1304,7 +1308,7 @@ async function processCampaignJob(project) {
       sfxCredits: [sfxBank.whoosh?.credit, sfxBank.pop?.credit].filter(Boolean),
       cutSilences: { applied: anyCut, method: "video-use (silences >= 0,55 s + mots parasites)" },
       transcript: transcriptSources,
-      skipped: skippedRaw,
+      skipped: skippedUnique,
       language: brief.language,
       sourceUrl: linkedUrl || null,
       // Dossier Drive + inventaire des vidéos ouvertes (rôle de chacune) + mixage appliqué.

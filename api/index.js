@@ -5995,11 +5995,6 @@ async function getProjectCheckpoint(env, projectId) {
   const raw = await readSetting(env, checkpointKey(projectId));
   return sanitizeCheckpoint(safeJsonParse(raw, null), emptyCheckpoint());
 }
-async function saveProjectCheckpoint(env, projectId, cp) {
-  const saved = { ...cp, updatedAt: nowMs() };
-  await setSetting(env, checkpointKey(projectId), JSON.stringify(saved));
-  return saved;
-}
 async function deleteProjectCheckpoint(env, projectId) {
   try {
     await deleteSetting(env, checkpointKey(projectId));
@@ -6019,6 +6014,13 @@ async function addCampaignClipped(env, campaignId, name) {
   await setSetting(env, campaignClippedKey(campaignId), JSON.stringify(current));
   return current;
 }
+function isCampaignMainVideo(name, brief) {
+  const roles = brief && brief.mediaRoles && typeof brief.mediaRoles === "object" ? brief.mediaRoles : {};
+  const driveFiles = brief && brief.driveFiles && typeof brief.driveFiles === "object" ? brief.driveFiles : {};
+  const declared = str(roles[name]).trim();
+  const role = declared || (Object.prototype.hasOwnProperty.call(driveFiles, name) ? "auto" : "");
+  return !role || role === "auto";
+}
 async function unclippedCampaignMainVideos(env, campaignId, brief) {
   const clipped = new Set(await getCampaignClipped(env, campaignId));
   let rows = [];
@@ -6030,15 +6032,11 @@ async function unclippedCampaignMainVideos(env, campaignId, brief) {
   } catch {
     return [];
   }
-  const roles = brief && brief.mediaRoles && typeof brief.mediaRoles === "object" ? brief.mediaRoles : {};
-  const driveFiles = brief && brief.driveFiles && typeof brief.driveFiles === "object" ? brief.driveFiles : {};
   const out = [];
   for (const row of rows) {
     const name = str(row?.name).trim();
     if (!name || clipped.has(name)) continue;
-    const declared = str(roles[name]).trim();
-    const role = declared || (Object.prototype.hasOwnProperty.call(driveFiles, name) ? "auto" : "");
-    if (role && role !== "auto") continue;
+    if (!isCampaignMainVideo(name, brief)) continue;
     if (!out.includes(name)) out.push(name);
   }
   return out;
@@ -6506,6 +6504,31 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
       error: `${MAX_ACTIVE_PROJECTS} projets sont d\xE9j\xE0 en file. Attendez qu'ils se terminent avant de lancer une g\xE9n\xE9ration.`
     };
   }
+  if (!overrides.regenerateAll && !sourceUrl) {
+    try {
+      const already = await getCampaignClipped(env, id);
+      if (!already.length) {
+        const legacy = await env.DB.prepare(
+          `SELECT p.updated_at AS updated_at FROM projects p
+           WHERE p.campaign_id = ? AND p.status = 'done'
+             AND EXISTS (SELECT 1 FROM clips c WHERE c.project_id = p.id AND c.video_url IS NOT NULL)
+           ORDER BY p.updated_at DESC LIMIT 1`
+        ).bind(id).first();
+        const legacyAt = Number(legacy?.updated_at ?? 0);
+        if (legacyAt > 0) {
+          const { results: oldFiles } = await env.DB.prepare(
+            "SELECT name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' AND created_at <= ?"
+          ).bind(id, legacyAt).all();
+          const briefObj = brief;
+          for (const f of oldFiles || []) {
+            const name = str(f?.name).trim();
+            if (name && isCampaignMainVideo(name, briefObj)) await addCampaignClipped(env, id, name);
+          }
+        }
+      }
+    } catch {
+    }
+  }
   const settings = await getSettings(env);
   const qualityMin = int(overrides.qualityMin, automationQualityMin(settings), 0, 100);
   const style = overrides.style && STYLES2.includes(overrides.style) ? overrides.style : brief.style;
@@ -6623,10 +6646,28 @@ function registerCampaignRoutes(app2, deps) {
         };
       }
     }
+    let generations = [];
+    try {
+      const { results: genRows } = await c.env.DB.prepare(
+        `SELECT p.id, p.title, p.status, p.created_at,
+           (SELECT COUNT(*) FROM clips cl WHERE cl.project_id = p.id AND cl.video_url IS NOT NULL) AS clips
+         FROM projects p WHERE p.campaign_id = ? ORDER BY p.created_at DESC LIMIT 20`
+      ).bind(id).all();
+      generations = (genRows || []).map((r) => ({
+        id: String(r.id),
+        title: String(r.title ?? ""),
+        status: String(r.status ?? ""),
+        clips: Number(r.clips ?? 0),
+        createdAt: Number(r.created_at ?? 0)
+      }));
+    } catch {
+      generations = [];
+    }
     return json({
       campaign: { ...mapCampaign(row), brief },
       files: (results || []).map(mapFile),
-      generation
+      generation,
+      generations
     });
   });
   app2.put("/api/campaigns/:id", async (c) => {
@@ -7204,10 +7245,16 @@ function registerCampaignRoutes(app2, deps) {
       if (clipped.length) {
         const unclipped = await unclippedCampaignMainVideos(env, id, brief);
         if (!unclipped.length) {
-          return error(
-            "Tous les talks de ce projet ont d\xE9j\xE0 leurs clips. Importez les talks suivants du Drive (ou ajoutez une vid\xE9o) pour en produire de nouveaux.",
-            400
-          );
+          const published = await env.DB.prepare(
+            "SELECT COUNT(*) AS n FROM clips WHERE video_url IS NOT NULL AND project_id IN (SELECT id FROM projects WHERE campaign_id = ?)"
+          ).bind(id).first();
+          if (Number(published?.n ?? 0) > 0) {
+            return error(
+              "Tous les talks de ce projet ont d\xE9j\xE0 leurs clips. Importez les talks suivants du Drive (ou ajoutez une vid\xE9o) pour en produire de nouveaux.",
+              400
+            );
+          }
+          parsed.value.regenerateAll = true;
         }
       }
     }
@@ -9350,23 +9397,28 @@ app.post("/api/runner/projects/:id/checkpoint", async (c) => {
   if (doneVideo && !merged.doneVideos.includes(doneVideo)) merged.doneVideos.push(doneVideo);
   const rendered = Array.isArray(body.clips) ? body.clips : [];
   let count = 0;
+  const batch = [];
   if (rendered.length) {
     const { results: existingClipRows } = await env.DB.prepare("SELECT id, idx FROM clips WHERE project_id = ?").bind(id).all();
     const existingByIdx = new Map((existingClipRows || []).map((r) => [Number(r.idx ?? 0), String(r.id)]));
     const up = clipUpsertStatements(env, id, rendered, existingByIdx, now);
     count = up.count;
-    up.stmts.push(
-      env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?").bind(now + 30 * 60 * 1e3, now, id)
-    );
-    await env.DB.batch(up.stmts);
-  } else {
-    await env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?").bind(now + 30 * 60 * 1e3, now, id).run();
+    batch.push(...up.stmts);
   }
-  const saved = await saveProjectCheckpoint(env, id, merged);
+  batch.push(
+    env.DB.prepare("UPDATE projects SET lease_until=?, updated_at=? WHERE id=?").bind(now + 30 * 60 * 1e3, now, id)
+  );
+  merged.updatedAt = now;
+  const settingUpsert = "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at";
+  batch.push(env.DB.prepare(settingUpsert).bind(checkpointKey(id), JSON.stringify(merged), now));
   if (doneVideo && row.source_type === "campaign" && row.campaign_id) {
-    await addCampaignClipped(env, String(row.campaign_id), doneVideo);
+    const cid = String(row.campaign_id);
+    const clipped = await getCampaignClipped(env, cid);
+    if (!clipped.includes(doneVideo)) clipped.push(doneVideo);
+    batch.push(env.DB.prepare(settingUpsert).bind(campaignClippedKey(cid), JSON.stringify(clipped.slice(-2e3)), now));
   }
-  return json({ ok: true, clips: count, checkpoint: saved });
+  await env.DB.batch(batch);
+  return json({ ok: true, clips: count, checkpoint: merged });
 });
 app.post("/api/runner/projects/:id/yield", async (c) => {
   const id = c.req.param("id");

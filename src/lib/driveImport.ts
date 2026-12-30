@@ -320,8 +320,6 @@ export interface DriveNextImportOutcome extends DriveImportOutcome {
   names: string[];
   /** Talks principaux encore dans le Drive après ce lot. */
   remaining: number;
-  /** Talks principaux restants avant ce lot (0 = tout est déjà dans la campagne). */
-  remainingBefore: number;
 }
 
 /**
@@ -340,7 +338,7 @@ export async function importNextDriveTalks(
   const { drive } = await api.drive.scan(url, { fresh: true });
   const selection = selectNextDriveTalks(drive, excludeIds, max);
   if (!selection.entries.length) {
-    return { scan: drive, imported: 0, videos: 0, names: [], warnings: [], remaining: 0, remainingBefore: selection.remaining };
+    return { scan: drive, imported: 0, videos: 0, names: [], warnings: [], remaining: 0 };
   }
   const out = await importDriveEntries(campaignId, drive, selection.entries, onProgress, []);
   if (!out.imported) {
@@ -353,6 +351,5 @@ export async function importNextDriveTalks(
     names: out.names,
     warnings: out.warnings,
     remaining: selection.remainingAfter,
-    remainingBefore: selection.remaining,
   };
 }

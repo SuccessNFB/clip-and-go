@@ -21,7 +21,8 @@
     "test:neon": "node scripts/test-neon.mjs",
     "deploy": "npm run build && npx vercel --prod --yes --archive=tgz",
     "runner:worker": "node runner/worker.mjs",
-    "db:migrate:neon": "node scripts/neon-migrate.mjs"
+    "db:migrate:neon": "node scripts/neon-migrate.mjs",
+    "test:volume": "node scripts/test-volume.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
