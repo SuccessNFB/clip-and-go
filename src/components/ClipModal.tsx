@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { engineLabel, type Clip, type ClipWithProject, type Project, type ProjectAssembly } from "../shared/types";
 import { api, ApiError } from "../lib/api";
 import { Icon, Modal, ScoreBadge, Spinner, copyText, formatDate, formatDuration, useToast } from "../lib/ui";
 import { capitalizeCopy } from "../lib/copyText";
+import { useClipPlayback } from "../lib/useClipPlayback";
 import VideoPlayer from "./ui/video-player";
 import ClipTimeline from "./ClipTimeline";
 import AgentWorkflow from "./AgentWorkflow";
@@ -60,27 +61,16 @@ export default function ClipModal({
   const cacheRef = useRef<Map<string, { project: Project | null; clips: Clip[]; assembly: ProjectAssembly | null }>>(new Map());
 
   // Lecture synchronisée avec la bande de montage.
-  const [playhead, setPlayhead] = useState(0);
-  const [seekRequest, setSeekRequest] = useState<{ pct: number; id: number } | null>(null);
-  const seekIdRef = useRef(0);
-  const handleProgress = useCallback((pct: number) => {
-    setPlayhead(Math.max(0, Math.min(1, (Number.isFinite(pct) ? pct : 0) / 100)));
-  }, []);
-  const seekFraction = useCallback((fraction: number) => {
-    const f = Math.max(0, Math.min(1, fraction));
-    setPlayhead(f);
-    seekIdRef.current += 1;
-    setSeekRequest({ pct: f * 100, id: seekIdRef.current });
-  }, []);
+  const {
+    playhead,
+    seekRequest,
+    onProgress: handleProgress,
+    seek: seekFraction,
+  } = useClipPlayback(clip?.id);
 
   useEffect(() => {
     if (clip) setShown(clip);
   }, [clip]);
-
-  useEffect(() => {
-    setPlayhead(0);
-    setSeekRequest(null);
-  }, [clip?.id]);
 
   const openProjectId = clip?.projectId || "";
   useEffect(() => {

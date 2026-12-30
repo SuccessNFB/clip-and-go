@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Icon, PlatformTag, formatDuration, timeAgo, useToast } from "../lib/ui";
 import AutomationPanel from "../components/AutomationPanel";
+import { campaignEmptyThreshold, pickCampaignSessionId } from "../lib/campaignState";
 import {
   PLATFORMS,
   STYLES,
@@ -124,16 +125,14 @@ export default function CampaignsPage() {
       cClips.sort((a, b) => b.createdAt - a.createdAt);
       const duration = cClips.reduce((sum, c) => sum + clipDuration(c), 0);
       const avgScore = cClips.length ? cClips.reduce((sum, c) => sum + (c.score || 0), 0) / cClips.length : null;
-      // Dernière génération terminée sans aucun clip : ne pas renvoyer vers une session vide.
-      const emptyRetained = campaign.status === "done" && cClips.length === 0;
-      let sessionId: string | null = campaign.generationId || null;
-      const latestClips = campaign.generationId ? clipsByProject.get(campaign.generationId) || [] : [];
-      if (campaign.generationId && !latestClips.length && cClips.length > 0) {
-        const withClips = (projectsByCampaign.get(campaign.id) || [])
-          .filter((p) => (clipsByProject.get(p.id) || []).length > 0)
-          .sort((a, b) => b.createdAt - a.createdAt);
-        sessionId = withClips[0]?.id || sessionId;
-      }
+      // Campagne terminée sans aucun clip : ne pas renvoyer vers une session vide.
+      const emptyRetained = campaignEmptyThreshold({ status: campaign.status, totalClips: cClips.length });
+      const sessionId = pickCampaignSessionId(
+        campaign.generationId,
+        projectsByCampaign.get(campaign.id) || [],
+        (pid) => (clipsByProject.get(pid) || []).length,
+        cClips.length,
+      );
       return { campaign, clips: cClips, duration, avgScore, emptyRetained, sessionId };
     });
   }, [campaigns, projectsByCampaign, clipsByProject]);

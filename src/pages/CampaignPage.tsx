@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
+import { campaignEmptyThreshold } from "../lib/campaignState";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, LOGO_EXT_RE, prepareLogoFile, removeBriefTextBlock, sanitizeFileName } from "../lib/files";
 import { importNextDriveTalks } from "../lib/driveImport";
@@ -514,8 +515,7 @@ export default function CampaignPage() {
   const generationEmpty =
     generation?.status === "done" &&
     (/^Aucun clip au-dessus/i.test(generation.stage || "") || generationClips === 0);
-  const campaignEmpty =
-    c.status === "done" && (generationEmpty || (genList.length > 0 && totalCampaignClips === 0));
+  const campaignEmpty = campaignEmptyThreshold({ status: c.status, generations: genList, latest: generation });
   const st = campaignEmpty ? { label: "Aucun clip retenu", cls: "pill-warn" } : STATUS_LABEL[c.status] || STATUS_LABEL.draft;
   const g: GenSettings = gen ?? genFromBrief(c.brief);
   const styleName = STYLES.find((s) => s.id === g.style)?.name || g.style;
@@ -714,7 +714,7 @@ export default function CampaignPage() {
                   {/^Aucun clip au-dessus/i.test(generation.stage || "")
                     ? generation.stage
                     : "Aucun clip au-dessus du seuil qualité"}{" "}
-                  — aucun clip retenu, rien n'est publié.
+                  — {totalCampaignClips > 0 ? "aucun clip retenu sur cette génération." : "aucun clip retenu, rien n'est publié."}
                 </p>
               ) : (
                 <p className="proj-done">

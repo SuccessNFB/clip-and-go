@@ -2396,30 +2396,6 @@ select {
    Modale clip
    -------------------------------------------------------------------------- */
 
-.clip-modal {
-  display: grid;
-  grid-template-columns: 290px minmax(0, 1fr);
-  gap: 26px;
-  align-items: start;
-}
-
-.cm-player {
-  position: sticky;
-  top: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-}
-
-.cm-video {
-  width: 100%;
-  aspect-ratio: 9 / 16;
-  border-radius: 18px;
-  background: #000;
-  border: 1px solid var(--line2);
-  object-fit: contain;
-}
-
 .cm-novid {
   aspect-ratio: 9 / 16;
   border-radius: 18px;
@@ -2442,25 +2418,6 @@ select {
   gap: 6px 10px;
   color: var(--muted);
   font-size: 11.5px;
-}
-
-.cm-player-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.cm-info {
-  min-width: 0;
-}
-
-.cm-head h2 {
-  font-size: 21px;
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
-  margin: 6px 0 6px;
-  overflow-wrap: anywhere;
 }
 
 .cm-sub {
@@ -2549,14 +2506,6 @@ select {
   margin-bottom: 14px;
 }
 
-.cm-fields {
-  margin-top: 6px;
-}
-
-.cm-fields .field {
-  margin-bottom: 11px;
-}
-
 .cm-footer {
   display: flex;
   flex-wrap: wrap;
@@ -2639,10 +2588,6 @@ select {
   .create-side {
     position: static;
   }
-  .clip-modal {
-    grid-template-columns: 240px minmax(0, 1fr);
-    gap: 20px;
-  }
 }
 
 @media (max-width: 900px) {
@@ -2694,15 +2639,6 @@ select {
   .two-col {
     grid-template-columns: 1fr;
     gap: 0;
-  }
-  .clip-modal {
-    grid-template-columns: 1fr;
-  }
-  .cm-player {
-    position: static;
-    max-width: 260px;
-    margin: 0 auto;
-    width: 100%;
   }
   .cm-scores {
     grid-template-columns: 1fr;

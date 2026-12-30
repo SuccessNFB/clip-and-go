@@ -11,6 +11,7 @@ import ClipTimeline from "../components/ClipTimeline";
 import AgentWorkflow from "../components/AgentWorkflow";
 import ClipioPanel from "../components/ClipioPanel";
 import { capitalizeCopy } from "../lib/copyText";
+import { useClipPlayback } from "../lib/useClipPlayback";
 import "../components/clip-workspace.css";
 import {
   AlertTriangle,
@@ -314,18 +315,6 @@ export default function SessionPage() {
   const [restyling, setRestyling] = useState<StyleId | null>(null);
   const [recopying, setRecopying] = useState(false);
   const [copyFlash, setCopyFlash] = useState(false);
-  const [clipProgress, setClipProgress] = useState(0);
-  const [seekRequest, setSeekRequest] = useState<{ pct: number; id: number } | null>(null);
-  const seekIdRef = useRef(0);
-  const handleClipProgress = useCallback((pct: number) => {
-    setClipProgress(Math.max(0, Math.min(1, (Number.isFinite(pct) ? pct : 0) / 100)));
-  }, []);
-  const seekClipFraction = useCallback((fraction: number) => {
-    const f = Math.max(0, Math.min(1, fraction));
-    setClipProgress(f);
-    seekIdRef.current += 1;
-    setSeekRequest({ pct: f * 100, id: seekIdRef.current });
-  }, []);
 
   const campaignLoadedRef = useRef<string | null>(null);
 
@@ -416,10 +405,12 @@ export default function SessionPage() {
   const clipTitle = selectedClip ? capitalizeCopy(selectedClip.title) : "";
   const clipHook = selectedClip ? capitalizeCopy(selectedClip.hook) : "";
   const clipCaption = selectedClip ? capitalizeCopy(selectedClip.caption || selectedClip.description) : "";
-  useEffect(() => {
-    setClipProgress(0);
-    setSeekRequest(null);
-  }, [selectedClip?.id]);
+  const {
+    playhead: clipProgress,
+    seekRequest,
+    onProgress: handleClipProgress,
+    seek: seekClipFraction,
+  } = useClipPlayback(selectedClip?.id);
   // Style affiché pour cette session = celui du projet rendu (pas le style actuel de la campagne,
   // qui change après un « Changer de style »).
   const currentStyleId = (project?.style || campaign?.campaign.brief.style || "neon") as StyleId;
