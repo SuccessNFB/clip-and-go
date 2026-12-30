@@ -1296,6 +1296,62 @@
   font-size: 12.5px;
 }
 
+.sess-pill-eta {
+  color: #7a4a2c;
+  border-color: rgba(216, 103, 58, 0.25);
+}
+
+/* Explication de la file d'attente */
+
+.sess-queue {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(255, 247, 239, 0.85);
+  border: 1px solid rgba(216, 103, 58, 0.28);
+  color: var(--h-ink);
+}
+
+.sess-queue-ico {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: rgba(216, 103, 58, 0.14);
+  color: #b9542b;
+}
+
+.sess-queue b {
+  display: block;
+  font-size: 14px;
+}
+
+.sess-queue p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--h-ink2);
+}
+
+.sess-queue-eta {
+  color: var(--h-muted);
+}
+
+.sess-queue-detail {
+  display: block;
+  margin-top: 6px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  color: var(--h-muted);
+  word-break: break-word;
+}
+
 /* Erreur */
 
 .sess-error,

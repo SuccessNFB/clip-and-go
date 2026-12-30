@@ -24,6 +24,7 @@ await build({
     assist: path.resolve("src/worker/assist.ts"),
     assembly: path.resolve("src/worker/assembly.ts"),
     montage: path.resolve("src/lib/montage.ts"),
+    eta: path.resolve("src/lib/eta.ts"),
   },
   outdir: dir,
   bundle: true,
@@ -34,6 +35,7 @@ await build({
 const { planClipAssist } = await import(pathToFileURL(path.join(dir, "assist.js")).href);
 const { brollWindowsFor, titleSecondsFor, buildProjectAssembly } = await import(pathToFileURL(path.join(dir, "assembly.js")).href);
 const { montageActions } = await import(pathToFileURL(path.join(dir, "montage.js")).href);
+const { estimateDuration, formatEta } = await import(pathToFileURL(path.join(dir, "eta.js")).href);
 
 const baseClip = {
   id: "clp_1",
@@ -187,6 +189,26 @@ try {
     for (const a of [...montageDefault, ...montageFlipped]) {
       assert.deepEqual(planClipAssist(a.message, baseClip).action, { type: "edit", edits: a.edit }, a.message);
     }
+  });
+
+  // --- Temps estimé de la session ---
+  await check("eta : 19 talks → ~57 min en file, temps restant selon l'avancement", () => {
+    const queued = estimateDuration({ status: "queued", progress: 0, rawVideos: 19 });
+    assert.deepEqual(queued, { totalSec: 3420, remainingSec: null });
+    assert.equal(formatEta(queued.totalSec), "57 min");
+    const half = estimateDuration({ status: "rendering", progress: 50, rawVideos: 19 });
+    assert.equal(half.remainingSec, 1710);
+    assert.equal(formatEta(half.remainingSec), "29 min");
+    assert.equal(estimateDuration({ status: "transcribing", progress: 0, rawVideos: 2 }).remainingSec, 360);
+  });
+
+  await check("eta : durée source, formats et états terminés", () => {
+    assert.equal(estimateDuration({ status: "queued", progress: 0, rawVideos: 0, durationSec: 300 }).totalSec, 450);
+    assert.equal(estimateDuration({ status: "done", progress: 100, rawVideos: 19 }), null);
+    assert.equal(estimateDuration({ status: "error", progress: 40, rawVideos: 19 }), null);
+    assert.equal(formatEta(30), "< 1 min");
+    assert.equal(formatEta(3600), "1 h");
+    assert.equal(formatEta(3900), "1 h 05");
   });
 
   // --- Demandes sans action ---

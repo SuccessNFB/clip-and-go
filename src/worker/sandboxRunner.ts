@@ -12,7 +12,8 @@ import type { Bindings } from "./env";
 import { engineState } from "./engine";
 import { githubRepo } from "./github";
 import { getSettings, setSetting } from "./settings";
-import { nowMs } from "./util";
+import { nowMs, safeJsonParse, str } from "./util";
+import type { ProjectQueueInfo } from "../shared/types";
 
 export const SANDBOX_NAME = "clipio-render";
 /** Durée de vie d'une session sandbox (limite Hobby : 45 min) ; la sandbox est stoppée avant en fin de file. */
@@ -185,6 +186,40 @@ export async function triggerRunner(env: Bindings, opts: { force?: boolean; fres
   } catch (e) {
     return { ok: false, mode: "cloud", detail: `Sandbox Vercel : ${(e as Error).message || "erreur inconnue"}` };
   }
+}
+
+/** Explication de la file d'attente d'un projet (affichée dans la session). */
+export async function queuedProjectInfo(env: Bindings, now = Date.now()): Promise<ProjectQueueInfo> {
+  const settings = await getSettings(env);
+  if (engineState(settings, now).runnerOnline) {
+    return {
+      reason: "busy",
+      message: "Le moteur de rendu termine un autre projet. Celui-ci démarre dès qu'une place se libère.",
+    };
+  }
+  const wd = safeJsonParse<{ detail?: string } | null>(settings.watchdog_last_status, null);
+  const detail = str(wd?.detail).trim();
+  if (/usage limit exceeded|status code 402|quota/i.test(detail)) {
+    const reset = detail.match(/reset on (\d{4}-\d{2}-\d{2}T[\d:.]+Z)/i);
+    const retryAt = reset ? Date.parse(reset[1]) : NaN;
+    return {
+      reason: "quota",
+      message:
+        "Le moteur de rendu Vercel a atteint le quota mensuel de la sandbox (plan Hobby). Le projet reste en file : il redémarrera automatiquement quand le quota sera réinitialisé.",
+      retryAt: Number.isFinite(retryAt) ? retryAt : null,
+    };
+  }
+  if (detail && /^Sandbox Vercel\b/i.test(detail)) {
+    return {
+      reason: "engine",
+      message: "Le moteur de rendu n'a pas pu démarrer. Le projet reste en file et sera relancé automatiquement.",
+      detail: detail.slice(0, 300),
+    };
+  }
+  return {
+    reason: "starting",
+    message: "Le moteur de rendu se prépare : ce projet démarre dans quelques instants.",
+  };
 }
 
 /** Stoppe la sandbox de rendu active (snapshot automatique) — fin de file ou runner bloqué. */

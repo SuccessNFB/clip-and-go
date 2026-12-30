@@ -51,7 +51,7 @@ import { withNeon } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
 import { proxiedMediaUrl, registerMediaRoutes } from "./media";
 import { capitalizeCopy } from "../lib/copyText";
-import { activeSandboxName, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
+import { activeSandboxName, queuedProjectInfo, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
 import { ACTIVE_STATUSES, MAX_ACTIVE_PROJECTS } from "./constants";
 import {
   chainAfterSleep,
@@ -360,7 +360,9 @@ app.get("/api/projects/:id", async (c) => {
   if (!row) return error("Projet introuvable.", 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
   const clips = await withClipEdits(c.env, (results || []).map((r) => mapClip(r, c.env)));
-  return json({ project: mapProject(row, true), clips });
+  const project = mapProject(row, true);
+  if (project.status === "queued") project.queue = await queuedProjectInfo(c.env);
+  return json({ project, clips });
 });
 
 // Montage d'un projet : découpage réel de chaque clip (rush, titre, B-rolls, CTA, musique).

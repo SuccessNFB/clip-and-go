@@ -10,6 +10,7 @@ import { ClipioCompanion } from "../components/ClipioCompanion";
 import AgentWorkflow from "../components/AgentWorkflow";
 import ClipioPanel from "../components/ClipioPanel";
 import { capitalizeCopy } from "../lib/copyText";
+import { estimateDuration, formatEta } from "../lib/eta";
 import "../components/clip-workspace.css";
 import {
   AlertTriangle,
@@ -17,11 +18,13 @@ import {
   Clapperboard,
   Copy,
   Download,
+  Hourglass,
   Loader2,
   Palette,
   RefreshCw,
   Send,
   Sparkles,
+  Timer,
 } from "lucide-react";
 
 // ---------------------------------------------------------------------------
@@ -76,6 +79,21 @@ function stageFromProject(p: Project | null): number {
 function formatDur(sec: number): string {
   const s = Math.max(0, Math.round(Number(sec) || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function formatRetryDate(ms: number): string {
+  try {
+    return new Date(ms).toLocaleString("fr-FR", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Europe/Paris",
+    });
+  } catch {
+    return new Date(ms).toLocaleString("fr-FR");
+  }
 }
 
 function errMessage(e: unknown): string {
@@ -404,6 +422,20 @@ export default function SessionPage() {
 
   const selectedClip = useMemo(() => clips.find((c) => c.id === selectedId) || clips[0] || null, [clips, selectedId]);
 
+  // Temps estimé : ~3 min par talk de campagne, sinon selon la durée de la source.
+  const rawVideos =
+    campaign?.files?.filter((f) => f.folder === "raw" && f.kind === "video" && f.status === "ready").length || 0;
+  const eta = useMemo(
+    () =>
+      estimateDuration({
+        status: project?.status || "",
+        progress: project?.progress || 0,
+        rawVideos,
+        durationSec: project?.durationSec,
+      }),
+    [project?.status, project?.progress, project?.durationSec, rawVideos],
+  );
+
   // Nouveau montage en ligne (action Clipio) : l'assemblage du workflow se recharge.
   const rerenderDoneStamp = selectedClip?.rerender?.status === "done" ? selectedClip.rerender.finishedAt || 0 : 0;
   useEffect(() => {
@@ -595,6 +627,14 @@ export default function SessionPage() {
             </span>
             <span className="sess-pill">{styleName}</span>
             <span className="sess-pill">{platformLabel}</span>
+            {eta && (
+              <span className="sess-pill sess-pill-eta" title="Estimation selon la taille du projet et l'avancement">
+                <Timer size={13} />
+                {eta.remainingSec != null
+                  ? `Restant estimé : ~${formatEta(eta.remainingSec)}`
+                  : `Temps estimé : ~${formatEta(eta.totalSec)}`}
+              </span>
+            )}
             <span className="sess-pill sess-pill-strong">4K · 2160×3840</span>
           </div>
           <ClipioCompanion
@@ -920,6 +960,27 @@ export default function SessionPage() {
       ) : (
         <section className="sess-flow" aria-label="Session en cours">
           <AgentWorkflow project={project} clips={clips} assembly={assembly} fileCount={campaign?.files?.length || 0} />
+
+          {project.status === "queued" && (
+            <div className="sess-queue" role="status">
+              <span className="sess-queue-ico">
+                <Hourglass size={18} />
+              </span>
+              <div>
+                <b>Pourquoi c'est en file d'attente ?</b>
+                <p>{project.queue?.message || "Le moteur de rendu se prépare : ce projet démarre dans quelques instants."}</p>
+                {project.queue?.retryAt ? (
+                  <p className="sess-queue-eta">
+                    Réinitialisation prévue le <b>{formatRetryDate(project.queue.retryAt)}</b> (heure de Paris).
+                    {eta ? ` Le rendu prendra ensuite environ ${formatEta(eta.totalSec)}.` : ""}
+                  </p>
+                ) : eta ? (
+                  <p className="sess-queue-eta">Durée estimée du rendu une fois lancé : ~{formatEta(eta.totalSec)}.</p>
+                ) : null}
+                {project.queue?.detail ? <small className="sess-queue-detail">{project.queue.detail}</small> : null}
+              </div>
+            </div>
+          )}
 
           <div className="sess-stage-card">
             <div className="sess-stage-head">

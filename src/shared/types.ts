@@ -95,6 +95,16 @@ export interface ClipScores {
   overall?: number;
 }
 
+/** Explication de la file d'attente d'un projet (affichée dans la session). */
+export interface ProjectQueueInfo {
+  reason: "quota" | "engine" | "starting" | "busy";
+  message: string;
+  /** Date de réinitialisation du quota moteur (ms), si connue. */
+  retryAt?: number | null;
+  /** Détail technique court pour les pannes du moteur (hors quota). */
+  detail?: string | null;
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -118,6 +128,8 @@ export interface Project {
   createdAt: number;
   updatedAt: number;
   clipsCount?: number;
+  /** Renseigné seulement quand le projet est en file d'attente (GET /api/projects/:id). */
+  queue?: ProjectQueueInfo | null;
 }
 
 export interface Utterance {

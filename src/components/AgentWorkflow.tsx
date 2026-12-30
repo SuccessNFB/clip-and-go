@@ -111,13 +111,14 @@ export default function AgentWorkflow({
 
   const doneCount = steps.filter((_, i) => stateFor(i) === "done").length;
   const railPct = done ? 100 : Math.round((doneCount / steps.length) * 100);
-  const live = !done && !failed;
+  const queued = status === "queued";
+  const live = !done && !failed && !queued;
   const stateLabel = done
     ? "5/5 terminées"
     : failed
       ? `Étape ${Math.min(5, current + 1)} interrompue`
-      : status === "queued"
-        ? "En attente"
+      : queued
+        ? "En file d'attente"
         : `Étape ${Math.min(5, Math.max(1, current + 1))} / 5`;
 
   return (
@@ -128,7 +129,7 @@ export default function AgentWorkflow({
             <ClipioMascot
               size="compact"
               awake={live}
-              talking={stateFor(current) === "active"}
+              talking={stateFor(current) === "active" && !queued}
               mood={done ? "done" : failed ? "thinking" : live ? "working" : "idle"}
             />
           </span>
@@ -137,7 +138,7 @@ export default function AgentWorkflow({
             <small>Comment l'agent procède, étape par étape</small>
           </div>
         </div>
-        <span className={`wf-state ${done ? "ok" : failed ? "err" : "live"}`}>
+        <span className={`wf-state ${done ? "ok" : failed ? "err" : queued ? "" : "live"}`}>
           {live && <Loader2 size={12} className="spin" />}
           {stateLabel}
         </span>
@@ -161,7 +162,7 @@ export default function AgentWorkflow({
                   <Icon size={15} />
                 </span>
                 <span className="wf-step-tag">
-                  {st === "done" ? "Fait" : st === "active" ? "En cours" : st === "error" ? "Stop" : "À venir"}
+                  {st === "done" ? "Fait" : st === "active" ? (queued ? "En attente" : "En cours") : st === "error" ? "Stop" : "À venir"}
                 </span>
               </div>
               <b>{s.title}</b>
