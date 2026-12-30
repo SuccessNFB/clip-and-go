@@ -5079,6 +5079,15 @@ function normalizeBriefInput(input, meta) {
   }
   const logo = has("logo") ? sanitizeRelPath(input.logo) : prev ? prev.logo : "";
   const music = has("music") ? sanitizeRelPath(input.music) : prev ? prev.music : "";
+  let musics;
+  if (Array.isArray(input.musics)) {
+    musics = Array.from(new Set(input.musics.map((m) => sanitizeRelPath(m)).filter(Boolean))).slice(0, 12);
+  } else if (has("music") && music !== (prev?.music || "")) {
+    musics = music ? [music] : [];
+  } else {
+    musics = Array.from(new Set([...Array.isArray(prev?.musics) ? prev.musics : [], ...music ? [music] : []].filter(Boolean))).slice(0, 12);
+  }
+  if (music && !musics.includes(music)) musics = [music, ...musics].slice(0, 12);
   const notes = has("notes") ? str(input.notes).trim().slice(0, 6e3) : prev?.notes ?? "";
   let driveUrl = prev ? prev.driveUrl : "";
   if (has("driveUrl")) {
@@ -5149,6 +5158,7 @@ function normalizeBriefInput(input, meta) {
     sfx,
     cutSilences,
     music,
+    musics,
     options,
     brandKit
   };
@@ -5523,18 +5533,48 @@ function registerCampaignRoutes(app2, deps) {
     if (row.status === "generating") return error("G\xE9n\xE9ration en cours : attendez la fin avant de supprimer un fichier.", 409);
     await cleanupFileChunks(env, id, fileId, Number(file.chunk_count ?? 0));
     await env.DB.prepare("DELETE FROM campaign_files WHERE id = ?").bind(fileId).run();
-    if (String(file.folder) === "refs") {
-      const brief = safeJsonParse(row.brief, null);
-      if (brief) {
-        const cleaned = removeBriefTextBlock(String(brief.notes || ""), String(file.name));
+    const brief = safeJsonParse(row.brief, null);
+    if (brief) {
+      const fileName = String(file.name);
+      const next = { ...brief };
+      let changed = false;
+      if (String(file.folder) === "refs") {
+        const cleaned = removeBriefTextBlock(String(brief.notes || ""), fileName);
         if (cleaned.removed) {
-          const now = nowMs();
-          await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(
-            JSON.stringify({ ...brief, notes: cleaned.notes, updatedAt: new Date(now).toISOString() }),
-            now,
-            id
-          ).run();
+          next.notes = cleaned.notes;
+          changed = true;
         }
+      }
+      if (String(file.folder) === "raw") {
+        const allMusics = Array.from(
+          new Set([...Array.isArray(brief.musics) ? brief.musics : [], ...brief.music ? [brief.music] : []].filter(Boolean))
+        );
+        if (allMusics.includes(fileName)) {
+          const remaining = allMusics.filter((m) => m !== fileName);
+          next.musics = remaining;
+          next.music = remaining[0] || "";
+          changed = true;
+        }
+        if (brief.logo === fileName) {
+          next.logo = "";
+          changed = true;
+        }
+        if (brief.mediaRoles && Object.prototype.hasOwnProperty.call(brief.mediaRoles, fileName)) {
+          const roles = { ...brief.mediaRoles };
+          delete roles[fileName];
+          next.mediaRoles = roles;
+          changed = true;
+        }
+        if (brief.driveFiles && Object.prototype.hasOwnProperty.call(brief.driveFiles, fileName)) {
+          const driveFiles = { ...brief.driveFiles };
+          delete driveFiles[fileName];
+          next.driveFiles = driveFiles;
+          changed = true;
+        }
+      }
+      if (changed) {
+        const now = nowMs();
+        await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify({ ...next, updatedAt: new Date(now).toISOString() }), now, id).run();
       }
     }
     return json({ ok: true });
@@ -5838,9 +5878,14 @@ function registerCampaignRoutes(app2, deps) {
     let notes = baseBrief.notes || "";
     let logo = baseBrief.logo || "";
     let music = baseBrief.music || "";
+    let musics = Array.isArray(baseBrief.musics) ? [...baseBrief.musics] : music ? [music] : [];
     const warnings = [];
     if (entry.role === "logo" && !logo) logo = assignedName;
-    if (entry.role === "music" && !music) music = assignedName;
+    if (entry.role === "music") {
+      if (!music) music = assignedName;
+      if (!musics.includes(assignedName)) musics.push(assignedName);
+      musics = musics.slice(0, 12);
+    }
     if (folder === "refs" && kindFromExt(extOf2(assignedName)) === "file") {
       try {
         const bytes = await readKvChunks(env, id, cfId, chunks);
@@ -5863,6 +5908,7 @@ function registerCampaignRoutes(app2, deps) {
       notes,
       logo,
       music,
+      musics,
       mediaRoles: finalRoles,
       driveFiles: { ...driveFiles, [assignedName]: entry.id },
       driveUrl: scan.url,
@@ -7436,7 +7482,8 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
           clipCount: brief.clipCount,
           sfx: brief.sfx !== false,
           cutSilences: brief.cutSilences !== false,
-          music: brief.music || ""
+          music: brief.music || "",
+          musics: Array.isArray(brief.musics) ? brief.musics : brief.music ? [brief.music] : []
         },
         render: body.meta && typeof body.meta === "object" ? body.meta : {},
         clips: (clipRows || []).map((cl) => ({

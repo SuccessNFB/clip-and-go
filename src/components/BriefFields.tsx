@@ -187,6 +187,10 @@ export default function BriefFields({
             ici. Le studio le mixe dans le clip, à faible volume sous la voix.
           </li>
         </ul>
+        <p>
+          Plusieurs musiques (et plusieurs CTA / B-rolls) importés d'un dossier Drive tournent automatiquement d'un clip
+          à l'autre pour varier le montage.
+        </p>
       </div>
 
       <div className="two-col">

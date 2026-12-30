@@ -66,15 +66,31 @@ export interface DriveImportProgress {
  * Plafond de fichiers importés par rôle en un lancement : un dossier Drive de clipping peut
  * contenir des centaines de vidéos. On importe les fichiers les plus légers de chaque rôle
  * (import rapide, rendu raisonnable) ; le reste demeure dans le Drive.
+ * Plusieurs CTA, B-rolls et musiques sont importés pour varier le montage d'un clip à l'autre
+ * (rotation automatique décidée par le moteur).
  */
 export const DRIVE_IMPORT_CAPS: Record<"auto" | "cta" | "broll" | "brief" | "logo" | "music", number> = {
-  auto: 2,
-  cta: 1,
-  broll: 4,
-  brief: 2,
+  auto: 4,
+  cta: 2,
+  broll: 12,
+  brief: 3,
   logo: 1,
-  music: 1,
+  music: 5,
 };
+
+/** B-rolls et musiques : même nom d'origine OU mêmes octets (même type, même taille) = une seule copie. */
+const DEDUPE_MEDIA_ROLES = new Set(["broll", "music"]);
+
+/** Clé de comparaison d'un nom de fichier Drive : minuscules, sans accents, extension ni ponctuation. */
+function driveDedupeKey(name: string): string {
+  return String(name || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\.[a-z0-9]{1,6}$/i, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
 
 const IMPORT_ROLES = ["auto", "cta", "broll", "brief", "logo", "music"] as const;
 /** Libellés [singulier, pluriel] de chaque rôle pour l'avertissement de plafond. */
@@ -94,7 +110,8 @@ export interface DriveImportSelection {
 
 /**
  * Choisit les fichiers à importer : plafonné par rôle, les plus légers d'abord (ordre du dossier
- * à taille égale), photos de référence exclues. Les fichiers écartés restent comptés dans le scan.
+ * à taille égale), photos de référence exclues et copies du même fichier écartées. Les fichiers
+ * écartés restent comptés dans le scan.
  */
 export function selectDriveImportEntries(drive: DriveScan): DriveImportSelection {
   const order = new Map(drive.entries.map((e, i) => [e.id, i]));
@@ -110,11 +127,41 @@ export function selectDriveImportEntries(drive: DriveScan): DriveImportSelection
       const sb = b.size == null ? Number.POSITIVE_INFINITY : b.size;
       return sa - sb || (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0);
     });
-    const keep = sorted.slice(0, cap);
+    // Un dossier Drive contient souvent plusieurs copies du même rush (même nom dans deux dossiers,
+    // ou mêmes octets renommés) : on n'en garde qu'une pour que la sélection et la rotation varient.
+    // - B-rolls et musiques : même nom d'origine ou mêmes octets = copie.
+    // - Vidéos à clipper : même nom d'origine ET même taille uniquement (deux talks distincts
+    //   peuvent porter le même nom dans deux dossiers ou avoir exactement la même taille).
+    // - Les CTA gardent toutes leurs entrées (fichiers différents).
+    let candidates = sorted;
+    if (role === "auto") {
+      const seen = new Set<string>();
+      candidates = sorted.filter((e) => {
+        const key = `${driveDedupeKey(e.name)}:${e.size == null ? "x" : e.size}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    } else if (DEDUPE_MEDIA_ROLES.has(role)) {
+      const seenNames = new Set<string>();
+      const seenSizes = new Set<string>();
+      candidates = sorted.filter((e) => {
+        const nameKey = driveDedupeKey(e.name);
+        if (nameKey && seenNames.has(nameKey)) return false;
+        if (e.size != null) {
+          const sizeKey = `${e.kind}:${e.size}`;
+          if (seenSizes.has(sizeKey)) return false;
+          seenSizes.add(sizeKey);
+        }
+        if (nameKey) seenNames.add(nameKey);
+        return true;
+      });
+    }
+    const keep = candidates.slice(0, cap);
     picked.push(...keep);
-    if (group.length > keep.length) {
+    if (candidates.length > keep.length) {
       const label = ROLE_LABELS[role];
-      capped.push(`${keep.length} ${keep.length > 1 ? label[1] : label[0]} sur ${group.length}`);
+      capped.push(`${keep.length} ${keep.length > 1 ? label[1] : label[0]} sur ${candidates.length}`);
     }
   }
   picked.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0));

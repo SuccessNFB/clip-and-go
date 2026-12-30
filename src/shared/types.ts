@@ -283,6 +283,8 @@ export interface CampaignBrief {
   cutSilences: boolean;
   /** Fichier audio du dossier raw/ à mixer en fond (ex. « ambiance.mp3 »), ou "". */
   music: string;
+  /** Plusieurs musiques importées du Drive : une musique différente est mixée à chaque clip. */
+  musics?: string[];
   /** Options d'habillage appliquées au montage (toutes activées par défaut). */
   options: BriefOverlayOptions;
   /** Identité de marque extraite par Clipio : palette et direction visuelle appliquées au rendu. */
@@ -352,6 +354,7 @@ export interface CampaignBriefInput {
   sfx?: boolean;
   cutSilences?: boolean;
   music?: string;
+  musics?: string[];
   options?: Partial<BriefOverlayOptions>;
   brandKit?: BrandKit | null;
 }

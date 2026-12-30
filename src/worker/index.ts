@@ -1158,6 +1158,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
           sfx: brief.sfx !== false,
           cutSilences: brief.cutSilences !== false,
           music: brief.music || "",
+          musics: Array.isArray(brief.musics) ? brief.musics : brief.music ? [brief.music] : [],
         },
         render: body.meta && typeof body.meta === "object" ? body.meta : {},
         clips: (clipRows || []).map((cl) => ({

@@ -525,9 +525,18 @@ export async function prepareBaseClip({ source, meta, start, end, out, log = () 
   return { layout, duration, width: W, height: H, broll: windows.length };
 }
 
+/** Choix tournant dans une liste (CTA, musiques) : un élément différent par clip. */
+export function pickRotating(list, idx) {
+  const arr = Array.isArray(list) ? list : [];
+  if (!arr.length) return null;
+  const n = Math.trunc(Number(idx) || 0);
+  return arr[Math.abs(n) % arr.length];
+}
+
 /**
  * Fenêtres de B-roll d'un clip : une coupe courte (2,2 s max) vers 18 % du clip, une seconde
- * (2 s) vers 62 % si le clip dure au moins 26 s. Les B-roll tournent d'un clip à l'autre.
+ * (2 s) vers 62 % si le clip dure au moins 26 s. Les B-roll tournent d'un clip à l'autre :
+ * avec assez de B-rolls, chaque clip prend les suivants sans reprendre ceux du clip précédent.
  */
 export function buildBrollWindows(duration, clipIdx, brollFiles) {
   const files = (brollFiles || []).filter((b) => b && b.path && Number(b.meta?.duration || 0) >= 0.8);
@@ -535,8 +544,11 @@ export function buildBrollWindows(duration, clipIdx, brollFiles) {
   const slots = duration >= 26 ? [{ frac: 0.18, len: 2.2 }, { frac: 0.62, len: 2 }] : [{ frac: 0.18, len: 2.2 }];
   const out = [];
   const base = Math.max(0, Number(clipIdx) || 0);
+  // Indice de pool basé sur 2 emplacements par clip (et non sur les emplacements du clip courant),
+  // pour qu'un clip court après un clip long ne reprenne pas le 2e B-roll du clip précédent.
+  const poolWide = files.length >= 4;
   slots.forEach((slot, k) => {
-    const file = files[(base + k) % files.length];
+    const file = files[poolWide ? (base * 2 + k) % files.length : (base + k) % files.length];
     const bDur = Number(file.meta?.duration || 0);
     const len = Math.max(0.8, Math.min(slot.len, duration - 2, bDur));
     if (len < 0.8) return;

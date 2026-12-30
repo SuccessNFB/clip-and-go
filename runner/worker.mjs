@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildUtterances,
+  pickRotating,
   probe,
   renderClip,
   run,
@@ -794,14 +795,24 @@ async function processCampaignJob(project) {
       );
     }
     log(
-      `brief : ${brief.strict ? "PROJET STRICT (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : "projet standard"}, audio original uniquement, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, musique=${brief.music || "aucune (son tendance à ajouter dans TikTok)"}, ${linkedUrl ? `source=${linkedUrl}` : `${rawVideos.length} vidéo(s)`}, tous les passages viraux, style=${brief.style}, moteur=${brief.engine}`,
+      `brief : ${brief.strict ? "PROJET STRICT (zéro IA ajoutée : aucun texte LLM, aucune voix-off IA, aucun recadrage IA)" : "projet standard"}, audio original uniquement, coupe silences=${brief.cutSilences}, sfx=${brief.sfx}, ${linkedUrl ? `source=${linkedUrl}` : `${rawVideos.length} vidéo(s)`}, tous les passages viraux, style=${brief.style}, moteur=${brief.engine}`,
     );
     await progress(id, "downloading", 8, `Brief lu • ${rawVideos.length} vidéo(s)`, 1800);
 
-    // 2. Banque SFX (earshot puis Openverse) + musique d'ambiance définie dans le brief (raw/ uniquement).
+    // 2. Banque SFX (earshot puis Openverse) + musiques d'ambiance du brief (raw/ uniquement).
+    //    Plusieurs musiques (import Drive) : une musique différente est prise à chaque clip.
     const sfxBank = brief.sfx ? await buildSfxBank(dir, (m) => log(m)) : {};
-    const musicPath = brief.music ? resolveRawFile(campDir, brief.music, "audio") : null;
-    if (brief.music && !musicPath) log(`musique d'ambiance « ${brief.music} » introuvable dans raw/ → ignorée`);
+    // Seuls brief.music et brief.musics font foi : vider la musique dans l'interface l'enlève vraiment
+    // (les rôles Drive mediaRoles ne réinjectent pas une musique non choisie).
+    const musicNames = [];
+    for (const n of [brief.music, ...(brief.musics || [])]) if (n && !musicNames.includes(n)) musicNames.push(n);
+    const musicItems = [];
+    for (const name of musicNames) {
+      const p = resolveRawFile(campDir, name, "audio");
+      if (p) musicItems.push({ name, path: p });
+      else log(`musique d'ambiance « ${name} » introuvable dans raw/ → ignorée`);
+    }
+    log(`musiques d'ambiance : ${musicItems.length ? musicItems.map((m) => m.name).join(", ") : "aucune (son tendance à ajouter dans TikTok)"}`);
     // Logo de campagne pour le filigrane (Remotion) : lu uniquement dans raw/.
     const logoPath = brief.logo ? resolveRawFile(campDir, brief.logo, "any") : null;
     const logoDataUrl = logoPath ? await imageDataUrl(logoPath) : null;
@@ -819,7 +830,8 @@ async function processCampaignJob(project) {
     // Classement des vidéos (import Drive ou noms CTA / B-roll) : chaque vidéo est ouverte
     // (probe puis transcription) ; CTA et B-roll sont mis de côté pour le mixage.
     const brollAssets = [];
-    let ctaAsset = null;
+    // Plusieurs CTA : un CTA différent est ajouté à la fin de chaque clip (rotation).
+    const ctaAssets = [];
     const inventory = [];
 
     // Toutes les vidéos du projet sont traitées, sans plafond (ni 4 vidéos, ni 10 clips).
@@ -869,14 +881,14 @@ async function processCampaignJob(project) {
           inventory.push({ file: raw.name, role: "cta", use: "ignoré (trop court)", ...briefMeta });
           continue;
         }
-        if (ctaAsset) {
-          inventory.push({ file: raw.name, role: "cta", use: "ignoré (un autre CTA est déjà retenu)", ...briefMeta });
-          log(`raw/${raw.name} : CTA supplémentaire ignoré (${ctaAsset.name} déjà retenu)`);
+        if (ctaAssets.length >= 8) {
+          inventory.push({ file: raw.name, role: "cta", use: "ignoré (8 CTA déjà retenus)", ...briefMeta });
+          log(`raw/${raw.name} : CTA au-delà de 8 ignoré`);
           continue;
         }
-        ctaAsset = { name: raw.name, path: raw.path, meta };
-        inventory.push({ file: raw.name, role: "cta", use: "cta", ...briefMeta });
-        log(`raw/${raw.name} : CTA (${fmtDur(meta.duration)}) — ajouté à la fin de chaque clip`);
+        ctaAssets.push({ name: raw.name, path: raw.path, meta });
+        inventory.push({ file: raw.name, role: "cta", use: "cta (rotation entre clips)", ...briefMeta });
+        log(`raw/${raw.name} : CTA (${fmtDur(meta.duration)}) — pool de CTA, un CTA différent par clip`);
         continue;
       }
       if (!meta.hasAudio) {
@@ -927,13 +939,11 @@ async function processCampaignJob(project) {
         continue;
       }
       // Appel à l'action court (lien en bio, abonne-toi…) : CTA repéré en ouvrant une vidéo du Drive.
-      if (fromDrive && looksLikeCtaText(words.map((w) => w.w).join(" "), meta.duration, words.length)) {
-        if (!ctaAsset) {
-          ctaAsset = { name: raw.name, path: raw.path, meta };
-          inventory.push({ file: raw.name, role: "cta", use: "cta (repéré dans la transcription)", ...briefMeta, transcript: transcriptSource });
-          log(`raw/${raw.name} : appel à l'action détecté → CTA (${fmtDur(meta.duration)})`);
-          continue;
-        }
+      if (fromDrive && looksLikeCtaText(words.map((w) => w.w).join(" "), meta.duration, words.length) && ctaAssets.length < 8) {
+        ctaAssets.push({ name: raw.name, path: raw.path, meta });
+        inventory.push({ file: raw.name, role: "cta", use: "cta (repéré dans la transcription)", ...briefMeta, transcript: transcriptSource });
+        log(`raw/${raw.name} : appel à l'action détecté → CTA (${fmtDur(meta.duration)})`);
+        continue;
       }
       inventory.push({ file: raw.name, role: "auto", use: "clips", ...briefMeta, transcript: transcriptSource });
 
@@ -1000,9 +1010,12 @@ async function processCampaignJob(project) {
         const pct = vPct(0.5 + (0.42 * (ci + 1)) / Math.max(1, clips.length));
         await progress(id, "rendering", pct, `Rendu du clip ${rendered.length + 1} • score ${clip.score}/100 • ${String(clip.title).slice(0, 40)}`, 1800);
         try {
+          // Variété d'un clip à l'autre : la musique et le CTA tournent dans leurs pools respectifs.
+          const musicForClip = pickRotating(musicItems, clip.idx);
+          const ctaForClip = pickRotating(ctaAssets, clip.idx);
           // Voix-off IA retirée : audio original du rush uniquement (+ musique et SFX du brief).
           const audioMix = {
-            music: musicPath ? { path: musicPath, gain: 0.12 } : null,
+            music: musicForClip ? { path: musicForClip.path, gain: 0.12 } : null,
             sfx: brief.sfx ? sfxCuesForClip(sfxBank, dur) : [],
           };
           const res = await renderClip({
@@ -1022,12 +1035,14 @@ async function processCampaignJob(project) {
             audioMix,
             logoDataUrl,
             brand: brief.brandKit || null,
-            // Mixage : B-roll en coupes pendant la voix + CTA à la fin du clip.
-            mix: { broll: brollAssets, cta: ctaAsset },
+            // Mixage : B-roll en coupes pendant la voix + CTA du pool (rotation) à la fin du clip.
+            mix: { broll: brollAssets, cta: ctaForClip },
             log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
           });
           rendered.push({
             ...res,
+            musicName: musicForClip?.name || null,
+            ctaName: res.cta && ctaForClip ? ctaForClip.name : null,
             title: clip.title,
             hook: clip.hook,
             description: clip.description,
@@ -1040,7 +1055,7 @@ async function processCampaignJob(project) {
             score: clip.score,
           });
           log(
-            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, audio original${musicPath ? " + musique" : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""}${res.broll ? ` + ${res.broll} coupe(s) B-roll` : ""}${res.cta ? " + CTA" : ""})`,
+            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, audio original${musicForClip ? ` + musique ${musicForClip.name}` : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""}${res.broll ? ` + ${res.broll} coupe(s) B-roll` : ""}${res.cta ? ` + CTA ${ctaForClip?.name || ""}` : ""})`,
           );
           await rm(path.join(dir, `base-${clip.idx}.mp4`), { force: true }).catch(() => {});
           await rm(path.join(dir, `base-mix-${clip.idx}.mp4`), { force: true }).catch(() => {});
@@ -1110,7 +1125,8 @@ async function processCampaignJob(project) {
       // Voix-off IA retirée : aucun TTS n'est appelé, audio original du rush uniquement.
       tts: "disabled",
       originalAudio: true,
-      music: musicPath ? `raw/${path.basename(musicPath)}` : null,
+      music: musicItems.length ? musicItems.map((m) => `raw/${path.basename(m.path)}`).join(", ") : null,
+      musics: musicItems.map((m) => `raw/${path.basename(m.path)}`),
       sfx: Object.values(sfxBank).filter(Boolean).map((s) => `${s.source}:${s.kind}`),
       sfxCredits: [sfxBank.whoosh?.credit, sfxBank.pop?.credit].filter(Boolean),
       cutSilences: { applied: anyCut, method: "video-use (silences >= 0,55 s + mots parasites)" },
@@ -1123,7 +1139,11 @@ async function processCampaignJob(project) {
       inventory,
       mixing: {
         broll: brollAssets.map((b) => b.name),
-        cta: ctaAsset ? ctaAsset.name : null,
+        ctas: ctaAssets.map((c) => c.name),
+        cta: ctaAssets[0]?.name || null,
+        musics: musicItems.map((m) => m.name),
+        // Détail par clip : quel CTA et quelle musique ont été appliqués (rotation).
+        byClip: rendered.map((r) => ({ idx: r.idx, cta: r.ctaName || null, music: r.musicName || null })),
         clipsWithBroll: rendered.filter((r) => r.broll > 0).length,
         clipsWithCta: rendered.filter((r) => r.cta).length,
       },

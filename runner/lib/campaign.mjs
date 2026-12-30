@@ -145,6 +145,10 @@ export function normalizeBrief(raw, fallbackSlug = "") {
       : [],
     logo: rawBasename(b.logo),
     music: rawBasename(b.music),
+    // Plusieurs musiques (import Drive) : le moteur en choisit une différente par clip.
+    musics: Array.from(
+      new Set([rawBasename(b.music), ...strList(b.musics, 12).map(rawBasename)].filter(Boolean)),
+    ).slice(0, 12),
     platform: PLATFORMS.includes(b.platform) ? b.platform : "tiktok",
     style: STYLES.includes(b.style) ? b.style : "neon",
     engine: ENGINES.includes(b.engine) ? b.engine : "remotion",

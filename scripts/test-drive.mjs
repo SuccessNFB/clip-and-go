@@ -15,7 +15,7 @@ import {
   resolveVideoRole,
   roleFromFileName,
 } from "../runner/lib/campaign.mjs";
-import { buildBrollWindows } from "../runner/lib/render.mjs";
+import { buildBrollWindows, pickRotating } from "../runner/lib/render.mjs";
 
 const failures = [];
 async function check(name, fn) {
@@ -350,7 +350,7 @@ await check("scan : dossiers de ressources visités en dernier (vidéos principa
   assert.ok(limited.warnings.some((w) => /premiers fichiers/i.test(w)));
 });
 
-await check("import Drive : plafonds par rôle, fichiers les plus légers d'abord, photos de référence exclues", () => {
+await check("import Drive : plafonds par rôle (4 vidéos, 2 CTA, 12 B-rolls, 3 briefs, 1 logo, 5 musiques), légers d'abord, doublons écartés", () => {
   const mk = (id, role, size, kind = "video", folder = "raw") => ({
     id,
     name: `${id}.${kind === "video" ? "mp4" : kind === "image" ? "jpg" : kind === "audio" ? "mp3" : "txt"}`,
@@ -367,37 +367,96 @@ await check("import Drive : plafonds par rôle, fichiers les plus légers d'abor
     mk("a1", "auto", 30000000),
     mk("a2", "auto", 8000000),
     mk("a3", "auto", 9000000),
+    mk("a4", "auto", 9000000),
+    mk("a5", "auto", 10000000),
+    // Copie exacte d'un talk (même nom d'origine et même taille) : écartée.
+    { ...mk("a4copy", "auto", 9000000), name: "a4.mp4", exportName: "a4.mp4" },
     mk("b1", "broll", 5000000),
+    // Copie d'un B-roll (même nom d'origine, taille différente) : écartée par son nom.
+    { ...mk("b1copy", "broll", 5500000), name: "b1.mp4", exportName: "b1.mp4" },
     mk("b2", "broll", 3000000),
     mk("b3", "broll", 4000000),
     mk("b4", "broll", 6000000),
     mk("b5", "broll", 2000000),
+    ...Array.from({ length: 8 }, (_, i) => mk(`b${i + 6}`, "broll", (i + 7) * 1000000)),
+    mk("b2copy", "broll", 3000000),
     mk("c1", "cta", 44000000),
     mk("c2", "cta", 162000000),
+    mk("c3", "cta", 200000000),
     mk("d1", "brief", 100, "doc", "refs"),
     mk("d2", "brief", 100, "doc", "refs"),
     mk("d3", "brief", 100, "doc", "refs"),
+    mk("d4", "brief", 100, "doc", "refs"),
     mk("e1", "logo", 4000, "image"),
     mk("f1", "music", 1500000, "audio"),
     mk("f2", "music", 3000000, "audio"),
+    mk("f3", "music", 1200000, "audio"),
+    mk("f4", "music", 4000000, "audio"),
+    mk("f5", "music", 5000000, "audio"),
+    mk("f6", "music", 6000000, "audio"),
+    // Copie d'une musique (même nom d'origine) : écartée.
+    { ...mk("f1copy", "music", 1600000, "audio"), name: "f1.mp3", exportName: "f1.mp3" },
     mk("r1", "ref", 500000, "image", "refs"),
   ];
   const bigDrive = { url: LINK, folderId: ROOT_ID, name: "Grand", scannedAt: 0, entries, counts: {}, warnings: [] };
   const sel = driveImport.selectDriveImportEntries(bigDrive);
   const ids = sel.entries.map((e) => e.id).sort();
-  assert.deepEqual(ids, ["a2", "a3", "b1", "b2", "b3", "b5", "c1", "d1", "d2", "e1", "f1"].sort());
-  assert.equal(sel.entries.length, 11);
+  // auto : a2(8), a3(9), a4(9,5), a5(10) — a1(30) écarté.
+  // B-roll : les 12 tailles uniques les plus légères (b13 = 14 Mo écarté), la copie b2copy ignorée.
+  // CTA : c1, c2 — c3 écarté. Musique : f3(1,2), f1(1,5), f2(3), f4(4), f5(5) — f6 écarté.
+  assert.deepEqual(
+    ids,
+    [
+      "a2", "a3", "a4", "a5",
+      "b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8", "b9", "b10", "b11", "b12",
+      "c1", "c2",
+      "d1", "d2", "d3",
+      "e1",
+      "f1", "f2", "f3", "f4", "f5",
+    ].sort(),
+  );
+  assert.equal(sel.entries.length, 4 + 12 + 2 + 3 + 1 + 5);
+  assert.ok(!ids.includes("b2copy"), "doublon identique (même taille) non importé");
+  assert.ok(!ids.includes("b1copy") && !ids.includes("f1copy"), "copies de même nom non importées");
+  assert.ok(!ids.includes("a4copy"), "copie de talk non importée");
+  assert.ok(ids.includes("a3") && ids.includes("a4"), "deux talks distincts de même taille restent candidats");
+  // Un talk et un autre du même nom dans un autre dossier mais de taille différente restent distincts.
+  const sameName = {
+    ...scan,
+    entries: [
+      ...scan.entries.filter((e) => e.role !== "auto"),
+      { ...mk("v1", "auto", 120000000), name: "interview-1.mp4", exportName: "interview-1.mp4" },
+      { ...mk("v2", "auto", 90000000), name: "interview-1.mp4", exportName: "interview-1-2.mp4" },
+    ],
+  };
+  assert.equal(driveImport.selectDriveImportEntries(sameName).entries.filter((e) => e.role === "auto").length, 2);
   assert.equal(sel.warnings.length, 1);
-  assert.match(sel.warnings[0], /2 vidéos à clipper sur 3/);
-  assert.match(sel.warnings[0], /4 B-roll sur 5/);
-  assert.match(sel.warnings[0], /1 CTA sur 2/);
-  assert.match(sel.warnings[0], /2 briefs sur 3/);
-  assert.match(sel.warnings[0], /1 musique sur 2/, "singulier");
+  assert.match(sel.warnings[0], /4 vidéos à clipper sur 5/);
+  assert.match(sel.warnings[0], /12 B-roll sur 13/);
+  assert.match(sel.warnings[0], /2 CTA sur 3/);
+  assert.match(sel.warnings[0], /3 briefs sur 4/);
+  assert.match(sel.warnings[0], /5 musiques sur 6/);
   // Petit dossier : tout est importé, aucun avertissement (les photos de référence restent exclues).
   const small = driveImport.selectDriveImportEntries(scan);
-  assert.equal(small.entries.length, 9);
+  assert.equal(small.entries.length, 9, "les deux interviews de même nom mais de tailles différentes restent importées");
   assert.equal(small.warnings.length, 0);
   assert.ok(small.entries.every((e) => e.role !== "ref"));
+  // Pluriel des musiques.
+  const manyMusic = {
+    ...scan,
+    entries: [
+      ...scan.entries.filter((e) => e.role !== "music"),
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ...scan.entries.find((e) => e.role === "music"),
+        id: `mu${i}`,
+        name: `m${i}.mp3`,
+        exportName: `m${i}.mp3`,
+        size: (i + 1) * 1000000,
+      })),
+    ],
+  };
+  const manySel = driveImport.selectDriveImportEntries(manyMusic);
+  assert.match(manySel.warnings.join(" "), /5 musiques sur 6/);
 });
 
 await check("résumé pour le cerveau : échantillon par rôle (CTA, B-roll et briefs visibles avec beaucoup de vidéos)", () => {
@@ -424,6 +483,13 @@ await check("résumé pour le cerveau : échantillon par rôle (CTA, B-roll et b
 // ---------------------------------------------------------------------------
 // 3. Rôles & mixage côté moteur
 // ---------------------------------------------------------------------------
+await check("normalizeBrief : plusieurs musiques conservées pour la rotation entre clips", () => {
+  const b = normalizeBrief({ music: "a.mp3", musics: ["a.mp3", "b.mp3", "../rep/c.mp3", "b.mp3"] });
+  assert.equal(b.music, "a.mp3");
+  assert.deepEqual(b.musics, ["a.mp3", "b.mp3", "c.mp3"]);
+  assert.deepEqual(normalizeBrief({}).musics, []);
+});
+
 await check("normalizeBrief : rôles Drive conservés (valeurs invalides retirées) + lien Drive", () => {
   const b = normalizeBrief({
     mediaRoles: { "cta-fin.mp4": "cta", "drone.mp4": "broll", "x.mp4": "zzz", "logo.png": "logo", "musique.mp3": "music" },
@@ -491,6 +557,21 @@ await check("fenêtres B-roll : 1 coupe (18 %) ou 2 coupes (≥ 26 s), rotation 
   assert.ok(short[0].len <= 1.1);
   // B-roll sans piste audio ou 0,5 s : ignoré.
   assert.deepEqual(buildBrollWindows(12, 0, [{ path: "/tmp/b4.mp4", name: "b4.mp4", meta: { duration: 0.5 } }]), []);
+  // Avec 4 B-rolls, les clips successifs prennent les suivants sans reprendre ceux du clip précédent.
+  const pool4 = ["b1", "b2", "b3", "b4"].map((n) => ({ path: `/tmp/${n}.mp4`, name: `${n}.mp4`, meta: { duration: 4 } }));
+  assert.deepEqual(buildBrollWindows(30, 0, pool4).map((w) => w.name), ["b1.mp4", "b2.mp4"]);
+  assert.deepEqual(buildBrollWindows(30, 1, pool4).map((w) => w.name), ["b3.mp4", "b4.mp4"]);
+  assert.deepEqual(buildBrollWindows(30, 2, pool4).map((w) => w.name), ["b1.mp4", "b2.mp4"]);
+  // Clip court (1 coupe) après un clip long : il prend le B-roll suivant (b3), pas celui du clip précédent.
+  assert.deepEqual(buildBrollWindows(20, 1, pool4).map((w) => w.name), ["b3.mp4"]);
+});
+
+await check("rotation CTA et musiques : un élément différent par clip, retour au début après le pool", () => {
+  assert.equal(pickRotating([], 0), null);
+  const ctas = ["cta1.mp4", "cta2.mp4"];
+  assert.deepEqual([0, 1, 2, 3].map((i) => pickRotating(ctas, i)), ["cta1.mp4", "cta2.mp4", "cta1.mp4", "cta2.mp4"]);
+  const musics = ["m1.mp3", "m2.mp3", "m3.mp3"];
+  assert.deepEqual([0, 1, 2, 3, 4].map((i) => pickRotating(musics, i)), ["m1.mp3", "m2.mp3", "m3.mp3", "m1.mp3", "m2.mp3"]);
 });
 
 // ---------------------------------------------------------------------------

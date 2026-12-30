@@ -384,6 +384,17 @@ function normalizeBriefInput(
 
   const logo = has("logo") ? sanitizeRelPath(input.logo) : prev ? prev.logo : "";
   const music = has("music") ? sanitizeRelPath(input.music) : prev ? prev.music : "";
+  // Musiques : liste importée du Drive (rotation entre clips). Choisir une seule musique dans
+  // l'interface remplace la liste par ce seul fichier ; sinon la liste existante est conservée.
+  let musics: string[];
+  if (Array.isArray(input.musics)) {
+    musics = Array.from(new Set((input.musics as unknown[]).map((m) => sanitizeRelPath(m)).filter(Boolean))).slice(0, 12);
+  } else if (has("music") && music !== (prev?.music || "")) {
+    musics = music ? [music] : [];
+  } else {
+    musics = Array.from(new Set([...(Array.isArray(prev?.musics) ? prev.musics : []), ...(music ? [music] : [])].filter(Boolean))).slice(0, 12);
+  }
+  if (music && !musics.includes(music)) musics = [music, ...musics].slice(0, 12);
   const notes = has("notes") ? str(input.notes).trim().slice(0, 6000) : prev?.notes ?? "";
 
   let driveUrl = prev ? prev.driveUrl : "";
@@ -469,6 +480,7 @@ function normalizeBriefInput(
     sfx,
     cutSilences,
     music,
+    musics,
     options,
     brandKit,
   };
@@ -924,21 +936,52 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     if (row.status === "generating") return error("Génération en cours : attendez la fin avant de supprimer un fichier.", 409);
     await cleanupFileChunks(env, id, fileId, Number(file.chunk_count ?? 0));
     await env.DB.prepare("DELETE FROM campaign_files WHERE id = ?").bind(fileId).run();
-    // Brief supprimé : son texte extrait ne doit pas rester dans les consignes de la campagne.
-    if (String(file.folder) === "refs") {
-      const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
-      if (brief) {
-        const cleaned = removeBriefTextBlock(String(brief.notes || ""), String(file.name));
+    // Le brief ne doit pas garder de référence morte : texte de brief supprimé, musique retirée
+    // de la liste de rotation, logo effacé, rôle et origine Drive du fichier supprimés.
+    const brief = safeJsonParse<CampaignBrief | null>(row.brief, null);
+    if (brief) {
+      const fileName = String(file.name);
+      const next: CampaignBrief = { ...brief };
+      let changed = false;
+      if (String(file.folder) === "refs") {
+        const cleaned = removeBriefTextBlock(String(brief.notes || ""), fileName);
         if (cleaned.removed) {
-          const now = nowMs();
-          await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?")
-            .bind(
-              JSON.stringify({ ...brief, notes: cleaned.notes, updatedAt: new Date(now).toISOString() }),
-              now,
-              id,
-            )
-            .run();
+          next.notes = cleaned.notes;
+          changed = true;
         }
+      }
+      if (String(file.folder) === "raw") {
+        const allMusics = Array.from(
+          new Set([...(Array.isArray(brief.musics) ? brief.musics : []), ...(brief.music ? [brief.music] : [])].filter(Boolean)),
+        );
+        if (allMusics.includes(fileName)) {
+          const remaining = allMusics.filter((m) => m !== fileName);
+          next.musics = remaining;
+          next.music = remaining[0] || "";
+          changed = true;
+        }
+        if (brief.logo === fileName) {
+          next.logo = "";
+          changed = true;
+        }
+        if (brief.mediaRoles && Object.prototype.hasOwnProperty.call(brief.mediaRoles, fileName)) {
+          const roles = { ...brief.mediaRoles };
+          delete roles[fileName];
+          next.mediaRoles = roles;
+          changed = true;
+        }
+        if (brief.driveFiles && Object.prototype.hasOwnProperty.call(brief.driveFiles, fileName)) {
+          const driveFiles = { ...brief.driveFiles };
+          delete driveFiles[fileName];
+          next.driveFiles = driveFiles;
+          changed = true;
+        }
+      }
+      if (changed) {
+        const now = nowMs();
+        await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?")
+          .bind(JSON.stringify({ ...next, updatedAt: new Date(now).toISOString() }), now, id)
+          .run();
       }
     }
     return json({ ok: true });
@@ -1283,9 +1326,15 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     let notes = baseBrief.notes || "";
     let logo = baseBrief.logo || "";
     let music = baseBrief.music || "";
+    let musics = Array.isArray(baseBrief.musics) ? [...baseBrief.musics] : music ? [music] : [];
     const warnings: string[] = [];
     if (entry.role === "logo" && !logo) logo = assignedName;
-    if (entry.role === "music" && !music) music = assignedName;
+    // Plusieurs musiques importées du Drive : toutes sont conservées et tournent d'un clip à l'autre.
+    if (entry.role === "music") {
+      if (!music) music = assignedName;
+      if (!musics.includes(assignedName)) musics.push(assignedName);
+      musics = musics.slice(0, 12);
+    }
     if (folder === "refs" && kindFromExt(extOf(assignedName)) === "file") {
       try {
         const bytes = await readKvChunks(env, id, cfId, chunks);
@@ -1306,6 +1355,7 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       notes,
       logo,
       music,
+      musics,
       mediaRoles: finalRoles,
       driveFiles: { ...driveFiles, [assignedName]: entry.id },
       driveUrl: scan.url,

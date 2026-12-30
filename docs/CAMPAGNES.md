@@ -95,8 +95,11 @@ Les noms sont rendus uniques (`interview-1-2.mp4`) : aucun fichier n'en écrase 
 même dans un très gros dossier.
 
 Un très grand dossier reste utilisable en un lancement : l'import prend les fichiers les plus légers de chaque rôle —
-au plus 2 vidéos à clipper, 4 B-roll, 1 CTA, 2 briefs, 1 logo et 1 musique (les photos de référence ne sont pas
-importées). Un avertissement indique ce qui reste dans le Drive ; l'analyse continue de compter tous les fichiers.
+au plus 4 vidéos à clipper, 2 CTA, 12 B-rolls, 3 briefs, 1 logo et 5 musiques (les photos de référence ne sont pas
+importées). Les copies d'un même fichier (même nom d'origine dans deux dossiers, ou mêmes octets pour les B-rolls
+et musiques, fréquentes dans les dossiers de clipping) ne sont importées qu'une fois, pour que la rotation varie
+vraiment ; deux talks distincts de même taille restent tous deux candidats. Un avertissement indique ce qui reste
+dans le Drive ; l'analyse continue de compter tous les fichiers.
 Le dossier est mémorisé
 dans `brief.driveUrl` (et `brief.driveFolderId`), les rôles dans `brief.mediaRoles` (nom de fichier → rôle), les
 identifiants Drive dans `brief.driveFiles` (nom → identifiant).
@@ -104,7 +107,9 @@ identifiants Drive dans `brief.driveFiles` (nom → identifiant).
 **Classement par le moteur (à l'ouverture de chaque vidéo du Drive)** : une vidéo sans rôle CTA / B-roll est
 ouverte et analysée. Sans piste audio (5 min max) ou sans parole (moins de 12 mots, 2 min max) → **B-roll**. Vidéo
 de 20 s max avec au moins deux formulations d'appel à l'action (« lien en bio », « abonne-toi », « code promo »…) →
-**CTA**. Sinon elle devient des **clips**. Un seul CTA est retenu (le premier) ; tous les B-roll servent en rotation.
+**CTA**. Sinon elle devient des **clips**. Tous les CTA retenus servent en rotation (un CTA différent par clip) ;
+tous les B-roll servent en rotation ; plusieurs musiques importées tournent aussi d'un clip à l'autre. Le manifeste
+privé note le CTA et la musique appliqués à chaque clip (`mixing.byClip`).
 Un projet qui ne contient que des CTA / B-roll est refusé avec un message clair (il faut au moins une vidéo à clipper).
 
 Ce classement par nom ou par contenu ne s'applique **qu'aux fichiers importés du Drive** (`brief.driveFiles` / `brief.mediaRoles`) :
@@ -114,8 +119,10 @@ n'est envoyé au rendu.
 
 **Mixage** : les coupes B-roll sont posées **par-dessus** la vidéo (pleine image, 2,2 s vers 18 % du clip, puis
 2 s vers 62 % si le clip dure au moins 26 s), pendant que l'audio principal continue : la timeline, les sous-titres
-et le titre ne bougent pas. Le CTA (15 s max) est ajouté **à la fin** de chaque clip fini ; s'il est muet, une piste
-silencieuse est ajoutée. Le manifeste privé du rendu garde l'inventaire (`inventory`) et le mixage appliqué (`mixing`).
+et le titre ne bougent pas. Les B-rolls tournent d'un clip à l'autre sans se répéter tant que le pool le permet.
+Le CTA (15 s max) est ajouté **à la fin** de chaque clip fini ; avec plusieurs CTA, chacun leur tour. La musique de
+fond tourne aussi dans la liste `brief.musics` (ou à défaut `brief.music`). Le manifeste privé du rendu garde
+l'inventaire (`inventory`) et le mixage appliqué (`mixing`, dont `byClip` : CTA et musique de chaque clip).
 
 ## Le brief (`brief.json`)
 
@@ -171,6 +178,7 @@ Exemple de fichier pré-rempli :
 | `cutSilences` | `true` : coupe les passages vides (silences ≥ 0,55 s + mots parasites) avant l'analyse. |
 | `sfx` | `true` : ajoute des effets sonores (whoosh à l'arrivée du titre, pop sur l'accroche). |
 | `music` | Fichier audio du dossier `raw/` à mixer en fond (boucle, volume bas, fondu). Vide = aucune musique. |
+| `musics` | Liste de musiques importées du Drive : le moteur en applique une différente à chaque clip (rotation). `music` reste la première de la liste. Choisir une seule musique dans l'interface remplace la liste par ce fichier. |
 
 Chaque champ est modifiable sur la page de la campagne ; **Enregistrer le brief** réécrit le brief dans la base
 privée Neon (aucun commit GitHub) puis la génération suivante l'utilise tel quel.
