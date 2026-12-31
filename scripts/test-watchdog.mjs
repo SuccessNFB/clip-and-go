@@ -918,3 +918,5 @@ if (failures.length) {
   process.exit(1);
 }
 console.log("\nWatchdog des projets bloqués (sandbox Vercel) : toutes les vérifications passent.");
+// Le bundle serveur garde des sockets et minuteurs ouverts : on termine proprement le test.
+process.exit(0);

@@ -6095,6 +6095,28 @@ function runnerEnv(env, sandboxName) {
     PATH: `${ROOT}/.local/bin:${ROOT}/.deno/bin:/vercel/.local/bin:/vercel/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
   };
 }
+async function dispatchGithubWorkflow(env) {
+  const token = env.GITHUB_DISPATCH_TOKEN || "";
+  if (!token) return { ok: false, detail: "Jeton GitHub manquant." };
+  try {
+    const res = await fetch(`https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/dispatches`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "clip-and-go-worker",
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({ ref: "main" })
+    });
+    if (res.ok) return { ok: true, detail: "Rendu lanc\xE9 dans le cloud GitHub Actions." };
+    const text = (await res.text().catch(() => "")).slice(0, 140);
+    return { ok: false, detail: `GitHub Actions : ${res.status}${text ? ` ${text}` : ""}` };
+  } catch (e) {
+    return { ok: false, detail: `GitHub Actions injoignable : ${e.message || "erreur inconnue"}` };
+  }
+}
 async function triggerRunner(env, opts = {}) {
   try {
     const settings = await getSettings(env);
@@ -6106,6 +6128,19 @@ async function triggerRunner(env, opts = {}) {
     const last = Number(settings.sandbox_last_trigger || 0);
     if (!opts.force && !opts.fresh && last > 0 && now - last < TRIGGER_COOLDOWN_MS) {
       return { ok: true, mode: "cloud", detail: "Rendu cloud d\xE9j\xE0 lanc\xE9." };
+    }
+    const dispatched = await dispatchGithubWorkflow(env);
+    if (dispatched.ok) {
+      const ghName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
+      await setSetting(env, "sandbox_last_trigger", String(now)).catch(() => void 0);
+      await setSetting(env, "sandbox_name", ghName).catch(() => void 0);
+      return {
+        ok: true,
+        mode: "cloud",
+        detail: opts.fresh ? "Nouveau rendu cloud demand\xE9." : dispatched.detail,
+        sandboxName: ghName,
+        fresh: Boolean(opts.fresh)
+      };
     }
     const targetName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
     await setSetting(env, "sandbox_last_trigger", String(now));
@@ -6960,12 +6995,29 @@ function sanitizeBrandKit(raw) {
   };
 }
 var DRIVE_ROLES = ["auto", "cta", "broll", "logo", "music"];
+var MEDIA_CATEGORY_IDS = ["talks", "broll", "cta", "music", "consignes", "photos", "logo", "other"];
 function sanitizeMediaRoles(raw, existing) {
   const out = { ...existing || {} };
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     for (const [k, v] of Object.entries(raw)) {
       const name = String(k || "").trim().slice(0, 120);
       if (!name || !DRIVE_ROLES.includes(v)) continue;
+      out[name] = v;
+    }
+  }
+  return out;
+}
+function sanitizeFileCategories(raw, existing) {
+  const out = { ...existing || {} };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw)) {
+      const name = String(k || "").trim().slice(0, 180);
+      if (!name) continue;
+      if (v === null || v === "") {
+        delete out[name];
+        continue;
+      }
+      if (!MEDIA_CATEGORY_IDS.includes(v)) continue;
       out[name] = v;
     }
   }
@@ -7094,6 +7146,7 @@ function normalizeBriefInput(input, meta) {
   }
   const driveFolderId = has("driveUrl") ? parseDriveFolderId(driveUrl) || "" : prev?.driveFolderId || "";
   const mediaRoles = sanitizeMediaRoles(input.mediaRoles, prev?.mediaRoles);
+  const fileCategories = sanitizeFileCategories(input.fileCategories, prev?.fileCategories);
   const driveFiles = sanitizeDriveFiles(input.driveFiles, prev?.driveFiles);
   const inProof = input.proofJ3 && typeof input.proofJ3 === "object" ? input.proofJ3 : {};
   const prevProof = prev?.proofJ3;
@@ -7142,6 +7195,7 @@ function normalizeBriefInput(input, meta) {
     driveUrl,
     driveFolderId,
     mediaRoles,
+    fileCategories,
     driveFiles,
     proofJ3,
     platform,
@@ -7626,6 +7680,12 @@ function registerCampaignRoutes(app2, deps) {
           next.driveFiles = driveFiles;
           changed = true;
         }
+      }
+      if (brief.fileCategories && Object.prototype.hasOwnProperty.call(brief.fileCategories, fileName)) {
+        const categories = { ...brief.fileCategories };
+        delete categories[fileName];
+        next.fileCategories = categories;
+        changed = true;
       }
       if (changed) {
         const now = nowMs();

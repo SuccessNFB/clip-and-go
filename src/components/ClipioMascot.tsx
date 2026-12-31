@@ -1,12 +1,9 @@
 import "./clipio-mascot.css";
 
 /**
- * Clipio — la mascotte du studio CLIP & GO.
- *
- * Reprise fidèle de l'AIMascot fourni : blob animé (ai-mascot-blob / ai-mascot-blink),
- * deux yeux, regard, éveil (rotation +6° et léger grossissement), tailles default /
- * compact / brand. Ajouts maison, sans changer les props existantes : `talking`
- * (petite bouche animée) et `mood` (idle / happy / thinking / working / done).
+ * Clipio, la mascotte du studio : un petit cadre de film en terre cuite avec une antenne
+ * de clap, de grands yeux et une bouche qui parle. Les attributs data-* pilotent les
+ * humeurs (idle, happy, thinking, working, done) et le regard.
  */
 export type MascotGaze = "up" | "down" | "left" | "right";
 
@@ -20,7 +17,7 @@ export interface ClipioMascotProps {
   brand?: boolean;
   /** Bouche animée quand Clipio parle. */
   talking?: boolean;
-  /** Humeur : change légèrement la rotation, les yeux et ajoute une étincelle. */
+  /** Humeur : change la rotation, les yeux et ajoute une étincelle. */
   mood?: ClipioMood;
   className?: string;
   /** Texte alternatif : sans lui, la mascotte est purement décorative. */
@@ -37,8 +34,6 @@ export function ClipioMascot({
   className,
   title,
 }: ClipioMascotProps) {
-  // Comme le composant d'origine : au repos les yeux ne suivent pas le regard,
-  // sauf en pleine réflexion (ils lèvent les yeux).
   const resolvedGaze = awake ? (gaze ?? "up") : mood === "thinking" ? "up" : "idle";
 
   return (
@@ -55,10 +50,15 @@ export function ClipioMascot({
       aria-label={title}
       title={title}
     >
+      <span className="clipio-mascot-antenna" aria-hidden="true" />
+      <span className="clipio-mascot-brow clipio-mascot-brow-l" aria-hidden="true" />
+      <span className="clipio-mascot-brow clipio-mascot-brow-r" aria-hidden="true" />
       <span className="clipio-mascot-eyes">
         <span className="clipio-mascot-eye" />
         <span className="clipio-mascot-eye" />
       </span>
+      <span className="clipio-mascot-cheek clipio-mascot-cheek-l" aria-hidden="true" />
+      <span className="clipio-mascot-cheek clipio-mascot-cheek-r" aria-hidden="true" />
       <span className="clipio-mascot-mouth" aria-hidden="true" />
       <span className="clipio-mascot-spark" aria-hidden="true" />
     </span>

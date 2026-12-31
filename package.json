@@ -18,6 +18,7 @@
     "test:brain": "node scripts/test-brain.mjs",
     "test:briefs": "node scripts/test-brief-text.mjs",
     "test:drive": "node scripts/test-drive.mjs",
+    "test:media": "node scripts/test-media-library.mjs",
     "test:neon": "node scripts/test-neon.mjs",
     "deploy": "npm run build && npx vercel --prod --yes --archive=tgz",
     "runner:worker": "node runner/worker.mjs",

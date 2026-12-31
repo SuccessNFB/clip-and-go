@@ -1,0 +1,425 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import type { CampaignBrief, CampaignFile } from "../shared/types";
+import {
+  MEDIA_CATEGORIES,
+  categorizeCampaignFiles,
+  categorizeFile,
+  driveThumbnailUrl,
+  isImageLike,
+  type MediaCategoryId,
+} from "../shared/mediaLibrary";
+import { Icon, Spinner, formatBytes } from "../lib/ui";
+
+const PAGE_SIZE = 24;
+
+function fileKindLabel(file: CampaignFile): string {
+  if (isImageLike(file.name) || file.kind === "image") return "Image";
+  if (file.kind === "video") return "Vidéo";
+  if (file.kind === "audio") return "Audio";
+  if (file.kind === "file") return /\.(txt|md|markdown|pdf|docx?|rtf|odt|csv|xlsx?|pptx?)$/i.test(file.name) ? "Document" : "Fichier";
+  return "Fichier";
+}
+
+function driveViewUrl(file: CampaignFile): string {
+  const id = String(file.path || "").replace(/^drive:/, "");
+  return /^[A-Za-z0-9_-]{10,}$/.test(id) ? `https://drive.google.com/file/d/${encodeURIComponent(id)}/view` : "";
+}
+
+function driveDownloadUrl(file: CampaignFile): string {
+  const id = String(file.path || "").replace(/^drive:/, "");
+  return /^[A-Za-z0-9_-]{10,}$/.test(id)
+    ? `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`
+    : "";
+}
+
+export interface MediaLibraryProps {
+  files: CampaignFile[];
+  brief?: CampaignBrief | null;
+  busy?: string | null;
+  genActive: boolean;
+  logoName: string;
+  fileUrl: (file: CampaignFile) => string;
+  onRemove: (file: CampaignFile) => void | Promise<void>;
+  onDefineLogo: (file: CampaignFile) => void | Promise<void>;
+  onClearLogo: () => void | Promise<void>;
+  onReadBriefs: () => void | Promise<void>;
+  onSetCategory: (file: CampaignFile, category: MediaCategoryId) => void | Promise<void>;
+}
+
+/** Médiathèque du projet : une catégorie par onglet, 24 fichiers affichés à la fois, aperçu au clic. */
+export default function MediaLibrary({
+  files,
+  brief,
+  busy,
+  genActive,
+  logoName,
+  fileUrl,
+  onRemove,
+  onDefineLogo,
+  onClearLogo,
+  onReadBriefs,
+  onSetCategory,
+}: MediaLibraryProps) {
+  const { categories, counts, total } = useMemo(() => categorizeCampaignFiles(files, brief), [files, brief]);
+  const [active, setActive] = useState<MediaCategoryId>("talks");
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const [preview, setPreview] = useState<CampaignFile | null>(null);
+  const [broken, setBroken] = useState<Record<string, boolean>>({});
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (counts[active] === 0) {
+      const first = MEDIA_CATEGORIES.find((c) => counts[c.id] > 0);
+      if (first) setActive(first.id);
+    }
+  }, [counts, active]);
+
+  useEffect(() => {
+    setLimit(PAGE_SIZE);
+  }, [active, query]);
+
+  useEffect(() => {
+    if (!preview) return;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    closeRef.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setPreview(null);
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusables = Array.from(
+        dialog.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], select:not([disabled]), [tabindex]:not([tabindex="-1"])'),
+      ).filter((el) => el.offsetParent !== null);
+      if (!focusables.length) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const current = document.activeElement;
+      if (e.shiftKey && (current === first || !dialog.contains(current))) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (current === last || !dialog.contains(current))) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = previousOverflow;
+      previous?.focus?.({ preventScroll: true });
+    };
+  }, [preview]);
+
+  const def = MEDIA_CATEGORIES.find((c) => c.id === active) || MEDIA_CATEGORIES[0];
+  const list = categories[def.id] || [];
+  const q = query.trim().toLowerCase();
+  const filtered = q ? list.filter((f) => f.name.toLowerCase().includes(q)) : list;
+  const visible = filtered.slice(0, limit);
+  const hasDocs = categories.consignes.some((f) =>
+    /\.(txt|md|markdown|pdf|docx?|rtf|odt)$/i.test(f.name),
+  );
+
+  function thumbFor(file: CampaignFile): string {
+    if (broken[file.id]) return "";
+    const isVisual = isImageLike(file.name) || file.kind === "image" || file.kind === "video";
+    if (!isVisual) return "";
+    const drive = driveThumbnailUrl(file, 480);
+    if (drive) return drive;
+    if (isImageLike(file.name) || file.kind === "image") return fileUrl(file);
+    return "";
+  }
+
+  const previewThumb = preview ? thumbFor(preview) : "";
+  const previewIsVisual = preview ? isImageLike(preview.name) || preview.kind === "image" || preview.kind === "video" : false;
+  const previewLogo = preview ? preview.name === logoName : false;
+  const previewCategory = preview ? categorizeFile(preview, brief) : "other";
+
+  return (
+    <section className="ax-media" aria-label="Médiathèque du projet">
+      <div className="ax-media-head">
+        <div>
+          <h2 className="ax-section-title">
+            <span className="ax-section-ico">
+              <Icon name="folderOpen" size={19} />
+            </span>
+            Médiathèque
+          </h2>
+          <p className="ax-section-sub">
+            {total} fichier{total > 1 ? "s" : ""} rangé{total > 1 ? "s" : ""} par catégorie. Le classement utilise le rôle
+            Drive, le type et le nom de chaque fichier (captures, consignes, photos). Chaque fichier s'ouvre et se télécharge.
+          </p>
+        </div>
+        <span className="ax-count-chip">{total} fichier{total > 1 ? "s" : ""}</span>
+      </div>
+
+      <div className="ax-media-tabs" role="group" aria-label="Catégories de fichiers">
+        {MEDIA_CATEGORIES.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            className={`ax-media-tab ${active === c.id ? "is-active" : ""}`}
+            aria-pressed={active === c.id}
+            onClick={() => setActive(c.id)}
+          >
+            <Icon name={c.icon} size={15} />
+            <span>{c.label}</span>
+            <b>{counts[c.id]}</b>
+          </button>
+        ))}
+      </div>
+
+      <div className="ax-media-bar">
+        <p className="ax-media-hint">
+          <Icon name={def.icon} size={15} /> <span>{def.hint}</span>
+        </p>
+        <div className="ax-media-tools">
+          <div className="ax-search ax-search-sm">
+            <Icon name="search" size={15} />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={`Chercher dans « ${def.label} »`}
+              aria-label={`Chercher dans ${def.label}`}
+            />
+          </div>
+          {def.id === "consignes" && hasDocs ? (
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={() => void onReadBriefs()}
+              disabled={genActive || Boolean(busy)}
+              title="Lire le texte des briefs déjà déposés pour l'analyse"
+            >
+              {busy === "briefs" ? <Spinner size={13} /> : <Icon name="note" size={14} />} Lire les briefs
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {visible.length === 0 ? (
+        <div className="ax-media-empty">
+          <Icon name={def.icon} size={26} />
+          <p>{q ? "Aucun fichier ne correspond à cette recherche." : def.empty}</p>
+        </div>
+      ) : (
+        <ul className="ax-media-grid">
+          {visible.map((f) => {
+            const isVisual = isImageLike(f.name) || f.kind === "image" || f.kind === "video";
+            const thumb = thumbFor(f);
+            const isLogo = f.name === logoName;
+            return (
+              <li key={f.id} className="ax-media-card">
+                <button
+                  type="button"
+                  className="ax-media-open"
+                  onClick={() => setPreview(f)}
+                  aria-label={`Aperçu de ${f.name}`}
+                >
+                  <span className={`ax-media-thumb ax-media-thumb-${f.kind}`}>
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                        onError={() => setBroken((prev) => ({ ...prev, [f.id]: true }))}
+                      />
+                    ) : (
+                      <Icon
+                        name={
+                          f.kind === "video"
+                            ? "film"
+                            : f.kind === "audio"
+                              ? "music"
+                              : isImageLike(f.name) || f.kind === "image"
+                                ? "image"
+                                : /\.(txt|md|markdown|pdf|docx?|rtf|odt)$/i.test(f.name)
+                                  ? "note"
+                                  : "file"
+                        }
+                        size={26}
+                      />
+                    )}
+                    <span className="ax-media-kind">{fileKindLabel(f)}</span>
+                    {f.kind === "video" || f.kind === "audio" ? (
+                      <span className="ax-media-play" aria-hidden="true">
+                        <Icon name={f.kind === "video" ? "play" : "volume"} size={14} />
+                      </span>
+                    ) : null}
+                    {isLogo ? <span className="ax-media-logo">Logo</span> : null}
+                  </span>
+                  <span className="ax-media-name" title={f.name}>
+                    {f.name}
+                  </span>
+                  <span className="ax-media-meta">
+                    {formatBytes(f.size)} · {f.storage === "drive" ? "Drive" : "Studio privé"}
+                  </span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {filtered.length > visible.length ? (
+        <div className="ax-media-more">
+          <button type="button" className="btn btn-soft" onClick={() => setLimit((n) => n + PAGE_SIZE)}>
+            <Icon name="grid" size={15} /> Afficher {Math.min(PAGE_SIZE, filtered.length - visible.length)} fichiers de plus
+          </button>
+          <span>
+            {visible.length} sur {filtered.length} affiché{visible.length > 1 ? "s" : ""}. Les fichiers restants restent
+            accessibles par la recherche ou le bouton.
+          </span>
+        </div>
+      ) : null}
+
+      {preview ? (
+        <div className="ax-modal-layer">
+          <button
+            type="button"
+            className="ax-modal-backdrop"
+            aria-label="Fermer l'aperçu"
+            onClick={() => setPreview(null)}
+          />
+          <div
+            ref={dialogRef}
+            className="ax-media-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="ax-media-modal-title"
+          >
+            <button
+              ref={closeRef}
+              type="button"
+              className="ax-modal-close"
+              aria-label="Fermer l'aperçu"
+              onClick={() => setPreview(null)}
+            >
+              <Icon name="x" size={18} />
+            </button>
+
+            <div className={`ax-media-preview ${previewIsVisual ? "" : "is-doc"}`}>
+              {previewIsVisual && previewThumb ? (
+                <img src={previewThumb} alt={preview.name} />
+              ) : previewIsVisual && preview.storage !== "drive" && preview.kind === "video" ? (
+                <video controls src={fileUrl(preview)} />
+              ) : (
+                <span className="ax-media-preview-ico">
+                  <Icon
+                    name={
+                      preview.kind === "audio"
+                        ? "music"
+                        : isImageLike(preview.name) || preview.kind === "image"
+                          ? "image"
+                          : /\.(txt|md|markdown|pdf|docx?|rtf|odt)$/i.test(preview.name)
+                            ? "note"
+                            : "file"
+                    }
+                    size={44}
+                  />
+                </span>
+              )}
+            </div>
+
+            <div className="ax-media-modal-body">
+              <h3 id="ax-media-modal-title" className="ax-media-modal-name">
+                {preview.name}
+              </h3>
+              <p className="ax-media-modal-meta">
+                {fileKindLabel(preview)} · {formatBytes(preview.size)} ·{" "}
+                {preview.storage === "drive" ? "Google Drive (lien sans copie)" : "Stockage privé du studio"} ·{" "}
+                {MEDIA_CATEGORIES.find((c) => c.id === previewCategory)?.label || "Autres"}
+              </p>
+
+              {previewIsVisual && preview.storage === "drive" ? (
+                <p className="ax-media-note">
+                  L'aperçu est la vignette du fichier. Le fichier d'origine (photo HEIC, vidéo 4K) s'ouvre dans Drive ou
+                  se télécharge avec les boutons ci-dessous.
+                </p>
+              ) : null}
+
+              <div className="ax-media-actions">
+                <a className="btn btn-primary" href={fileUrl(preview)} target="_blank" rel="noreferrer">
+                  <Icon name="external" size={15} /> Ouvrir le fichier
+                </a>
+                {preview.storage === "drive" && driveViewUrl(preview) ? (
+                  <a className="btn btn-soft" href={driveViewUrl(preview)} target="_blank" rel="noreferrer">
+                    <Icon name="play" size={14} /> Voir dans Drive
+                  </a>
+                ) : null}
+                <a
+                  className="btn btn-soft"
+                  href={preview.storage === "drive" ? driveDownloadUrl(preview) : fileUrl(preview)}
+                  download={preview.storage === "drive" ? undefined : preview.name}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Icon name="download" size={15} /> Télécharger
+                </a>
+                {(preview.kind === "image" || isImageLike(preview.name)) && preview.folder === "raw" ? (
+                  previewLogo ? (
+                    <button
+                      type="button"
+                      className="btn btn-soft"
+                      onClick={() => void onClearLogo()}
+                      disabled={genActive || busy === "logo-clear"}
+                    >
+                      <Icon name="check" size={15} /> Logo actuel · retirer
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-soft"
+                      onClick={() => void onDefineLogo(preview)}
+                      disabled={genActive || Boolean(busy)}
+                    >
+                      <Icon name="badge" size={15} /> {busy === `logo-${preview.id}` ? "Enregistrement…" : "Définir comme logo"}
+                    </button>
+                  )
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-danger-ghost"
+                  onClick={() => {
+                    void onRemove(preview);
+                    setPreview(null);
+                  }}
+                  disabled={busy === preview.id || genActive}
+                >
+                  {busy === preview.id ? <Spinner size={13} /> : <Icon name="trash" size={15} />} Supprimer
+                </button>
+              </div>
+
+              <label className="ax-media-move">
+                <span>Classer dans</span>
+                <select
+                  className="ax-select"
+                  value={previewCategory}
+                  onChange={(e) => {
+                    void onSetCategory(preview, e.target.value as MediaCategoryId);
+                  }}
+                  disabled={genActive || Boolean(busy)}
+                >
+                  {MEDIA_CATEGORIES.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

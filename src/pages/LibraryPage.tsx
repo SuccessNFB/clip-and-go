@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
-import { Icon, PlatformTag, StyleSwatch, formatDuration, timeAgo } from "../lib/ui";
+import { Icon, StyleSwatch, formatDuration, timeAgo } from "../lib/ui";
 import ClipCard from "../components/ClipCard";
 import ClipModal from "../components/ClipModal";
 import {
@@ -69,7 +69,6 @@ export default function LibraryPage() {
     load();
   }, [load]);
 
-  // Index projets / campagnes pour regrouper chaque clip par campagne (ou « hors campagne »).
   const { projectCampaign, campaignById, campaignByName } = useMemo(() => {
     const byId = new Map(campaigns.map((c) => [c.id, c]));
     const byName = new Map(campaigns.map((c) => [c.name, c]));
@@ -90,7 +89,6 @@ export default function LibraryPage() {
     [projectCampaign, campaignById, campaignByName],
   );
 
-  // Option de filtre « campagne » : seules les campagnes qui ont réellement des clips.
   const campaignOptions = useMemo(() => {
     const seen = new Map<string, string>();
     let hasOther = false;
@@ -139,7 +137,6 @@ export default function LibraryPage() {
       if (c.createdAt > g.createdAt) g.createdAt = c.createdAt;
     }
     const list = [...map.values()];
-    // Les campagnes d'abord (par clip le plus récent), puis les projets hors campagne.
     list.sort((a, b) => {
       if (!!a.campaign !== !!b.campaign) return a.campaign ? -1 : 1;
       return b.createdAt - a.createdAt;
@@ -171,19 +168,21 @@ export default function LibraryPage() {
   const shown = filtered.length;
   const hasFilters = platform !== "all" || campaignFilter !== "all" || query.trim() !== "";
   const loading = clips === null;
+  const totalDuration = (clips || []).reduce((sum, c) => sum + clipDuration(c), 0);
+  const bestScore = (clips || []).reduce((best, c) => Math.max(best, c.score || 0), 0);
 
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <span className="kicker">Studio · Bibliothèque</span>
-          <h1 className="page-title">Bibliothèque</h1>
-          <p className="page-sub">
-            Tous vos clips, rangés par campagne et par projet. Ouvrez un clip pour ajuster son titre, sa légende, puis
-            téléchargez le MP4 en 4K.
+    <div className="page ax-page ax-library">
+      <header className="ax-hero">
+        <div className="ax-hero-copy">
+          <span className="ax-kicker">Studio / Bibliothèque</span>
+          <h1 className="ax-title">Vos clips, prêts à publier</h1>
+          <p className="ax-sub">
+            Chaque clip est rangé dans sa campagne. Ouvrez-en un pour corriger son titre ou sa légende, ou téléchargez
+            directement le MP4 en 4K.
           </p>
         </div>
-        <div className="libx-empty-actions">
+        <div className="ax-hero-actions">
           <Link to="/studio/campaigns/new" className="btn btn-soft">
             <Icon name="folder" size={16} /> Nouveau projet
           </Link>
@@ -191,29 +190,50 @@ export default function LibraryPage() {
             <Icon name="sparkles" size={16} /> Créer des clips
           </Link>
         </div>
-      </div>
+      </header>
 
-      {error && (
-        <div className="alert alert-err">
+      {!loading && total > 0 ? (
+        <dl className="ax-stats" aria-label="Résumé de la bibliothèque">
+          <div className="ax-stat">
+            <dt>Clips</dt>
+            <dd>{total}</dd>
+          </div>
+          <div className="ax-stat">
+            <dt>Campagnes</dt>
+            <dd>{campaignOptions.list.length + (campaignOptions.hasOther ? 1 : 0)}</dd>
+          </div>
+          <div className="ax-stat">
+            <dt>Durée cumulée</dt>
+            <dd>{formatDuration(totalDuration)}</dd>
+          </div>
+          <div className="ax-stat">
+            <dt>Meilleur score</dt>
+            <dd>{bestScore ? `${bestScore}/100` : "-"}</dd>
+          </div>
+        </dl>
+      ) : null}
+
+      {error ? (
+        <div className="alert alert-err" role="alert">
           <Icon name="alert" size={16} /> {error}
         </div>
-      )}
+      ) : null}
 
-      {!loading && total > 0 && (
-        <div className="libx-toolbar">
-          <div className="libx-toolbar-row">
-            <div className="libx-search">
-              <Icon name="search" size={16} />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Rechercher un clip, un titre, une campagne…"
-                aria-label="Rechercher dans la bibliothèque"
-              />
-            </div>
+      {!loading && total > 0 ? (
+        <section className="ax-toolbar" aria-label="Filtres de la bibliothèque">
+          <div className="ax-search">
+            <Icon name="search" size={17} />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Rechercher un titre, une accroche, une campagne"
+              aria-label="Rechercher dans la bibliothèque"
+            />
+          </div>
+          <div className="ax-toolbar-row">
             <select
-              className="libx-select"
+              className="ax-select"
               value={campaignFilter}
               onChange={(e) => setCampaignFilter(e.target.value)}
               aria-label="Filtrer par campagne"
@@ -224,63 +244,63 @@ export default function LibraryPage() {
                   {c.name}
                 </option>
               ))}
-              {campaignOptions.hasOther && <option value="other">Projets hors campagne</option>}
+              {campaignOptions.hasOther ? <option value="other">Projets hors campagne</option> : null}
             </select>
-            <span className="libx-count">
-              <b>{shown}</b> clip{shown > 1 ? "s" : ""} · <b>{groups.length}</b> groupe{groups.length > 1 ? "s" : ""}
-            </span>
-          </div>
-          <div className="libx-toolbar-row">
-            <div className="filter-pills">
+
+            <div className="ax-seg" role="group" aria-label="Plateforme">
               {PLATFORM_FILTERS.map((f) => (
                 <button
                   key={f.id}
                   type="button"
-                  className={`filter-pill ${platform === f.id ? "active" : ""}`}
+                  className={`ax-seg-btn ${platform === f.id ? "is-active" : ""}`}
+                  aria-pressed={platform === f.id}
                   onClick={() => setPlatform(f.id)}
                 >
                   {f.label}
-                  {f.id === "all" && total > 0 ? <span>{total}</span> : null}
                 </button>
               ))}
             </div>
-            <div className="seg seg-sm" style={{ marginLeft: "auto" }}>
+
+            <div className="ax-seg ax-seg-end" role="group" aria-label="Tri">
               <button
                 type="button"
-                className={`seg-btn ${sort === "recent" ? "active" : ""}`}
+                className={`ax-seg-btn ${sort === "recent" ? "is-active" : ""}`}
+                aria-pressed={sort === "recent"}
                 onClick={() => setSort("recent")}
               >
                 <Icon name="clock" size={14} /> Récents
               </button>
               <button
                 type="button"
-                className={`seg-btn ${sort === "score" ? "active" : ""}`}
+                className={`ax-seg-btn ${sort === "score" ? "is-active" : ""}`}
+                aria-pressed={sort === "score"}
                 onClick={() => setSort("score")}
               >
                 <Icon name="bolt" size={14} /> Meilleur score
               </button>
             </div>
           </div>
-        </div>
-      )}
+          <p className="ax-toolbar-count" aria-live="polite">
+            {shown} clip{shown > 1 ? "s" : ""} affiché{shown > 1 ? "s" : ""} sur {total}, dans {groups.length} groupe
+            {groups.length > 1 ? "s" : ""}
+          </p>
+        </section>
+      ) : null}
 
       {loading ? (
-        <div className="clip-grid">
-          {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="clip-card skeleton clip-skeleton" />
+        <div className="ax-clip-grid" aria-label="Chargement de la bibliothèque">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="ax-clip ax-clip-skeleton" />
           ))}
         </div>
       ) : total === 0 ? (
-        <div className="empty">
-          <span className="empty-icon">
-            <Icon name="film" size={30} />
+        <section className="ax-empty">
+          <span className="ax-empty-ico">
+            <Icon name="clips" size={32} />
           </span>
-          <h2>Votre bibliothèque est vide</h2>
-          <p>
-            Déposez vos vidéos sur l'Accueil et demandez à Clipio de créer vos clips : chaque clip apparaîtra ici,
-            rangé par campagne, prêt à être téléchargé en 4K.
-          </p>
-          <div className="libx-empty-actions">
+          <h2>La bibliothèque est vide</h2>
+          <p>Lancez un projet : chaque clip rendu arrive ici, classé par campagne, avec son MP4 en 4K.</p>
+          <div className="ax-hero-actions">
             <Link to="/studio" className="btn btn-primary">
               <Icon name="sparkles" size={17} /> Créer des clips
             </Link>
@@ -288,93 +308,73 @@ export default function LibraryPage() {
               <Icon name="folder" size={16} /> Nouveau projet
             </Link>
           </div>
-        </div>
+        </section>
       ) : shown === 0 ? (
-        <div className="empty">
-          <span className="empty-icon">
-            <Icon name="search" size={28} />
+        <section className="ax-empty">
+          <span className="ax-empty-ico">
+            <Icon name="search" size={30} />
           </span>
-          <h2>Aucun clip pour ces filtres</h2>
-          <p>Changez de recherche, de campagne ou de plateforme pour retrouver vos clips.</p>
-          <div className="libx-empty-actions">
-            <button type="button" className="btn btn-soft" onClick={resetFilters}>
-              <Icon name="refresh" size={16} /> Réinitialiser les filtres
-            </button>
-          </div>
-        </div>
+          <h2>Aucun clip avec ces filtres</h2>
+          <p>Changez la recherche, la campagne ou la plateforme pour retrouver vos clips.</p>
+          <button type="button" className="btn btn-soft" onClick={resetFilters}>
+            <Icon name="refresh" size={16} /> Réinitialiser les filtres
+          </button>
+        </section>
       ) : (
-        groups.map((g) => {
-          const style = g.styleId ? STYLES.find((s) => s.id === g.styleId) : undefined;
-          const totalDur = g.clips.reduce((sum, c) => sum + clipDuration(c), 0);
-          const platformForTag = g.platform || g.clips[0]?.projectPlatform;
-          return (
-            <section key={g.key} className="libx-group" aria-label={g.name}>
-              <div className="libx-group-head">
-                {style ? (
-                  <StyleSwatch styleId={style.id} size={36} />
-                ) : (
-                  <span className="libx-group-ico">
-                    <Icon name={g.campaign ? "layers" : "folder"} size={18} />
+        <div className="ax-shelves">
+          {groups.map((g) => {
+            const style = g.styleId ? STYLES.find((s) => s.id === g.styleId) : undefined;
+            const totalDur = g.clips.reduce((sum, c) => sum + clipDuration(c), 0);
+            const platformForTag = g.platform || g.clips[0]?.projectPlatform;
+            const avg = g.clips.length ? Math.round(g.clips.reduce((s, c) => s + (c.score || 0), 0) / g.clips.length) : 0;
+            return (
+              <section key={g.key} className="ax-shelf" aria-label={g.name}>
+                <div className="ax-shelf-head">
+                  <span className="ax-shelf-mark">
+                    {style ? (
+                      <StyleSwatch styleId={style.id} size={40} />
+                    ) : (
+                      <span className="ax-shelf-ico">
+                        <Icon name={g.campaign ? "projects" : "folder"} size={19} />
+                      </span>
+                    )}
                   </span>
-                )}
-                <div style={{ minWidth: 0 }}>
-                  <h2 className="libx-group-title">{g.name}</h2>
-                  <div className="libx-group-sub">
-                    <span>
-                      {g.clips.length} clip{g.clips.length > 1 ? "s" : ""}
-                    </span>
-                    <i className="dot-sep" />
-                    <span>{formatDuration(totalDur)}</span>
-                    {style && (
-                      <>
-                        <i className="dot-sep" />
-                        <span>{style.name}</span>
-                      </>
-                    )}
-                    {platformForTag && (
-                      <>
-                        <i className="dot-sep" />
-                        <PlatformTag platform={platformForTag} />
-                      </>
-                    )}
-                    <i className="dot-sep" />
-                    <span>{timeAgo(g.createdAt)}</span>
-                    {g.campaign?.brief?.notes ? (
-                      <>
-                        <i className="dot-sep" />
-                        <span className="libx-badge">
-                          <Icon name="edit" size={12} /> Brief inclus
-                        </span>
-                      </>
-                    ) : null}
+                  <div className="ax-shelf-title">
+                    <h2>{g.name}</h2>
+                    <p>
+                      {g.clips.length} clip{g.clips.length > 1 ? "s" : ""} · {formatDuration(totalDur)} · score moyen{" "}
+                      {avg || "-"}
+                      {platformForTag ? ` · ${platformForTag === "reels" ? "Reels" : platformForTag === "shorts" ? "Shorts" : "TikTok"}` : ""}{" "}
+                      · {timeAgo(g.createdAt)}
+                    </p>
                   </div>
+                  {g.campaign ? (
+                    <Link to={`/studio/campaigns/${g.campaign.id}`} className="ax-shelf-link">
+                      Ouvrir le projet <Icon name="arrow" size={15} />
+                    </Link>
+                  ) : null}
                 </div>
-                {g.campaign && (
-                  <Link to={`/studio/campaigns/${g.campaign.id}`} className="libx-group-link">
-                    Ouvrir le projet <Icon name="chevron" size={14} />
-                  </Link>
-                )}
-              </div>
-              <div className="clip-grid">
-                {g.clips.map((c) => (
-                  <ClipCard key={c.id} clip={c} onOpen={setSelected} />
-                ))}
-              </div>
-            </section>
-          );
-        })
+                <div className="ax-clip-grid">
+                  {g.clips.map((c) => (
+                    <ClipCard key={c.id} clip={c} onOpen={setSelected} />
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
       )}
 
-      {!loading && total > 0 && shown > 0 && hasFilters && (
-        <div className="libx-count" style={{ textAlign: "center", marginTop: 4 }}>
-          Filtres actifs ·{" "}
+      {!loading && total > 0 && shown > 0 && hasFilters ? (
+        <p className="ax-filter-note">
+          Filtres actifs.{" "}
           <button type="button" className="btn btn-ghost btn-xs" onClick={resetFilters}>
             Tout afficher
           </button>
-        </div>
-      )}
+        </p>
+      ) : null}
 
-      <ClipModal clip={selected} onClose={() => setSelected(null)} onUpdated={onUpdated} onDeleted={onDeleted} />
+      {selected ? <ClipModal clip={selected} onClose={() => setSelected(null)} onUpdated={onUpdated} onDeleted={onDeleted} /> : null}
     </div>
   );
 }

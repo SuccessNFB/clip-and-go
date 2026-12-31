@@ -32,7 +32,7 @@ function clipDuration(c: ClipWithProject): number {
 }
 
 function platformLabel(id?: string | null): string {
-  return PLATFORMS.find((p) => p.id === id)?.label || "—";
+  return PLATFORMS.find((p) => p.id === id)?.label || "-";
 }
 
 export default function CampaignsPage() {
@@ -170,7 +170,7 @@ export default function CampaignsPage() {
       },
       {
         icon: "clock",
-        value: totalDuration > 0 ? formatDuration(totalDuration) : "—",
+        value: totalDuration > 0 ? formatDuration(totalDuration) : "-",
         label: "Durée de clips",
         hint: "contenu vertical cumulé",
       },
@@ -182,13 +182,13 @@ export default function CampaignsPage() {
       },
       {
         icon: "bolt",
-        value: avgScore != null ? `${Math.round(avgScore)}` : "—",
+        value: avgScore != null ? `${Math.round(avgScore)}` : "-",
         label: "Score moyen",
         hint: avgScore != null ? "potentiel viral /100" : "en attente de clips",
       },
       {
         icon: "globe",
-        value: topPlatform ? platformLabel(topPlatform).replace("Instagram ", "") : "—",
+        value: topPlatform ? platformLabel(topPlatform).replace("Instagram ", "") : "-",
         label: "Plateforme n°1",
         hint: topPlatform ? `${topCount} campagne${topCount > 1 ? "s" : ""}` : "aucune campagne",
       },
@@ -224,83 +224,71 @@ export default function CampaignsPage() {
 
   const loading = campaigns === null;
 
+  const mainKpis = kpis.filter((k) => ["Campagnes", "Clips produits", "En cours", "Score moyen"].includes(k.label));
+
   return (
-    <div className="page">
-      <div className="page-head">
-        <div>
-          <span className="kicker">Studio · Projets</span>
-          <h1 className="page-title">Projets</h1>
-          <p className="page-sub">
-            Le tableau de bord de vos campagnes : clips produits, durée, score moyen et avancement du rendu, projet par
-            projet.
+    <div className="page ax-page ax-projects">
+      <header className="ax-hero">
+        <div className="ax-hero-copy">
+          <span className="ax-kicker">Studio / Projets</span>
+          <h1 className="ax-title">Vos projets de clips</h1>
+          <p className="ax-sub">
+            Un projet garde ses vidéos, son brief et ses clips. Suivez le rendu, ouvrez la session pour voir les clips,
+            ou relancez un montage avec un autre style.
           </p>
         </div>
-        <div className="libx-empty-actions">
-          {status?.runner.online && (
-            <span className="dashx-runner on">
-              <i className="pill-dot" /> Rendu cloud actif
-            </span>
-          )}
+        <div className="ax-hero-actions">
+          <span className={`ax-live ${status?.runner.online ? "is-on" : "is-off"}`}>
+            <i aria-hidden="true" /> {status?.runner.online ? "Rendu cloud actif" : "Moteur au repos"}
+          </span>
           <Link to="/studio/campaigns/new" className="btn btn-primary">
-            <Icon name="plus" size={16} /> Nouvelle campagne
+            <Icon name="plus" size={16} /> Nouveau projet
           </Link>
         </div>
-      </div>
+      </header>
 
-      {error && (
-        <div className="alert alert-err">
+      {error ? (
+        <div className="alert alert-err" role="alert">
           <Icon name="alert" size={16} /> {error}
         </div>
-      )}
+      ) : null}
 
       <AutomationPanel state={autoState} onState={setAutoState} />
 
-      <div className="dashx-kpis">
-        {kpis.map((k) => (
-          <div key={k.label} className="dashx-kpi">
-            <span className="dashx-kpi-ico">
-              <Icon name={k.icon} size={17} />
-            </span>
-            <span className="dashx-kpi-val">{loading ? "…" : k.value}</span>
-            <span className="dashx-kpi-lbl">{k.label}</span>
-            <span className="dashx-kpi-hint" title={k.hint}>
-              {loading ? "Chargement" : k.hint}
-            </span>
+      <dl className="ax-stats" aria-label="Résumé des projets">
+        {mainKpis.map((k) => (
+          <div key={k.label} className="ax-stat">
+            <dt>{k.label}</dt>
+            <dd>{loading ? "…" : k.value}</dd>
+            <small>{loading ? "Chargement" : k.hint}</small>
           </div>
         ))}
-      </div>
+      </dl>
 
-      {loading && (
-        <div className="dashx-list">
+      {loading ? (
+        <div className="ax-proj-list" aria-label="Chargement des projets">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="dashx-row skeleton" style={{ minHeight: 128 }} />
+            <div key={i} className="ax-proj ax-proj-skeleton" />
           ))}
         </div>
-      )}
-
-      {!loading && rows.length === 0 && (
-        <div className="empty">
-          <span className="empty-icon">
-            <Icon name="layers" size={28} />
+      ) : rows.length === 0 ? (
+        <section className="ax-empty">
+          <span className="ax-empty-ico">
+            <Icon name="projects" size={32} />
           </span>
-          <h2>Créez votre première campagne</h2>
-          <p>
-            Une campagne regroupe vos vidéos, vos photos, vos références et votre brief dans un espace privé. Clipio lit
-            le brief, regarde les rushs et produit les clips en 4K.
-          </p>
-          <div className="libx-empty-actions">
+          <h2>Pas encore de projet</h2>
+          <p>Créez un projet, ajoutez vos vidéos et votre brief. Clipio sort les clips verticaux en 4K.</p>
+          <div className="ax-hero-actions">
             <Link to="/studio/campaigns/new" className="btn btn-primary">
-              <Icon name="plus" size={16} /> Nouvelle campagne
+              <Icon name="plus" size={16} /> Nouveau projet
             </Link>
             <Link to="/studio" className="btn btn-soft">
               <Icon name="sparkles" size={16} /> Créer des clips depuis l'Accueil
             </Link>
           </div>
-        </div>
-      )}
-
-      {!loading && rows.length > 0 && (
-        <div className="dashx-list">
+        </section>
+      ) : (
+        <div className="ax-proj-list">
           {rows.map(({ campaign: c, clips: cClips, duration, avgScore, emptyRetained, sessionId }) => {
             const st = emptyRetained ? STATUS_EMPTY : STATUS[c.status] || STATUS.draft;
             const brief = c.brief;
@@ -309,87 +297,97 @@ export default function CampaignsPage() {
             const generating = c.status === "generating";
             const progress = Math.max(0, Math.min(100, Math.round(gen?.progress ?? (generating ? 0 : 100))));
             const stage = gen?.stage || (generating ? "Préparation du rendu…" : "");
+            const statusTone = st.cls.includes("err")
+              ? "is-err"
+              : st.cls.includes("ok")
+                ? "is-done"
+                : st.cls.includes("run")
+                  ? "is-run"
+                  : st.cls.includes("warn")
+                    ? "is-warn"
+                    : "is-idle";
             return (
-              <article key={c.id} className={`dashx-row ${generating ? "is-active" : ""}`}>
-                <div className="dashx-main">
-                  <div className="dashx-top">
-                    <span className={`pill ${st.cls}`}>
-                      <i className="pill-dot" /> {st.label}
-                    </span>
-                    <Link to={`/studio/campaigns/${c.id}`} className="dashx-name">
-                      {c.name}
-                    </Link>
-                  </div>
-                  {brief?.notes && <p className="dashx-notes">{brief.notes}</p>}
-                  <div className="dashx-tags">
-                    {style && (
-                      <span className="dashx-tag">
-                        <i className="dashx-tag-dot" style={{ background: style.accent }} /> {style.name}
-                      </span>
-                    )}
-                    {brief?.platform && (
-                      <span className="dashx-tag">
-                        <PlatformTag platform={brief.platform} />
-                      </span>
-                    )}
-                    {brief?.engine && (
-                      <span className="dashx-tag">
-                        <Icon name="sparkles" size={12} /> {engineShort(brief.engine)}
-                      </span>
-                    )}
-                    <span className="dashx-tag">
-                      <Icon name="calendar" size={12} /> {timeAgo(c.createdAt)}
-                    </span>
-                  </div>
+              <article key={c.id} className={`ax-proj ${generating ? "is-active" : ""}`}>
+                <div className="ax-proj-head">
+                  <span className={`ax-status ${statusTone}`}>
+                    <i aria-hidden="true" /> {st.label}
+                  </span>
+                  <Link to={`/studio/campaigns/${c.id}`} className="ax-proj-title">
+                    {c.name}
+                  </Link>
+                  <span className="ax-proj-time">
+                    <Icon name="clock" size={13} /> {timeAgo(c.createdAt)}
+                  </span>
                 </div>
 
-                <div className="dashx-metrics">
-                  <div className="dashx-metric">
+                {brief?.notes ? <p className="ax-proj-notes">{brief.notes}</p> : null}
+
+                <div className="ax-proj-tags">
+                  {style ? (
+                    <span className="ax-tag">
+                      <i style={{ background: style.accent }} aria-hidden="true" /> {style.name}
+                    </span>
+                  ) : null}
+                  {brief?.platform ? (
+                    <span className="ax-tag">
+                      <PlatformTag platform={brief.platform} />
+                    </span>
+                  ) : null}
+                  {brief?.engine ? (
+                    <span className="ax-tag">
+                      <Icon name="sparkles" size={12} /> {engineShort(brief.engine)}
+                    </span>
+                  ) : null}
+                  <span className="ax-tag">
+                    <Icon name="calendar" size={12} /> {timeAgo(c.createdAt)}
+                  </span>
+                </div>
+
+                <div className="ax-proj-stats">
+                  <div className="ax-proj-stat">
                     <b>{cClips.length}</b>
-                    <span>Clip{cClips.length > 1 ? "s" : ""} produit{cClips.length > 1 ? "s" : ""}</span>
+                    <span>clip{cClips.length > 1 ? "s" : ""}</span>
                   </div>
-                  <div className="dashx-metric">
-                    <b>{duration > 0 ? formatDuration(duration) : "—"}</b>
-                    <span>Durée totale</span>
+                  <div className="ax-proj-stat">
+                    <b>{duration > 0 ? formatDuration(duration) : "-"}</b>
+                    <span>durée</span>
                   </div>
-                  <div className="dashx-metric">
-                    <b>{avgScore != null ? `${Math.round(avgScore)}/100` : "—"}</b>
-                    <span>Score moyen</span>
+                  <div className="ax-proj-stat">
+                    <b>{avgScore != null ? Math.round(avgScore) : "-"}</b>
+                    <span>score moyen</span>
                   </div>
-                  <div className="dashx-metric">
+                  <div className="ax-proj-stat">
                     <b>
-                      {c.rawVideos ?? 0} vidéo{(c.rawVideos ?? 0) > 1 ? "s" : ""} · {c.filesCount ?? 0} fichier
-                      {(c.filesCount ?? 0) > 1 ? "s" : ""}
+                      {c.rawVideos ?? 0} / {c.filesCount ?? 0}
                     </b>
-                    <span>Médias du brief</span>
+                    <span>vidéos / fichiers</span>
                   </div>
-
-                  {generating && (
-                    <div className="dashx-progress">
-                      <div className="dashx-progress-row">
-                        <span>{stage}</span>
-                        <b>{progress} %</b>
-                      </div>
-                      <div className="progress">
-                        <i style={{ width: `${Math.max(3, progress)}%` }} />
-                      </div>
-                    </div>
-                  )}
-
-                  {emptyRetained && (
-                    <p className="dashx-error dashx-threshold" style={{ gridColumn: "1 / -1" }}>
-                      <Icon name="alert" size={14} /> Aucun clip au-dessus du seuil qualité — rien n'est publié.
-                    </p>
-                  )}
-
-                  {c.status === "error" && c.error && (
-                    <p className="dashx-error" style={{ gridColumn: "1 / -1" }}>
-                      <Icon name="alert" size={14} /> {c.error}
-                    </p>
-                  )}
                 </div>
 
-                <div className="dashx-actions">
+                {generating ? (
+                  <div className="ax-progress">
+                    <div className="ax-progress-row">
+                      <span>{stage}</span>
+                      <b>{progress} %</b>
+                    </div>
+                    <div className="ax-progress-track">
+                      <i style={{ width: `${Math.max(3, progress)}%` }} />
+                    </div>
+                  </div>
+                ) : null}
+
+                {emptyRetained ? (
+                  <p className="ax-proj-alert">
+                    <Icon name="alert" size={14} /> Aucun clip au-dessus du seuil qualité. Rien n'a été publié.
+                  </p>
+                ) : null}
+                {c.status === "error" && c.error ? (
+                  <p className="ax-proj-alert">
+                    <Icon name="alert" size={14} /> {c.error}
+                  </p>
+                ) : null}
+
+                <div className="ax-proj-actions">
                   {(() => {
                     const active = Boolean(autoState?.campaigns.find((x) => x.id === c.id)?.active);
                     return (
@@ -397,7 +395,7 @@ export default function CampaignsPage() {
                         type="button"
                         className={`btn btn-xs ${active ? "btn-primary" : "btn-soft"}`}
                         disabled={busyId === `auto:${c.id}`}
-                        title="Inclure cette campagne dans l'agent automatique quotidien"
+                        title="Inclure ce projet dans l'agent automatique quotidien"
                         onClick={() => toggleAuto(c.id, !active)}
                       >
                         <Icon name="clock" size={14} /> {active ? "Auto activé" : "Auto quotidien"}
@@ -405,13 +403,13 @@ export default function CampaignsPage() {
                     );
                   })()}
                   <Link to={`/studio/campaigns/${c.id}`} className="btn btn-soft btn-xs">
-                    <Icon name="edit" size={14} /> Ouvrir
+                    <Icon name="edit" size={14} /> Ouvrir le projet
                   </Link>
-                  {sessionId && !emptyRetained && (
+                  {sessionId && !emptyRetained ? (
                     <Link to={`/studio/session/${sessionId}`} className="btn btn-primary btn-xs">
-                      <Icon name="play" size={14} /> Session
+                      <Icon name="play" size={14} /> Voir la session
                     </Link>
-                  )}
+                  ) : null}
                   {confirmId === c.id ? (
                     <>
                       <button
@@ -420,7 +418,7 @@ export default function CampaignsPage() {
                         disabled={busyId === c.id}
                         onClick={() => removeCampaign(c.id)}
                       >
-                        <Icon name="trash" size={14} /> {busyId === c.id ? "Suppression…" : "Confirmer"}
+                        <Icon name="trash" size={14} /> {busyId === c.id ? "Suppression…" : "Confirmer la suppression"}
                       </button>
                       <button
                         type="button"
@@ -432,11 +430,7 @@ export default function CampaignsPage() {
                       </button>
                     </>
                   ) : (
-                    <button
-                      type="button"
-                      className="btn btn-danger-ghost btn-xs"
-                      onClick={() => setConfirmId(c.id)}
-                    >
+                    <button type="button" className="btn btn-danger-ghost btn-xs" onClick={() => setConfirmId(c.id)}>
                       <Icon name="trash" size={14} /> Supprimer
                     </button>
                   )}

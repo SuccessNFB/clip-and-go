@@ -1,3 +1,4 @@
+import type { MediaCategoryId } from "./mediaLibrary";
 // Types partagés entre le Worker et l'interface React.
 
 export type PlatformId = "tiktok" | "reels" | "shorts";
@@ -398,6 +399,8 @@ export interface CampaignBrief {
   driveFolderId?: string;
   /** Rôle de chaque fichier importé du Drive, par nom dans raw/ (auto = à classer par le moteur). */
   mediaRoles?: Record<string, DriveMediaRole>;
+  /** Catégorie choisie à la main dans la médiathèque (nom du fichier → catégorie). */
+  fileCategories?: Record<string, MediaCategoryId>;
   /** Fichier Drive d'origine de chaque fichier importé (nom dans le projet → identifiant Drive). */
   driveFiles?: Record<string, string>;
   proofJ3: { dueDate: string; done: boolean; note: string };
@@ -473,6 +476,7 @@ export interface CampaignBriefInput {
   accounts?: CampaignAccount[];
   driveUrl?: string;
   mediaRoles?: Record<string, DriveMediaRole>;
+  fileCategories?: Record<string, MediaCategoryId>;
   proofJ3?: { dueDate?: string; done?: boolean; note?: string };
   platform?: PlatformId;
   style?: StyleId;

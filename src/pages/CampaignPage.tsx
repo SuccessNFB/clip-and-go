@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import MediaLibrary from "../components/MediaLibrary";
+import type { MediaCategoryId } from "../shared/mediaLibrary";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { campaignEmptyThreshold } from "../lib/campaignState";
 import { Icon, Spinner, formatBytes, timeAgo, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, LOGO_EXT_RE, prepareLogoFile, removeBriefTextBlock, sanitizeFileName } from "../lib/files";
-import { importNextDriveTalks } from "../lib/driveImport";
 import BriefFields, { LANGUAGES, briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import "../components/automation.css";
 import {
@@ -28,12 +29,6 @@ const RAW_ACCEPT =
 
 const RAW_ACCEPT_LEGEND =
   "MP4, MOV, MKV, WEBM · MP3, M4A, WAV · vidéos sans limite de taille (plusieurs Go) · logos PNG, JPG, WEBP · briefs .txt, .md, .pdf, .docx";
-
-const MEDIA_GROUPS: { kind: string; label: string; icon: string }[] = [
-  { kind: "video", label: "Vidéos", icon: "film" },
-  { kind: "image", label: "Images (logo)", icon: "image" },
-  { kind: "audio", label: "Musique / audio", icon: "bolt" },
-];
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   draft: { label: "Brouillon", cls: "pill-muted" },
@@ -92,8 +87,6 @@ export default function CampaignPage() {
   const [dragOver, setDragOver] = useState(false);
   const [autoActive, setAutoActive] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
-  const [driveBusy, setDriveBusy] = useState(false);
-  const [driveMsg, setDriveMsg] = useState("");
 
   const rawInput = useRef<HTMLInputElement>(null);
 
@@ -359,30 +352,22 @@ export default function CampaignPage() {
     setBusy("");
   }
 
-  async function importMoreDriveTalks() {
-    if (!detail || driveBusy || genActive) return;
-    const url = driveUrl;
-    if (!url) return;
-    setDriveBusy(true);
-    setDriveMsg("Analyse du dossier Drive…");
+  async function setFileCategory(f: CampaignFile, category: MediaCategoryId) {
+    if (!detail) return;
+    const next = { ...(detail.campaign.brief?.fileCategories || {}), [f.name]: category };
+    setDetail((d) =>
+      d
+        ? { ...d, campaign: { ...d.campaign, brief: { ...(d.campaign.brief as CampaignBrief), fileCategories: next } } }
+        : d,
+    );
     try {
-      const excludeIds = Object.values(detail.campaign.brief.driveFiles || {});
-      const res = await importNextDriveTalks(id, url, excludeIds, (p) => setDriveMsg(p.message), 4);
-      if (!res.imported) {
-        setDriveMsg("Tous les talks de ce dossier Drive sont déjà dans la campagne.");
-        toast("Tous les talks du Drive sont déjà dans la campagne.", "info");
-      } else {
-        const rest = res.remaining > 0 ? ` — ${res.remaining} talk(s) encore dans le Drive` : " — tout le Drive est importé";
-        setDriveMsg(`${res.videos} talk(s) ajouté(s)${rest}.`);
-        toast(`${res.videos} talk(s) du Drive ajouté(s) à la campagne.`, "success");
-        if (res.warnings.length) toast(res.warnings[0], "error");
-        await load();
-      }
+      await api.campaigns.update(id, { fileCategories: next });
+      toast("Fichier reclassé.", "success");
+      await load();
     } catch (e) {
-      setDriveMsg("");
-      toast(e instanceof ApiError ? e.message : (e as Error)?.message || "Import du Drive impossible.", "error");
+      toast(e instanceof ApiError ? e.message : "Classement impossible.", "error");
+      await load();
     }
-    setDriveBusy(false);
   }
 
   async function generate() {
@@ -525,26 +510,28 @@ export default function CampaignPage() {
 
   return (
     <div className="page cf-page">
-      <div className="page-head">
-        <div>
-          <Link to="/studio/campaigns" className="kicker kicker-link">
+      <header className="ax-hero cf-hero">
+        <div className="ax-hero-copy">
+          <Link to="/studio/campaigns" className="kicker kicker-link ax-hero-kicker">
             ← Projets
           </Link>
-          <h1 className="page-title">
+          <h1 className="ax-title">
             {c.name}{" "}
             <span className={`pill ${st.cls}`}>
               <i className="pill-dot" /> {st.label}
             </span>
           </h1>
-          <p className="page-sub">
+          <p className="ax-sub">
             Vidéos, logos et briefs réunis dans ce projet privé. Choisissez le style et les réglages ci-dessous, puis
             lancez « Créer les clips » : tous les passages viraux sont clippés.
           </p>
         </div>
-        <button type="button" className="btn btn-danger-ghost" onClick={removeCampaign} disabled={busy === "delete-campaign" || genActive}>
-          <Icon name="trash" size={15} /> Supprimer le projet
-        </button>
-      </div>
+        <div className="ax-hero-actions">
+          <button type="button" className="btn btn-danger-ghost" onClick={removeCampaign} disabled={busy === "delete-campaign" || genActive}>
+            <Icon name="trash" size={15} /> Supprimer le projet
+          </button>
+        </div>
+      </header>
 
       {/* Création des clips : style et réglages choisis ici, modifiables à volonté ensuite */}
       <section className="card card-pad cf-gen">
@@ -580,7 +567,7 @@ export default function CampaignPage() {
             >
               {STYLES.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} — {s.description.split(".")[0]}
+                  {s.name} : {s.description.split(".")[0]}
                 </option>
               ))}
             </select>
@@ -841,26 +828,19 @@ export default function CampaignPage() {
             </div>
 
             {driveUrl && (
-              <div className="cf-drive-more">
+              <div className="cf-drive-more ax-drive-linked">
                 <div className="cf-drive-more-txt">
                   <b>
-                    <Icon name="folder" size={15} /> Talks du Drive
+                    <Icon name="link" size={15} /> Dossier Drive relié
                   </b>
                   <span>
-                    {driveBusy || driveMsg
-                      ? driveMsg || "Analyse du dossier Drive…"
-                      : "Une campagne ne s'arrête pas à 4 talks : ajoutez les talks suivants du dossier Drive (jusqu'à 4 par clic). Ils seront rendus à la suite, par sessions automatiques, sans dépasser le temps de rendu."}
+                    Les {(detail?.files || []).length} fichiers du dossier sont dans la médiathèque ci-dessous, sans copie.
+                    Clipio télécharge chaque vidéo au moment de son rendu.
                   </span>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-outline btn-sm"
-                  onClick={() => void importMoreDriveTalks()}
-                  disabled={driveBusy || genActive || Boolean(busy)}
-                >
-                  {driveBusy ? <Spinner size={14} /> : <Icon name="upload" size={14} />}
-                  {driveBusy ? "Import…" : "Importer les talks suivants"}
-                </button>
+                <a className="btn btn-outline btn-sm" href={driveUrl} target="_blank" rel="noreferrer">
+                  <Icon name="external" size={14} /> Ouvrir le Drive
+                </a>
               </div>
             )}
 
@@ -889,151 +869,20 @@ export default function CampaignPage() {
               </div>
             )}
 
-            {MEDIA_GROUPS.map((group) => {
-              const files = rawFiles.filter((f) => f.kind === group.kind);
-              if (!files.length) return null;
-              return (
-                <div key={group.kind} className="cf-media-group">
-                  <h3 className="cf-media-title">
-                    <Icon name={group.icon} size={15} /> {group.label} <span className="cf-count">{files.length}</span>
-                  </h3>
-                  <ul className="cf-files">
-                    {files.map((f) => {
-                      const isLogo = group.kind === "image" && f.name === logoName;
-                      return (
-                        <li key={f.id} className="cf-file">
-                          {f.kind === "image" ? (
-                            <a href={fileUrl(f)} target="_blank" rel="noreferrer" className="cf-thumb">
-                              <img src={fileUrl(f)} alt={f.name} loading="lazy" />
-                            </a>
-                          ) : (
-                            <span className="cf-file-ico">
-                              <Icon name={f.kind === "video" ? "film" : "bolt"} size={17} />
-                            </span>
-                          )}
-                          <div className="cf-file-main">
-                            <b title={f.name}>
-                              {f.name}
-                              {isLogo ? " · logo" : ""}
-                            </b>
-                            <span>
-                              {formatBytes(f.size)} ·{" "}
-                              {f.kind === "video" ? "vidéo" : f.kind === "image" ? "image" : "audio"} · stockage privé
-                            </span>
-                          </div>
-                          <div className="cf-file-actions">
-                            {group.kind === "image" &&
-                              (isLogo || LOGO_EXT_RE.test(f.name)) &&
-                              (isLogo ? (
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-xs logo-on"
-                                  onClick={() => void clearLogo()}
-                                  disabled={genActive || busy === "logo-clear"}
-                                  title="Retirer le logo"
-                                >
-                                  Logo ✓
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-xs"
-                                  onClick={() => void defineLogo(f)}
-                                  disabled={genActive || Boolean(busy)}
-                                  title="Définir cette image comme logo"
-                                >
-                                  {busy === `logo-${f.id}` ? "…" : "Définir logo"}
-                                </button>
-                              ))}
-                            <a href={fileUrl(f)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-xs" title="Ouvrir le fichier">
-                              <Icon name="external" size={14} />
-                            </a>
-                            <button
-                              type="button"
-                              className="btn btn-danger-ghost btn-xs"
-                              onClick={() => removeFile(f)}
-                              disabled={busy === f.id || genActive}
-                              title="Supprimer le fichier"
-                            >
-                              {busy === f.id ? <Spinner size={13} /> : <Icon name="trash" size={14} />}
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              );
-            })}
+            <MediaLibrary
+              files={detail?.files || []}
+              brief={detail?.campaign.brief}
+              busy={busy}
+              genActive={genActive}
+              logoName={logoName}
+              fileUrl={fileUrl}
+              onRemove={removeFile}
+              onDefineLogo={defineLogo}
+              onClearLogo={clearLogo}
+              onReadBriefs={extractRefBriefs}
+              onSetCategory={setFileCategory}
+            />
           </section>
-
-          {/* Briefs en fichiers et références (refs/) */}
-          {refFiles.length > 0 && (
-            <section className="card card-pad cf-folder">
-              <div className="cf-folder-head">
-                <div>
-                  <h2>
-                    <Icon name="file" size={17} /> Briefs &amp; références <span className="cf-count">stockage privé</span>
-                  </h2>
-                  <p>
-                    Vos briefs en fichiers (.txt, .md, .pdf, .docx) et vos références. Le texte des briefs .txt, .md, PDF et
-                    DOCX est lu automatiquement et utilisé pour l'analyse du projet. Pour un brief déjà déposé, utilisez « Lire les
-                    briefs ».
-                  </p>
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  {refFiles.some((f) => isBriefTextExtractable(f.name)) && (
-                    <button
-                      type="button"
-                      className="btn btn-outline btn-sm"
-                      onClick={() => void extractRefBriefs()}
-                      disabled={genActive || Boolean(busy)}
-                      title="Extraire le texte des briefs déjà déposés pour l'analyse"
-                    >
-                      {busy === "briefs" ? <Spinner size={13} /> : <Icon name="file" size={14} />} Lire les briefs
-                    </button>
-                  )}
-                  <span className="cf-count">{refFiles.length} fichier(s)</span>
-                </div>
-              </div>
-              <ul className="cf-files">
-                {refFiles.map((f) => (
-                  <li key={f.id} className="cf-file">
-                    {f.kind === "image" ? (
-                      <a href={fileUrl(f)} target="_blank" rel="noreferrer" className="cf-thumb">
-                        <img src={fileUrl(f)} alt={f.name} loading="lazy" />
-                      </a>
-                    ) : (
-                      <span className="cf-file-ico">
-                        <Icon name={f.kind === "video" ? "film" : "file"} size={17} />
-                      </span>
-                    )}
-                    <div className="cf-file-main">
-                      <b title={f.name}>{f.name}</b>
-                      <span>
-                        {formatBytes(f.size)} ·{" "}
-                        {f.kind === "image" ? "image" : f.kind === "video" ? "vidéo" : "brief / document"} · stockage privé
-                      </span>
-                    </div>
-                    <div className="cf-file-actions">
-                      <a href={fileUrl(f)} target="_blank" rel="noreferrer" className="btn btn-ghost btn-xs" title="Ouvrir le fichier">
-                        <Icon name="external" size={14} />
-                      </a>
-                      <button
-                        type="button"
-                        className="btn btn-danger-ghost btn-xs"
-                        onClick={() => removeFile(f)}
-                        disabled={busy === f.id || genActive}
-                        title="Supprimer le fichier"
-                      >
-                        {busy === f.id ? <Spinner size={13} /> : <Icon name="trash" size={14} />}
-                      </button>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
         </div>
 
         {/* Brief éditable */}

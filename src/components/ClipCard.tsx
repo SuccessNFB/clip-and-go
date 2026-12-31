@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import type { ClipWithProject } from "../shared/types";
-import { Icon, PlatformTag, ScoreBadge, formatDuration } from "../lib/ui";
+import { Icon, PlatformTag, formatDuration } from "../lib/ui";
 
 export default function ClipCard({
   clip,
@@ -10,70 +10,101 @@ export default function ClipCard({
   onOpen: (clip: ClipWithProject) => void;
 }) {
   const [hover, setHover] = useState(false);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  function startPreview() {
+    setHover(true);
+    const v = videoRef.current;
+    if (v && clip.videoUrl) {
+      if (!v.src) v.src = clip.videoUrl;
+      v.play().catch(() => undefined);
+    }
+  }
+
+  function stopPreview() {
+    setHover(false);
+    const v = videoRef.current;
+    if (v) v.pause();
+  }
 
   return (
-    <article className="clip-card">
-      <div
-        className="clip-thumb"
-        onMouseEnter={() => setHover(true)}
-        onMouseLeave={() => setHover(false)}
+    <article className="ax-clip">
+      <button
+        type="button"
+        className="ax-clip-poster"
         onClick={() => onOpen(clip)}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onOpen(clip);
-          }
-        }}
-        aria-label={`Ouvrir le clip ${clip.title}`}
+        onMouseEnter={startPreview}
+        onMouseLeave={stopPreview}
+        onFocus={startPreview}
+        onBlur={stopPreview}
+        aria-label={`Ouvrir le clip : ${clip.title}`}
       >
         {clip.videoUrl ? (
           <video
-            className="clip-video"
-            src={hover ? `${clip.videoUrl}` : undefined}
+            ref={videoRef}
+            className="ax-clip-video"
             poster={clip.coverUrl || undefined}
             muted
             playsInline
             loop
             preload="none"
             autoPlay={hover}
-            onMouseEnter={(e) => {
-              const v = e.currentTarget;
-              if (!v.src) v.src = clip.videoUrl || "";
-              v.play().catch(() => undefined);
-            }}
           />
         ) : (
-          <div className="clip-thumb-fallback">
-            <Icon name="film" size={30} />
-          </div>
+          <span className="ax-clip-fallback">
+            <Icon name="clips" size={34} />
+          </span>
         )}
-        <div className="clip-shade" />
-        <div className="clip-badges">
-          <ScoreBadge score={clip.score} small />
+        <span className="ax-clip-shade" aria-hidden="true" />
+        <span className="ax-clip-top">
+          <span className={`ax-clip-score ${clip.score >= 85 ? "is-hot" : clip.score >= 70 ? "is-good" : ""}`}>
+            <Icon name="bolt" size={12} /> {clip.score}
+          </span>
           <PlatformTag platform={clip.projectPlatform || "tiktok"} />
-        </div>
-        <div className="clip-play">
+        </span>
+        <span className="ax-clip-play" aria-hidden="true">
           <Icon name="play" size={22} />
-        </div>
-        {clip.durationSec ? <span className="clip-dur">{formatDuration(clip.durationSec)}</span> : null}
-      </div>
-      <div className="clip-body">
-        <h3 className="clip-title" onClick={() => onOpen(clip)}>
-          {clip.title}
-        </h3>
-        {clip.hook && <p className="clip-hook">« {clip.hook} »</p>}
-        {clip.projectTitle && <span className="clip-project">{clip.projectTitle}</span>}
-        <div className="clip-actions">
-          <button className="btn btn-soft btn-xs" onClick={() => onOpen(clip)}>
-            <Icon name="edit" size={14} /> Ouvrir
+        </span>
+        {clip.durationSec ? (
+          <span className="ax-clip-dur">{formatDuration(clip.durationSec)}</span>
+        ) : null}
+      </button>
+
+      <div className="ax-clip-body">
+        <h3 className="ax-clip-title">
+          <button type="button" onClick={() => onOpen(clip)}>
+            {clip.title}
           </button>
-          {clip.videoUrl && (
-            <a className="btn btn-ghost btn-xs" href={clip.videoUrl} download target="_blank" rel="noreferrer">
-              <Icon name="download" size={14} /> MP4
-            </a>
-          )}
+        </h3>
+        {clip.hook ? <p className="ax-clip-hook">« {clip.hook} »</p> : null}
+        <div className="ax-clip-foot">
+          <span className="ax-clip-source" title={clip.projectTitle || "Projet sans nom"}>
+            {clip.projectTitle || "Projet sans nom"}
+          </span>
+          <div className="ax-clip-actions">
+            <button
+              type="button"
+              className="ax-icon-btn"
+              onClick={() => onOpen(clip)}
+              title="Ouvrir pour modifier le texte"
+              aria-label={`Ouvrir et modifier : ${clip.title}`}
+            >
+              <Icon name="edit" size={15} />
+            </button>
+            {clip.videoUrl ? (
+              <a
+                className="ax-icon-btn"
+                href={clip.videoUrl}
+                download
+                target="_blank"
+                rel="noreferrer"
+                title="Télécharger le MP4"
+                aria-label={`Télécharger le MP4 : ${clip.title}`}
+              >
+                <Icon name="download" size={15} />
+              </a>
+            ) : null}
+          </div>
         </div>
       </div>
     </article>

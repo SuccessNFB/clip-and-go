@@ -3,6 +3,7 @@
 // La génération ne lit que le brief et les fichiers raw/ de la campagne.
 
 import type { Hono } from "hono";
+import type { MediaCategoryId } from "../shared/mediaLibrary";
 import type { Bindings, D1Prepared, Row } from "./env";
 import type {
   BrandKit,
@@ -219,6 +220,7 @@ function sanitizeBrandKit(raw: unknown): BrandKit | null {
 }
 
 const DRIVE_ROLES: DriveMediaRole[] = ["auto", "cta", "broll", "logo", "music"];
+const MEDIA_CATEGORY_IDS = ["talks", "broll", "cta", "music", "consignes", "photos", "logo", "other"] as const;
 
 /** Rôles des fichiers importés du Drive (nom dans raw/ → rôle), validés. */
 function sanitizeMediaRoles(raw: unknown, existing?: Record<string, DriveMediaRole>): Record<string, DriveMediaRole> {
@@ -228,6 +230,25 @@ function sanitizeMediaRoles(raw: unknown, existing?: Record<string, DriveMediaRo
       const name = String(k || "").trim().slice(0, 120);
       if (!name || !DRIVE_ROLES.includes(v as DriveMediaRole)) continue;
       out[name] = v as DriveMediaRole;
+    }
+  }
+  return out;
+}
+
+
+/** Catégories choisies à la main dans la médiathèque (nom du fichier → catégorie), validées. */
+function sanitizeFileCategories(raw: unknown, existing?: Record<string, MediaCategoryId>): Record<string, MediaCategoryId> {
+  const out: Record<string, MediaCategoryId> = { ...(existing || {}) };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const name = String(k || "").trim().slice(0, 180);
+      if (!name) continue;
+      if (v === null || v === "") {
+        delete out[name];
+        continue;
+      }
+      if (!MEDIA_CATEGORY_IDS.includes(v as (typeof MEDIA_CATEGORY_IDS)[number])) continue;
+      out[name] = v as MediaCategoryId;
     }
   }
   return out;
@@ -412,6 +433,7 @@ function normalizeBriefInput(
   // Ces champs sont gérés par l'import Drive : un enregistrement du brief depuis l'interface les conserve.
   const driveFolderId = has("driveUrl") ? parseDriveFolderId(driveUrl) || "" : prev?.driveFolderId || "";
   const mediaRoles = sanitizeMediaRoles(input.mediaRoles, prev?.mediaRoles);
+  const fileCategories = sanitizeFileCategories(input.fileCategories, prev?.fileCategories);
   const driveFiles = sanitizeDriveFiles(input.driveFiles, prev?.driveFiles);
 
   const inProof = (input.proofJ3 && typeof input.proofJ3 === "object" ? input.proofJ3 : {}) as Record<string, unknown>;
@@ -472,6 +494,7 @@ function normalizeBriefInput(
     driveUrl,
     driveFolderId,
     mediaRoles,
+    fileCategories,
     driveFiles,
     proofJ3,
     platform,
@@ -1058,6 +1081,12 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
           next.driveFiles = driveFiles;
           changed = true;
         }
+      }
+      if (brief.fileCategories && Object.prototype.hasOwnProperty.call(brief.fileCategories, fileName)) {
+        const categories = { ...brief.fileCategories };
+        delete categories[fileName];
+        next.fileCategories = categories;
+        changed = true;
       }
       if (changed) {
         const now = nowMs();
