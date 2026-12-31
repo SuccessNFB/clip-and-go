@@ -318,10 +318,10 @@ export function applyClipLook(tokens, idx = 0) {
   const cardLight = brandLum(bg) < 0.5 ? lightInk : bg;
   const inkOnDark = readableInk(cardDark, lightInk);
   const inkOnLight = readableInk(cardLight, darkInk);
-  const accentIsLight = brandLum(accent) > 0.45;
 
   // Titre : carte sombre (0), sans carte avec ombre (1), carte accent (2).
   const titleLook = n % 3;
+  let titleBg = cardDark;
   if (titleLook === 1) {
     Object.assign(tok, {
       titleCard: null,
@@ -331,6 +331,7 @@ export function applyClipLook(tokens, idx = 0) {
       titleCardShadow: "none",
       titleRotate: 0,
     });
+    titleBg = cardDark;
   } else if (titleLook === 2) {
     Object.assign(tok, {
       titleCard: accent,
@@ -340,6 +341,7 @@ export function applyClipLook(tokens, idx = 0) {
       titleCardShadow: "0 18px 44px rgba(0,0,0,.30)",
       titleRotate: Number(tok.titleRotate) || -0.6,
     });
+    titleBg = accent;
   } else {
     Object.assign(tok, {
       titleCard: cardDark,
@@ -350,9 +352,12 @@ export function applyClipLook(tokens, idx = 0) {
       titleRotate: Number(tok.titleRotate) || 0,
     });
   }
+  // Le mot surligné du titre est calculé contre SA carte (jamais la même couleur que le fond).
+  tok.titleHl = highlightOn(titleBg, accent);
 
   // Sous-titres : carte sombre (0), texte net sans carte (1), carte accent (2), carte claire (3).
   const capLook = n % 4;
+  let capBg = cardDark;
   if (capLook === 1) {
     Object.assign(tok, {
       capCard: null,
@@ -361,10 +366,10 @@ export function applyClipLook(tokens, idx = 0) {
       capShadow: false,
       activeBg: accent,
       activeText: onAccent,
-      hl: accent,
       capBorder: null,
       capCardShadow: "none",
     });
+    capBg = cardDark;
   } else if (capLook === 2) {
     Object.assign(tok, {
       capCard: accent,
@@ -375,8 +380,8 @@ export function applyClipLook(tokens, idx = 0) {
       activeText: inkOnDark,
       capBorder: null,
       capCardShadow: "0 12px 32px rgba(0,0,0,.28)",
-      hl: accentIsLight ? darkInk : lightInk,
     });
+    capBg = accent;
   } else if (capLook === 3) {
     Object.assign(tok, {
       capCard: cardLight,
@@ -387,20 +392,21 @@ export function applyClipLook(tokens, idx = 0) {
       activeText: onAccent,
       capBorder: null,
       capCardShadow: "0 12px 32px rgba(0,0,0,.32)",
-      hl: accent,
     });
+    capBg = cardLight;
   } else {
     Object.assign(tok, {
       capCard: cardDark,
-      capInk: readableInk(cardDark, lightInk),
+      capInk: inkOnDark,
       capStroke: null,
       capShadow: false,
       activeBg: accent,
       activeText: onAccent,
       capBorder: null,
-      hl: accent,
     });
   }
+  // Mot-clé des sous-titres calculé contre SA carte (lisible aussi sur carte claire ou accent).
+  tok.capHl = highlightOn(capBg, accent);
   tok.decorVariant = n % 3;
   return tok;
 }
@@ -537,17 +543,31 @@ function srgbLum(hex) {
 }
 
 /** Choisit entre noir doux et blanc le texte le plus lisible sur un fond donné (contraste WCAG). */
+/** Rapport de contraste WCAG entre deux couleurs hexadécimales. */
+export function contrastRatio(a, b) {
+  const ca = brandHex(a);
+  const cb = brandHex(b);
+  if (!ca || !cb) return 1;
+  const la = srgbLum(ca);
+  const lb = srgbLum(cb);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** Couleur d'un mot-clé lisible sur un fond : l'accent s'il contraste assez (≥ 3:1), sinon encre lisible. */
+function highlightOn(bgHex, accent) {
+  const bg = brandHex(bgHex) || "#141210";
+  const acc = brandHex(accent);
+  if (acc && contrastRatio(acc, bg) >= 3) return acc;
+  return readableInk(bg);
+}
+
 function readableInk(bgHex, prefer = "") {
   const bg = brandHex(bgHex) || "#12100e";
   const dark = "#111111";
   const light = "#f7f5ef";
-  const ratio = (a, b) => {
-    const la = srgbLum(a), lb = srgbLum(b);
-    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
-  };
   const pref = brandHex(prefer);
   const cands = [pref, dark, light].filter(Boolean);
-  return cands.sort((a, b) => ratio(b, bg) - ratio(a, bg))[0] || light;
+  return cands.sort((a, b) => contrastRatio(b, bg) - contrastRatio(a, bg))[0] || light;
 }
 
 /**
@@ -904,13 +924,19 @@ const SEMANTIC_GROUPS = [
   ["shopping", "achat", "achats", "magasin", "boutique", "colis", "livraison", "carton", "commande"],
 ];
 
-/** Minuscules, sans accents, pluriel simple retiré : « chantiers » et « chantier » se rejoignent. */
-function normalizeBrollToken(t) {
-  const s = String(t || "")
+/** Minuscules sans accents (avant toute autre normalisation). */
+function stripBrollToken(t) {
+  return String(t || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
-  return s.length >= 5 && /[sx]$/.test(s) ? s.slice(0, -1) : s;
+}
+/** Pluriel simple retiré jeton par jeton : « chantiers » et « chantier » se rejoignent. */
+function singularBrollToken(t) {
+  return t.length >= 5 && /[sx]$/.test(t) ? t.slice(0, -1) : t;
+}
+function normalizeBrollToken(t) {
+  return singularBrollToken(stripBrollToken(t));
 }
 const SEMANTIC_GROUPS_NORM = SEMANTIC_GROUPS.map((g) => g.map(normalizeBrollToken));
 const SEMANTIC_ALL_NORM = new Set(SEMANTIC_GROUPS_NORM.flat());
@@ -934,12 +960,22 @@ const BROLL_STOP = new Set([
   "debut", "milieu", "voila", "oui", "salut", "bonjour", "merci",
 ]);
 
+// Tokenisation unique (nom de fichier, texte du clip, parole mot par mot) : minuscules sans
+// accents, mots courants écartés AVANT le pluriel (« cours » ne devient pas « cour »), puis
+// pluriel simple retiré et filtres de longueur / vocabulaire.
 function brollTokensFrom(text) {
-  return normalizeBrollToken(text)
+  return stripBrollToken(text)
     .replace(/\.[a-z0-9]{2,5}$/i, "")
     .split(/[^a-z0-9]+/)
     .map((t) => t.trim())
-    .filter((t) => t.length >= 2 && !/^\d+$/.test(t) && !BROLL_STOP.has(t) && (t.length >= 4 || SEMANTIC_ALL_NORM.has(t)));
+    .filter((raw) => {
+      if (raw.length < 2 || /^\d+$/.test(raw)) return false;
+      if (BROLL_STOP.has(raw)) return false;
+      const sing = singularBrollToken(raw);
+      if (sing !== raw && BROLL_STOP.has(sing)) return false;
+      return raw.length >= 4 || SEMANTIC_ALL_NORM.has(raw) || SEMANTIC_ALL_NORM.has(sing);
+    })
+    .map((raw) => singularBrollToken(raw));
 }
 
 function brollNameTokens(name) {
@@ -1002,8 +1038,9 @@ export function rankBrollFiles(clipText, files) {
 /**
  * Fenêtres de B-roll d'un clip.
  * Mode pertinent (context.relevantOnly = true, utilisé par le worker) : seuls les B-rolls dont le nom
- * partage un mot-clé avec le texte du clip sont retenus (aucun B-roll au hasard), coupes courtes
- * (1,4 à 1,9 s) alignées sur un début de mot, avec fondu alpha.
+ * partage un mot (ou un synonyme proche) avec un mot RÉELLEMENT PRONONCÉ dans le clip sont
+ * retenus ; chaque plan de 2,4 à 6 s arrive 0,25 s avant ce mot, avec fondu alpha. Si le mot
+ * n'est pas dit, aucun B-roll n'est posé (jamais d'image au hasard).
  * Sans contexte de pertinence, l'ancienne rotation d'index est conservée (compatibilité).
  */
 /**
@@ -1011,7 +1048,7 @@ export function rankBrollFiles(clipText, files) {
  * Le style appris fournit la longueur des plans, la cadence des coupes, la 1re coupe et la
  * densité de texte ; sans style, on retombe sur les réglages par défaut.
  */
-export function buildBrollContext({ clipText = "", words = [], styleProfile = null, maxBrollLen = null, extraBrolls = 0 } = {}) {
+export function buildBrollContext({ clipText = "", words = [], styleProfile = null, maxBrollLen = null, extraBrolls = 0, brollShift = 0 } = {}) {
   const pacing = referencePacing(styleProfile);
   const shotLen = Number(styleProfile?.shotLengthSec);
   // B-rolls longs et lisibles : 2,4 à 6 s (4,2 s par défaut). Un plan court ne sert plus de B-roll.
@@ -1031,6 +1068,8 @@ export function buildBrollContext({ clipText = "", words = [], styleProfile = nu
     textDensity: pacing.textDensity,
     // DA Lemo-Opuscar : quelques plans B-roll supplémentaires quand le pool pertinent existe.
     maxBrolls: Math.max(1, Math.min(4, (Number(pacing.maxBrolls) || 1) + Math.max(0, Number(extraBrolls) || 0))),
+    // Retouche « Changer un B-roll » : écarte le choix naturel pour proposer un autre B-roll pertinent.
+    brollShift: Math.max(0, Math.trunc(Number(brollShift) || 0)),
   };
 }
 
@@ -1070,7 +1109,12 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
     if (!ranked.length) return [];
     // Rotation entre clips : le 2e clip commence par le 2e meilleur B-roll pertinent.
     const rot = base % ranked.length;
-    const ordered = [...ranked.slice(rot), ...ranked.slice(0, rot)];
+    let ordered = [...ranked.slice(rot), ...ranked.slice(0, rot)];
+    const shift = Math.max(0, Math.trunc(Number(context.brollShift) || 0));
+    if (shift > 0 && ordered.length > 1) {
+      // « Changer un B-roll » : on retire le choix naturel pour qu'un autre B-roll pertinent soit posé.
+      ordered = ordered.slice(Math.min(shift, ordered.length - 1));
+    }
     const pacing = referencePacing({
       cutsPerMin: context.cutsPerMin,
       firstCutSec: context.firstCutSec,
@@ -1595,6 +1639,8 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
   const keyFamily = keyMeta.stack;
   const keyWeight = tok.keyWeight ?? keyMeta.weight;
   const keyScale = tok.keyScale ?? 1.14;
+  const titleHl = tok.titleHl || tok.hl;
+  const capHl = tok.capHl || tok.hl;
   const titleInnerCss = `#titleInner{font-family:${titleFamily};font-weight:${titleWeight};font-size:${titleSize}px;line-height:.98;text-align:center;color:${tok.titleText};letter-spacing:${titleTracking}px;${titleUpper}${titleShadowCss}${titleSkewCss}}`;
   const hookFlashCss = `#hookFlash{position:absolute;top:0;left:0;right:0;height:18px;background:${tok.hl};z-index:40;transform-origin:left center;pointer-events:none;opacity:0;box-shadow:0 0 42px ${tok.hl};}`;
   const barW = tok.barW ?? (sid === "street" ? 232 : 152);
@@ -1656,12 +1702,12 @@ ${hookFlashCss}
 ${titleCardCss}
 ${titleInnerCss}
 #titleInner .tl{display:block;}
-#titleInner .hl{color:${tok.hl};font-family:${keyFamily};font-weight:${keyWeight};font-size:${keyScale}em;}
+#titleInner .hl{color:${titleHl};font-family:${keyFamily};font-weight:${keyWeight};font-size:${keyScale}em;}
 ${barCss}
 #capWrap{position:absolute;left:0;right:0;bottom:${captionsBottom}px;display:flex;justify-content:center;padding:0 40px;z-index:35;opacity:0;}
 #capBox{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;${capBoxFontCss}font-size:84px;line-height:1.02;text-align:center;${capMeta.uppercase ? "text-transform:uppercase;" : ""}max-width:1000px;${capCardCss}}
 #capBox .w{display:inline-block;color:${capInk};${capStrokeCss}${capTextShadowCss}padding:4px 10px 8px;margin:2px 3px;transform-origin:50% 60%;will-change:transform;border-radius:${capWordRadius}px;}
-#capBox .w.key{font-family:${keyFamily};font-weight:${keyWeight};color:${tok.hl};font-size:1.07em;}
+#capBox .w.key{font-family:${keyFamily};font-weight:${keyWeight};color:${capHl};font-size:1.07em;}
 #capBox .w.on{background:${tok.activeBg};color:${tok.activeText};-webkit-text-stroke:0px transparent;text-shadow:none;box-shadow:${tok.capActiveShadow === "none" ? "none" : (tok.capActiveShadow ?? "0 10px 0 rgba(0,0,0,.3)")};padding:4px 18px 8px;}
 #safe{display:none;}
 ${deco ? deco.css : ""}
@@ -2000,12 +2046,10 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
     styleProfile,
     extraBrolls: daLayer && Number(daLayer.extraBrolls) > 0 ? Number(daLayer.extraBrolls) : 0,
   });
-  const brollWindows = buildBrollWindows(
-    speechDuration,
-    idx + Math.trunc(Number(brollShift) || 0),
-    brollPool,
-    brollContext,
-  );
+  const brollWindows = buildBrollWindows(speechDuration, idx, brollPool, {
+    ...brollContext,
+    brollShift: Math.max(0, Math.trunc(Number(brollShift) || 0)),
+  });
   const pacing = referencePacing(styleProfile);
   const { layout, width: baseW, height: baseH } = await prepareBaseClip({ source, meta, start, end, out: base, log, broll: brollWindows });
 

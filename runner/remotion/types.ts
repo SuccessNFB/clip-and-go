@@ -22,6 +22,10 @@ export interface ThemeTokens {
   titleText: string;
   titleCard: string | null;
   hl: string;
+  /** Couleur du mot surligné du titre, calculée contre la carte du titre. */
+  titleHl?: string;
+  /** Couleur des mots-clés des sous-titres, calculée contre la carte des sous-titres. */
+  capHl?: string;
   activeBg: string;
   activeText: string;
   bar: string | null;

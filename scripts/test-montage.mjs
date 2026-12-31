@@ -26,6 +26,7 @@ import {
   buildBrollWindows,
   resolveReferenceTokens,
   applyClipLook,
+  contrastRatio,
   buildCaptionGroups,
   mergeCaptionWords,
   buildCompositionHtml,
@@ -388,6 +389,12 @@ await check("B-rolls : image calée sur le mot réellement dit, noms opaques et 
   assert.ok(ranked.length >= 1);
   assert.equal(ranked[0].file.name, "broll_chantier_beton.mp4");
   assert.equal(ranked.some((x) => x.file.name === "avant-2.mov"), false, "un mot courant (« avant ») ne déclenche aucun B-roll");
+  // Mots courants au pluriel apparent (« cours », « toujours ») : écartés avant le pluriel.
+  assert.equal(rankBrollFiles("le cours de la chose", [{ path: "/b/x.mov", name: "bryan-en-cours.mov", meta: { duration: 8 } }]).length, 0);
+  assert.equal(rankBrollFiles("on parle de toujours", [{ path: "/b/t.mp4", name: "toujours.mp4", meta: { duration: 8 } }]).length, 0);
+  // Pluriel dans le nom du fichier rapproché du singulier dit.
+  const pluralFile = [{ path: "/b/ch.mp4", name: "broll_chantiers_beton.mp4", meta: { duration: 8 } }];
+  assert.equal(rankBrollFiles("le chantier avance", pluralFile).length, 1, "pluriel du nom rapproché du singulier");
   // Un simple préfixe ou un mot hors sujet ne suffit plus : pertinence stricte (score >= 2).
   assert.equal(rankBrollFiles("On parle de chantiers lointains.", files).some((x) => x.file.name === "broll_cuisine_chef.mp4"), false);
   const words = [
@@ -396,6 +403,20 @@ await check("B-rolls : image calée sur le mot réellement dit, noms opaques et 
     { w: "avant", s: 2.0, e: 2.3 }, { w: "la", s: 2.4, e: 2.5 }, { w: "pluie", s: 2.6, e: 3.0 },
     ...Array.from({ length: 20 }, (_, i) => ({ w: "mot", s: 4 + i * 1.05, e: 4.4 + i * 1.05 })),
   ];
+  const coursWins = buildBrollWindows(
+    26,
+    0,
+    [{ path: "/b/x.mov", name: "bryan-en-cours.mov", meta: { duration: 8 } }],
+    { relevantOnly: true, clipText: "le cours", words: [{ w: "cours", s: 1.2, e: 1.5 }, ...words] },
+  );
+  assert.equal(coursWins.length, 0, "« cours » ne déclenche pas bryan-en-cours.mov");
+  const pluralWins = buildBrollWindows(26, 0, pluralFile, {
+    relevantOnly: true,
+    clipText: "le chantier avance",
+    words: [{ w: "chantier", s: 2, e: 2.4 }, ...words],
+  });
+  assert.equal(pluralWins.length, 1, "fenêtre posée sur « chantier » dit, B-roll au pluriel");
+  assert.equal(pluralWins[0].name, "broll_chantiers_beton.mp4");
   const wins = buildBrollWindows(26, 0, files, {
     relevantOnly: true,
     clipText: "On coule le béton du chantier avant la pluie.",
@@ -656,6 +677,11 @@ await check("B-rolls calés sur le rythme : firstCutSec, cutsPerMin et densité"
     buildBrollContext({ clipText: "cuisine du chef", words: onlyCuisine }),
   );
   assert.ok(oneBest.length >= 1 && oneBest.every((w) => w.name === "broll_cuisine_chef.mp4"), "seul le B-roll du mot dit est posé");
+  // « Changer un B-roll » (retouche) : le décalage écarte le choix naturel et pose un autre B-roll pertinent.
+  const shifted = buildBrollWindows(26, 0, files, { ...buildBrollContext({ clipText: text, words }), brollShift: 1 });
+  assert.ok(shifted.length >= 1, "B-roll suivant disponible");
+  assert.ok(shifted.every((w) => w.name !== defaultWins[0].name), "« Changer un B-roll » propose un autre B-roll pertinent");
+  assert.ok(shifted.every((w) => files.some((f) => f.name === w.name && f.path === w.path)), "toujours un fichier du pool");
 });
 
 await check("look des clips : présentation différente d'un clip à l'autre, palette de marque conservée", () => {
@@ -675,9 +701,25 @@ await check("look des clips : présentation différente d'un clip à l'autre, pa
   }
   // Déterministe : un clip retouché garde exactement le même look.
   assert.deepEqual(applyClipLook(base, 3), applyClipLook(base, 3));
-  // Contraste : le texte reste lisible sur chaque carte (encre claire sur carte sombre, sombre sur carte claire).
-  for (const t of looks) {
-    assert.ok(t.capInk && t.titleText && t.capCard !== undefined && t.titleCard !== undefined);
+  // Contraste réel (WCAG) sur 12 clips et 3 palettes : texte et mots-clés lisibles sur chaque carte.
+  const palettes = [
+    { accent: "#ff4d2e", bg: "#101418", ink: "#f5f5f5" },
+    { accent: "#ffd23f", bg: "#141210", ink: "#f5f5f5" },
+    { accent: "#1f7a5a", bg: "#f4efe6", ink: "#15130f" },
+  ];
+  for (const colors of palettes) {
+    const baseTok = resolveReferenceTokens(null, { colors });
+    for (let i = 0; i < 12; i++) {
+      const t = applyClipLook(baseTok, i);
+      assert.ok(Boolean(t.titleHl) && Boolean(t.capHl), "couleurs de mots-clés définies");
+      const titleBg = t.titleCard || "#141210";
+      const capBg = t.capCard || "#141210";
+      assert.ok(contrastRatio(t.titleText, titleBg) >= 4.5, `titre ${i} : contraste ${contrastRatio(t.titleText, titleBg).toFixed(2)}`);
+      assert.ok(contrastRatio(t.titleHl || t.hl, titleBg) >= 3, `mot-clé du titre ${i} : contraste ${contrastRatio(t.titleHl || t.hl, titleBg).toFixed(2)}`);
+      assert.ok(contrastRatio(t.capInk, capBg) >= 4.5, `sous-titres ${i} : contraste ${contrastRatio(t.capInk, capBg).toFixed(2)}`);
+      assert.ok(contrastRatio(t.capHl || t.hl, capBg) >= 3, `mot-clé des sous-titres ${i} : contraste ${contrastRatio(t.capHl || t.hl, capBg).toFixed(2)}`);
+      assert.ok(contrastRatio(t.activeText, t.activeBg) >= 3, `mot actif ${i} : contraste ${contrastRatio(t.activeText, t.activeBg).toFixed(2)}`);
+    }
   }
 });
 

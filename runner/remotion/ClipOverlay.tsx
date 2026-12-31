@@ -529,7 +529,7 @@ const Title: React.FC<{
                     marginLeft: wi > 0 ? `${(title.fontSize * 0.23).toFixed(1)}px` : 0,
                     opacity: clamp01(p * 1.2),
                     transform: `translateY(${((1 - p) * 40).toFixed(2)}px)`,
-                    color: word.hl ? tokens.hl : tokens.titleText,
+                    color: word.hl ? tokens.titleHl || tokens.hl : tokens.titleText,
                     fontFamily: word.hl ? keyStack : undefined,
                     fontWeight: word.hl ? keyWeight : undefined,
                     fontSize: word.hl ? title.fontSize * keyScale : undefined,
@@ -680,7 +680,7 @@ const Captions: React.FC<{
               style={{
                 display: "inline-block",
                 whiteSpace: "pre",
-                color: isOn ? tokens.activeText : isKey ? tokens.hl : capInk,
+                color: isOn ? tokens.activeText : isKey ? tokens.capHl || tokens.hl : capInk,
                 fontFamily: isKey ? keyFont : undefined,
                 fontWeight: isKey ? keyWeight : undefined,
                 fontSize: isKey ? "1.07em" : undefined,
