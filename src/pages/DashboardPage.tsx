@@ -925,7 +925,7 @@ export default function DashboardPage() {
           <div className="home-auto-note">
             <span className="home-auto-text">
               <b>Mode auto</b>
-              <span className="home-auto-desc"> · Clipio choisit le projet, le style et la durée.</span>
+              <span className="home-auto-desc"> · Clipio choisit le projet et la durée.</span>
             </span>
             <button type="button" className="home-link-btn" onClick={() => setAuto(false)}>
               Régler manuellement
@@ -958,16 +958,6 @@ export default function DashboardPage() {
                   <input value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} placeholder="Nom du projet" maxLength={90} />
                 </label>
               )}
-              <label className="home-field">
-                <span>Style</span>
-                <select value={style} onChange={(e) => setStyle(e.target.value as StyleId)}>
-                  {STYLES.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
               <label className="home-field">
                 <span>Langue</span>
                 <select value={language} onChange={(e) => setLanguage(e.target.value)}>

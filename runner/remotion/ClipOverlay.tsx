@@ -324,6 +324,19 @@ const StyleAccents: React.FC<{
     );
   }
 
+  if (styleId === "ref") {
+    // Style appris sur une vidéo de référence : cadre fin et lignes d'accent, sans motif préfabriqué.
+    const lw = interpolate(enter, [0, 1], [0, 148], CLAMP);
+    return (
+      <>
+        <div style={{ position: "absolute", inset: 34, border: `2px solid ${withAlpha(tokens.accent, 0.5)}`, borderRadius: 26, opacity: enter * 0.9 }} />
+        <div style={{ position: "absolute", right: 48, top: 58, width: lw, height: 6, borderRadius: 6, background: tokens.accent, opacity: 0.95 }} />
+        <div style={{ position: "absolute", left: 48, bottom: 116, width: 8, height: lw, borderRadius: 8, background: tokens.accent, opacity: 0.9 }} />
+        {sweep}
+      </>
+    );
+  }
+
   // street : ruban de bandes obliques dans la marge droite + éclat d'accent.
   return (
     <>
@@ -373,7 +386,9 @@ const Title: React.FC<{
 }> = ({ title, tokens, styleId, layout, fps, duration }) => {
   const frame = useCurrentFrame();
   const t = frame / fps;
-  const outStart = Math.max(1.2, Math.min(duration - 0.5, Math.min(3.6, Math.max(1.9, duration * 0.34))));
+  // Le titre reste plus longtemps quand le style appris est dense en texte (lisibilité), sinon 3,6 s max.
+  const cap = styleId === "ref" ? 4.2 : 3.6;
+  const outStart = Math.max(1.2, Math.min(duration - 0.5, Math.min(cap, Math.max(1.9, duration * 0.34))));
   const exit = easeOutCubic((t - outStart) / 0.4);
   if (exit >= 1 || !title.lines.length) return null;
 
@@ -654,7 +669,16 @@ export const ClipOverlay: React.FC<OverlayProps> = (props) => {
         }}
       />
       <StyleAccents styleId={styleId} tokens={tokens} fps={fps} layout={layout} />
-      {showTitle ? <Title title={title} tokens={tokens} styleId={styleId} layout={layout} fps={fps} duration={duration} /> : null}
+      {showTitle ? (
+        <Title
+          title={title}
+          tokens={tokens}
+          styleId={styleId}
+          layout={layout}
+          fps={fps}
+          duration={Math.max(0.6, Number(props.contentDuration) || duration)}
+        />
+      ) : null}
       {showCaptions ? <Captions groups={groups} tokens={tokens} layout={layout} fps={fps} /> : null}
     </AbsoluteFill>
   );

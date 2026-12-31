@@ -29,7 +29,7 @@ import {
 import { buildAgentPlan } from "./agent";
 import { runAgentChat, runAgentStream } from "./agentChat";
 import { clearAgentMemory, getAgentMemory } from "./memory";
-import { getAgentInsights, recordAgentFeedback, recordAgentLaunch } from "./learning";
+import { getAgentInsights, insightsText, recordAgentFeedback, recordAgentLaunch } from "./learning";
 import { recopyClip } from "./copy";
 import { buildProjectAssembly } from "./assembly";
 import { planClipAssist } from "./assist";
@@ -1190,6 +1190,8 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
     append?: boolean;
     idxOffset?: number;
     brief?: Record<string, unknown> | null;
+    targetClips?: number;
+    dryRun?: boolean;
   };
   const duration = Number(body.duration || 0);
   const utterances = Array.isArray(body.utterances) ? body.utterances : [];
@@ -1199,6 +1201,9 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
     .slice(0, 40000);
   const append = body.append === true;
   const idxOffset = int(body.idxOffset, 0, 0, 100000);
+  const targetClips = int(body.targetClips, 0, 0, 50);
+  // dryRun : analyse seule (sélection globale des meilleurs moments) sans écrire ni effacer de clips.
+  const dryRun = body.dryRun === true;
   const briefRaw = body.brief && typeof body.brief === "object" ? body.brief : null;
   // Campagne stricte : le Worker relit le brief en base et force l'analyse extractive
   // (aucun appel LLM) même si le corps de la requête ne le demande pas.
@@ -1227,13 +1232,21 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
     .slice(0, 3000);
   if (!clean.length) return error("Transcription vide.", 400);
   const now = nowMs();
-  await env.DB.prepare(
-    "UPDATE projects SET status='analyzing', duration_sec=?, transcript=?, lease_until=?, updated_at=? WHERE id=?",
-  )
-    .bind(duration || null, JSON.stringify(clean.slice(0, 1500)), now + 15 * 60 * 1000, now, id)
-    .run();
+  if (!dryRun) {
+    await env.DB.prepare(
+      "UPDATE projects SET status='analyzing', duration_sec=?, transcript=?, lease_until=?, updated_at=? WHERE id=?",
+    )
+      .bind(duration || null, JSON.stringify(clean.slice(0, 1500)), now + 15 * 60 * 1000, now, id)
+      .run();
+  }
   // Seuil qualité du projet (campagnes : 90 par défaut) : seuls les clips au-dessus sont retenus.
   const qualityMin = int(project.options?.qualityMin, 0, 0, 100);
+  // Retours réels du studio (notes des lancements passés) transmis à l'analyse.
+  let performance: string | undefined;
+  try {
+    const insights = await getAgentInsights(env);
+    if (insights && insights.totalLaunches > 0) performance = insightsText(insights).slice(0, 1800);
+  } catch {}
   try {
     const { clips, source, strict: strictApplied, minScore } = await analyzeClips(env, {
       utterances: clean,
@@ -1247,8 +1260,16 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       campaign,
       strict,
       minScore: qualityMin > 0 ? qualityMin : undefined,
+      targetClips: targetClips > 0 ? targetClips : undefined,
+      performance,
     });
     const created = nowMs();
+    if (dryRun) {
+      const previewClips: Clip[] = clips.map((cl, i) =>
+        clipRowToClip(`dry_${i}`, id, idxOffset + i, cl, created + i),
+      );
+      return json({ clips: previewClips, source, strict: strictApplied, count: previewClips.length, minScore, dryRun: true });
+    }
     // Reprise multi-session : les clips déjà publiés (video_url renseignée) sont conservés ;
     // les lignes restées sans vidéo (talk interrompu avant publication) sont nettoyées.
     const stmts: D1Prepared[] = append

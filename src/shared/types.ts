@@ -372,6 +372,32 @@ export interface DriveImportResult {
   warnings?: string[];
 }
 
+/** Profil de montage appris sur une vidéo de référence (YouTube, TikTok, Shorts, Reels). */
+export interface ReferenceStyleProfile {
+  version: 1;
+  sourceUrl: string;
+  /** Toutes les vidéos de référence analysées (1 à 3). */
+  sourceUrls?: string[];
+  platform?: string;
+  durationSec: number;
+  analyzedSec: number;
+  cutCount: number;
+  cutTimes: number[];
+  cutsPerMin: number;
+  firstCutSec: number;
+  shotLengthSec: number;
+  /** 0 = plan fixe, 1 = montage très animé (différence moyenne entre images). */
+  motion: number;
+  textDensity: "low" | "medium" | "high";
+  accentHex: string;
+  bgHex: string;
+  inkHex: string;
+  avgBrightness: number;
+  avgSaturation: number;
+  notes?: string[];
+  analyzedAt: string;
+}
+
 export interface CampaignBrief {
   version: number;
   slug: string;
@@ -414,6 +440,10 @@ export interface CampaignBrief {
   maxDur: number;
   sfx: boolean;
   cutSilences: boolean;
+  /** Vidéos de référence (YouTube, TikTok, Shorts, Reels) dont le style de montage est appris. */
+  referenceUrls?: string[];
+  /** Dernier style appris sur une référence, appliqué au rendu à la place des styles préfaits. */
+  referenceStyle?: ReferenceStyleProfile | null;
   /** Fichier audio du dossier raw/ à mixer en fond (ex. « ambiance.mp3 »), ou "". */
   music: string;
   /** Plusieurs musiques importées du Drive : une musique différente est mixée à chaque clip. */
@@ -489,6 +519,8 @@ export interface CampaignBriefInput {
   cutSilences?: boolean;
   music?: string;
   musics?: string[];
+  /** Liens de vidéos de référence (3 maximum) pour apprendre le montage. */
+  referenceUrls?: string[];
   options?: Partial<BriefOverlayOptions>;
   brandKit?: BrandKit | null;
 }
@@ -839,6 +871,10 @@ export interface CampaignGenerateOptions {
   auto?: boolean;
   /** "Changer de style" : refait tous les talks, même ceux qui ont déjà leurs clips. */
   regenerateAll?: boolean;
+  /** Nombre de meilleurs clips à produire (1 à 50, 10 par défaut en mode rapide). */
+  targetClips?: number;
+  /** Traitement par lot rapide : analyse des meilleurs moments puis rendu parallèle (10 clips en quelques minutes). */
+  fastBatch?: boolean;
 }
 
 /** État conservé entre les tours de la conversation avec Clipio. */

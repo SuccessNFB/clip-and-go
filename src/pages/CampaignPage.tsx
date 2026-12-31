@@ -392,6 +392,8 @@ export default function CampaignPage() {
         language: gen.language,
         minDur: dur.min,
         maxDur: dur.max,
+        targetClips: 10,
+        fastBatch: true,
       });
       const detailMsg = res.dispatch?.detail || "";
       const styleLabel = STYLES.find((s) => s.id === gen.style)?.name || gen.style;
@@ -509,7 +511,11 @@ export default function CampaignPage() {
   const campaignEmpty = campaignEmptyThreshold({ status: c.status, generations: genList, latest: generation });
   const st = campaignEmpty ? { label: "Aucun clip retenu", cls: "pill-warn" } : STATUS_LABEL[c.status] || STATUS_LABEL.draft;
   const g: GenSettings = gen ?? genFromBrief(c.brief);
-  const styleName = STYLES.find((s) => s.id === g.style)?.name || g.style;
+  const refStyle = c.brief.referenceStyle || null;
+  const refUrls = Array.isArray(c.brief.referenceUrls) ? c.brief.referenceUrls : [];
+  const styleSummary = refStyle
+    ? `${refStyle.cutsPerMin} coupes/min · accent ${refStyle.accentHex}`
+    : "Style appris sur tes références";
   const engName = engineLabel(g.engine);
   const mediaCount = rawVideos.length;
   const hasMusic = form.music.trim().length > 0;
@@ -528,8 +534,8 @@ export default function CampaignPage() {
             </span>
           </h1>
           <p className="ax-sub">
-            Vidéos, logos et briefs réunis dans ce projet privé. Choisissez le style et les réglages ci-dessous, puis
-            lancez « Créer les clips » : tous les passages viraux sont clippés.
+            Vidéos, logos et briefs réunis dans ce projet privé. Ajoutez une ou plusieurs vidéos de référence dans le
+            brief, puis lancez « Créer les clips » : les 10 meilleurs moments sortent en quelques minutes.
           </p>
         </div>
         <div className="ax-hero-actions">
@@ -548,7 +554,7 @@ export default function CampaignPage() {
           <div>
             <h2>Créer les clips</h2>
             <p>
-              Tous les passages viraux détectés sont clippés • Style « {styleName} » • {engName} •{" "}
+              10 meilleurs clips • {refStyle ? "style appris sur ta référence" : refUrls.length ? "style de référence analysé au lancement" : "montage sobre par défaut"} • {engName} •{" "}
               {hasMusic ? `musique du projet (${form.music.trim()})` : "sans musique, pour ajouter le son tendance dans TikTok"}.
             </p>
           </div>
@@ -564,20 +570,19 @@ export default function CampaignPage() {
         </div>
 
         <div className="cf-gen-settings">
-          <label className="field">
+          <div className="field">
             <span>Style visuel</span>
-            <select
-              value={g.style}
-              disabled={genActive}
-              onChange={(e) => setGen((prev) => ({ ...(prev ?? g), style: e.target.value as StyleId }))}
-            >
-              {STYLES.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} : {s.description.split(".")[0]}
-                </option>
-              ))}
-            </select>
-          </label>
+            <div className="cf-ref-current">
+              <b>{refStyle ? "Style appris" : "Sur mesure"}</b>
+              <small>
+                {refStyle
+                  ? `${refStyle.cutsPerMin} coupes/min, plan médian ${refStyle.shotLengthSec} s, accent ${refStyle.accentHex}`
+                  : refUrls.length
+                    ? `${refUrls.length} vidéo(s) de référence à analyser au lancement`
+                    : "Ajoute des vidéos de référence dans le brief (styles préfaits supprimés)"}
+              </small>
+            </div>
+          </div>
           <label className="field">
             <span>Plateforme cible</span>
             <select
@@ -636,9 +641,33 @@ export default function CampaignPage() {
           </label>
         </div>
 
+        {(refUrls.length > 0 || refStyle) && (
+          <div className="cf-ref-box">
+            <b>
+              <Icon name="sparkles" size={14} /> {refStyle ? "Montage appris sur ta référence" : "Référence prête à être analysée"}
+            </b>
+            {refStyle?.notes?.length ? (
+              <ul>
+                {refStyle.notes.map((note, i) => (
+                  <li key={i}>{note}</li>
+                ))}
+              </ul>
+            ) : (
+              <p>Le rythme, la palette et le mouvement seront mesurés au lancement de la création, puis réutilisés.</p>
+            )}
+            <div className="cf-ref-links">
+              {refUrls.map((u) => (
+                <a key={u} href={u} target="_blank" rel="noreferrer noopener" className="link-inline">
+                  {u.replace(/^https:\/\/(www\.)?/, "").slice(0, 52)}
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="cf-badges">
           <span className="cf-badge">
-            <Icon name="sparkles" size={13} /> {styleName}
+            <Icon name="sparkles" size={13} /> {styleSummary}
           </span>
           <span className="cf-badge">
             <Icon name="bolt" size={13} /> {engName}
@@ -774,7 +803,7 @@ export default function CampaignPage() {
             <small className="field-hint">Ajoutez au moins une vidéo dans le projet pour créer les clips.</small>
           ) : (
             <small className="field-hint">
-              {rawVideos.length} vidéo(s) · tous les passages viraux · style modifiable à volonté après le rendu
+              {rawVideos.length} vidéo(s) · 10 meilleurs clips · rendu parallèle 1080×1920 · CTA et B-rolls pertinents
             </small>
           )}
         </div>
@@ -914,6 +943,19 @@ export default function CampaignPage() {
               logoBusy={busy === "logo"}
               onClearLogo={() => void clearLogo()}
             />
+            {detail.campaign.brief.referenceStyle && (
+              <div className="cf-ref-box">
+                <b>
+                  <Icon name="sparkles" size={14} /> Style appris enregistré
+                </b>
+                <ul>
+                  {(detail.campaign.brief.referenceStyle.notes || []).map((note, i) => (
+                    <li key={i}>{note}</li>
+                  ))}
+                </ul>
+                <small>Relance « Créer les clips » pour l'appliquer. Modifier les liens relance l'analyse.</small>
+              </div>
+            )}
             <div className="cf-save">
               <button type="submit" className="btn btn-primary" disabled={!dirty || saving}>
                 <Icon name="check" size={16} /> {saving ? "Enregistrement…" : "Enregistrer le brief"}

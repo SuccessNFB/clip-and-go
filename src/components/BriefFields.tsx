@@ -45,6 +45,8 @@ export interface BriefForm {
   sfx: boolean;
   cutSilences: boolean;
   music: string;
+  /** Liens de vidéos de référence (un par ligne, 3 max) pour apprendre le style de montage. */
+  referenceUrls: string;
 }
 
 export const DEFAULT_BRIEF_FORM: BriefForm = {
@@ -63,6 +65,7 @@ export const DEFAULT_BRIEF_FORM: BriefForm = {
   sfx: true,
   cutSilences: true,
   music: "",
+  referenceUrls: "",
 };
 
 export function splitList(v: string): string[] {
@@ -90,6 +93,7 @@ export function briefToForm(brief: CampaignBrief): BriefForm {
     sfx: brief.sfx !== false,
     cutSilences: brief.cutSilences !== false,
     music: brief.music || "",
+    referenceUrls: (brief.referenceUrls || []).join("\n"),
   };
 }
 
@@ -112,6 +116,7 @@ export function formToBriefInput(form: BriefForm): CampaignBriefInput {
     sfx: form.sfx,
     cutSilences: form.cutSilences,
     music: form.music.trim(),
+    referenceUrls: splitList(form.referenceUrls),
   };
 }
 
@@ -269,10 +274,27 @@ export default function BriefFields({
           </label>
           <label className="check-line">
             <input type="checkbox" checked={form.sfx} onChange={(e) => onChange({ sfx: e.target.checked })} />
-            Effets sonores discrets (whoosh, pop)
+            Effets sonores contextuels et discrets (whoosh, pop, tick, riser, impact)
           </label>
         </div>
       </div>
+
+      <h3 className="bf-sub">Style de montage appris sur tes références</h3>
+      <label className="field">
+        <span>Vidéos de référence (YouTube, TikTok, Shorts, Reels ou Facebook, 3 max)</span>
+        <textarea
+          rows={3}
+          value={form.referenceUrls}
+          onChange={(e) => onChange({ referenceUrls: e.target.value })}
+          placeholder={"https://www.youtube.com/shorts/...\nhttps://www.tiktok.com/@compte/video/..."}
+          maxLength={1800}
+        />
+      </label>
+      <p className="field-hint">
+        Clipio analyse la vidéo au lancement de la création : rythme des coupes, durée des plans, palette, mouvement.
+        Le montage appris s'applique ensuite à tous les clips. Aucun style préfait n'est imposé.
+      </p>
+      <div className="brief-fields-end" hidden aria-hidden="true" />
     </div>
   );
 }

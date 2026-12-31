@@ -847,6 +847,95 @@ function clipSentence(text, max) {
   return `${base}\u2026`;
 }
 
+// src/worker/copyRules.ts
+var ANTI_SLOP_COPY_RULES = `COPY RULES (anti-slop, apply to every visible word):
+- Write like one person talking to another: short sentences, simple verbs, concrete words. No marketing voice.
+- BANNED: em dashes (\u2014), en dashes used as punctuation, quotes around the hook, AI clich\xE9s ("in a world where", "it's not just X, it's Y", "game-changer", "unlock your potential", "dive in", "la v\xE9rit\xE9 que personne ne te dit", "ce que personne ne te dit", "dans un monde o\xF9", "voici pourquoi", "il faut absolument", "il est important de noter", "lib\xE8re tout ton potentiel", "r\xE9volutionnaire", "change la donne"), empty superlatives, fake intimacy, stacked rhetorical questions, ALL CAPS shouting, emoji spam, generic hashtag walls (#viral #fyp #pourtoi piled up).
+- Never invent facts, numbers, names, promises or quotes: everything comes from the transcript.
+- The on-screen hook is one complete, specific sentence (max 55 characters). Prefer a bold direct statement, a concrete curiosity gap, a relatable callout or a first-person/job opener. Avoid generic questions ("Tu savais que\u2026?", "Et si je te disais\u2026?") and hollow teasers ("Tu ne vas pas croire\u2026").
+- The title says the strongest concrete idea in 60 characters max, no final period, no quotes, no hashtags.
+- The description adds useful context in 1 or 2 sentences (120 to 220 characters). Do not repeat the hook word for word.
+- The caption is ready to post: 1 or 2 short lines, no clich\xE9 CTA. End on the lesson, the result or the payoff.
+- Hashtags: 3 to 5 lowercase tags specific to the topic of the clip; keep mandatory campaign hashtags. No generic filler tags.
+- Never wrap a sentence in quotation marks and never add a separate "quote" field.`;
+var AI_TELLS = [
+  /\s*[—–]\s*/g,
+  /["“”«»]/g,
+  /\b(?:dans un monde o[uù]|il est important de noter|il convient de noter|il faut absolument|voici pourquoi|lib[eè]re tout ton potentiel|change la donne|r[eé]volutionnaire|game[- ]?changer|en fait,? la v[eé]rit[eé] c'est que|et ce n'est pas tout)\b[,.:!?]?/gi,
+  /\b(?:in a world where|it'?s not just [^,.]+, it'?s|game[- ]?changer|unlock your potential|dive right in)\b[,.:!?]?/gi
+];
+function stripAiTells(input) {
+  let s = String(input ?? "").replace(/\r/g, "").replace(/\u00a0/g, " ");
+  for (const re of AI_TELLS) s = s.replace(re, (m) => m.includes(" ") && /[a-zà-ÿ]/i.test(m) ? " " : " ");
+  s = s.replace(/\s+/g, " ").replace(/\s+([,.!?;:])/g, "$1").replace(/([.!?])\1+/g, "$1").replace(/^[\s,;:.\-–—]+/, "").trim();
+  return s;
+}
+function stripSpokenFillers(input) {
+  let s = String(input ?? "");
+  s = s.replace(/(^|[\s,;.!?])(?:euh+|heu+|hum+|hmm+|bah|ben)(?=[\s,;.!?]|$)/gi, "$1");
+  s = s.replace(/\bgenre\s+(?=[\wàâäéèêëîïôöùûüç])/gi, "");
+  s = s.replace(/\b(?:tu vois|vous voyez|en fait)\b[,\s]*/gi, "");
+  s = s.replace(/\s+/g, " ").replace(/\s+([,.!?;:])/g, "$1").replace(/([,.!?;:])(?=[^\s\d])/g, "$1 ").trim();
+  return s;
+}
+function polishTitle(input, max = 60) {
+  let s = stripAiTells(input).replace(/[.!?…]+$/g, "").trim();
+  if (!s) return "";
+  if (s.length > max) {
+    const cut = s.slice(0, max);
+    const sp = cut.lastIndexOf(" ");
+    s = (sp > max * 0.55 ? cut.slice(0, sp) : cut).replace(/[\s,;:.\-]+$/g, "");
+  }
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function polishHook(input, max = 90) {
+  let s = stripAiTells(input).replace(/^[«»"']+|[«»"']+$/g, "").trim();
+  if (!s) return "";
+  if (s.length > max) {
+    const cut = s.slice(0, max);
+    const end = Math.max(cut.lastIndexOf("."), cut.lastIndexOf("!"), cut.lastIndexOf("?"), cut.lastIndexOf(","));
+    s = end > max * 0.5 ? cut.slice(0, end + 1).trim() : `${cut.slice(0, cut.lastIndexOf(" ")).trim()}`;
+  }
+  s = s.replace(/[,\s]+$/g, "").trim();
+  if (!/[.!?]$/.test(s)) s += ".";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function polishProse(input, max = 240) {
+  let s = stripAiTells(input).replace(/\n{3,}/g, "\n\n").replace(/ *\n */g, "\n").trim();
+  if (s.length > max) {
+    const cut = s.slice(0, max);
+    const sp = Math.max(cut.lastIndexOf(" "), cut.lastIndexOf("\n"));
+    s = (sp > max * 0.6 ? cut.slice(0, sp) : cut).replace(/[\s,;:.\-]+$/g, "");
+    if (!/[.!?]$/.test(s)) s += ".";
+  }
+  return s;
+}
+var GENERIC_TAG = /^#(viral|fyp|foryou|pourtoi|tiktok|reels|shorts|explore|trending|vues|follow|like|instagram|youtube)$/i;
+function cleanTopicHashtags(list2, max = 5) {
+  const out = [];
+  const add = (raw) => {
+    const t = raw.trim().replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
+    if (!t || t.length > 28) return;
+    const tag = `#${t}`;
+    if (!out.some((x) => x.toLowerCase() === tag.toLowerCase())) out.push(tag);
+  };
+  const items = Array.isArray(list2) ? list2 : typeof list2 === "string" ? list2.split(/[\s,]+/) : [];
+  for (const item of items) if (typeof item === "string" && !GENERIC_TAG.test(`#${item.replace(/^#+/, "")}`)) add(item);
+  return out.slice(0, max);
+}
+
+// src/shared/viralEvidence.ts
+function viralPromptBlock() {
+  return `REAL PERFORMANCE DATA (public short-form studies 2026, cite these rules in your choices):
+- Hook: an on-screen written hook went with 1.79x views on the same accounts; job/role openers 3.16x; first-person stories 1.74x; list formats 2.12x; real place in first frame 2.28x (Postdom, 1,272 videos).
+- Opening a video with a question lowers engagement on all measured networks; a bold direct statement does better (Vista Social, 1.2M posts). Direct questions are only 1% of top hooks; curiosity gap 28%, bold claim 17%, relatable callout 12% (+19%), controversy -30% (Ames Create, 1,239 hooks).
+- Funny beats useful in same-channel pairs (69 vs 46); conversational "one person talking to another" hooks beat number hooks (Clipping AI, 382 pairs).
+- Pacing: median first cut at 2.6 s, median shot 2.3 s, 25 cuts/min median; 95% have sound on frame one, 84% speech within 2 s, 58% text on frame one (ShortFormKit, 167 videos). Clips with 3+ cuts per 10 s had 208,935 median views vs 35,010 under 0.5 (Sarra, 361 videos).
+- Length: videos under 15 s lose 15-25% engagement depending on network; 30-59 s performs well on TikTok; median short-form length is 37-52 s; longer clips earn more likes per view (Vista Social, ContHunt 1,500 videos, ShortFormKit).
+- End on the payoff or a concrete lesson/review, NOT with a soft "let me know in the comments" (0.61x) (Postdom).
+- Style: subtitles/caption style made no measurable difference; what matters is the moment picked, the opening line and the clarity (Clipping AI).`;
+}
+
 // src/worker/ai.ts
 var WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo";
 var LLM_PRIMARY = "@cf/openai/gpt-oss-120b";
@@ -934,9 +1023,9 @@ var PLATFORM_HASHTAGS = {
   shorts: ["#shorts", "#youtube", "#viral"]
 };
 var PLATFORM_GUIDE = {
-  tiktok: "TikTok: caption tr\xE8s courte et directe (1 \xE0 2 lignes), ton parl\xE9, question ou provocation l\xE9g\xE8re, 4 \xE0 6 hashtags dont #pourtoi ou #fyp.",
-  reels: "Instagram Reels: caption a\xE9r\xE9e (2 \xE0 3 lignes courtes), promesse de valeur claire, appel \xE0 commenter ou enregistrer, 4 \xE0 6 hashtags pertinents.",
-  shorts: "YouTube Shorts: titre riche en mots-cl\xE9s recherch\xE9s, caption qui reprend la promesse, 3 \xE0 5 hashtags dont #shorts."
+  tiktok: "TikTok: caption tr\xE8s courte (1 \xE0 2 lignes), ton parl\xE9 et direct, 3 \xE0 5 hashtags pr\xE9cis li\xE9s au sujet.",
+  reels: "Instagram Reels: caption a\xE9r\xE9e (2 lignes courtes), promesse concr\xE8te, 3 \xE0 5 hashtags pr\xE9cis.",
+  shorts: "YouTube Shorts: titre clair avec le mot-cl\xE9 principal, caption qui reprend l'id\xE9e forte, 3 \xE0 5 hashtags pr\xE9cis."
 };
 var STRONG_HOOK_RE = /\b(actually|the truth is|most people think|biggest mistake|here'?s why|the real reason|nobody tells you|secret|never|always|what if|stop\s+\w+ing|the reason|en vrai|la v[eé]rit[eé]|tout le monde pense|la plus grande erreur|voici pourquoi|le secret|personne ne|arr[eê]te|incroyable|gratuit|concr[eè]tement)\b|[?？]/i;
 var NUMERIC_RE = /(?:\d+(?:[.,]\d+)?\s*(?:%|x\b|k\b|m\b|million|milliard|billion|ans?\b|years?\b|jours?\b|days?\b|euros?\b|dollars?\b|€|\$))|(?:[$€]\s?\d)/i;
@@ -980,32 +1069,44 @@ CAMPAIGN BRIEF (written by the client in brief.json \u2014 apply it strictly):
 ${lines.join("\n")}`;
 }
 function systemPrompt(ctx) {
-  return `You are the editorial director of an elite short-form clipping studio (TikTok, Instagram Reels, YouTube Shorts). Your job: find the moments in a long video that have the HIGHEST viral potential, then write the packaging around them.
+  const limit = Math.trunc(Number(ctx.targetClips) || 0);
+  const limitRule = limit > 0 ? `Select at most the ${limit} STRONGEST distinct moments, ranked best first. Quality over quantity: fewer excellent clips is better than weak extras.` : "Select ALL DISTINCT moments with strong viral potential (there is no fixed number). No overlap between clips.";
+  const performance = ctx.performance ? `
+
+PERFORMANCE FEEDBACK FROM THIS STUDIO (real past launches and user ratings, use it to adjust selection and tone):
+${ctx.performance}` : "";
+  return `You are the editorial director of an elite short-form clipping studio (TikTok, Instagram Reels, YouTube Shorts). Your job: find the moments in a long video with the HIGHEST viral potential, then write the packaging around them.
 
 You receive a timestamped transcript. Each line looks like: [start-end] spoken text (times in seconds).
 
 SELECTION RULES (non-negotiable):
 1. Each clip must be SELF-CONTAINED. A viewer with zero context must understand it.
-2. Start exactly on the first word of a strong hook. Never open on filler or throat-clearing (so, um, well, okay, hello everyone, welcome back, bon, alors, du coup, voil\xE0, aujourd'hui on va...). Prefer an opening with: a bold claim, a question, a surprising number, a contradiction ("most people think..."), a story opening or a clear promise.
-3. End right after the payoff, punchline, conclusion or call to action. Never stop mid-idea.
-4. Use the line boundaries from the transcript. start/end are in seconds. Keep duration between ${ctx.minDur} and ${ctx.maxDur} seconds \u2014 strictly.
-5. Select ALL DISTINCT moments with strong viral potential (there is no fixed number). No overlap between clips.
-6. Ranking priority: (a) hook strength in the first 3 seconds, (b) emotional or surprising value, (c) clarity and completeness, (d) shareability / relatability, (e) concrete payoff (number, tip, result, story, lesson).
-7. Never invent facts, numbers or quotes. Everything must come from the transcript.
+2. Start exactly on the first word of a strong hook. Never open on filler or throat-clearing (so, um, well, okay, hello everyone, welcome back, bon, alors, du coup, voil\xE0, aujourd'hui on va...).
+3. END on the payoff, punchline, conclusion or concrete lesson. Never stop mid-idea and never end on a soft "let me know in the comments" style line.
+4. Use the line boundaries from the transcript. start/end are in seconds. Keep duration between ${ctx.minDur} and ${ctx.maxDur} seconds, strictly.
+5. ${limitRule}
+6. Ranking priority: (a) hook strength in the first 2-3 seconds, (b) a specific, surprising or emotional idea, (c) clarity and completeness, (d) shareability / relatability, (e) concrete payoff (number, tip, result, story, lesson).
+7. Never invent facts, numbers, quotes, names or promises. Everything must come from the transcript.
+8. The best moments come from a clear spoken idea or story. A generic greeting, small talk or a list of vague tips is weak.
+
+${viralPromptBlock()}${performance}
 
 PACKAGING RULES:
 - Write title, hook, caption, description, hashtags and reason ${langName(ctx.language)}.
-- title: scroll-stopping headline, max 60 characters, no hashtags, no quotes, no clickbait lie.
-- hook: the short on-screen opening line (max 55 characters) that teases the payoff of the clip without lying.
-- caption: ready-to-post caption. ${PLATFORM_GUIDE[ctx.platform]} Max 300 characters. Include 4 to 6 hashtags at the end.
-- description: 1 to 2 sentences summarizing the clip.
-- hashtags: 4 to 6 relevant hashtags, mix of broad and niche, each starting with #.
-- quote: the most important exact sentence from the transcript (verbatim, short).
-- scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak.
-- reason: one short sentence ${langName(ctx.language)} explaining why this clip can perform.${campaignPrompt(ctx.campaign)}
+- title: strongest concrete idea, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie.
+- hook: the on-screen opening line, one complete specific sentence, max 55 characters. Prefer a bold direct statement, a concrete curiosity gap, a relatable callout or a first-person/job opener. Avoid generic questions ("Tu savais que...?", "Et si je te disais...?") and hollow teasers.
+- caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Do not include hashtags in caption (they are listed separately).
+- description: 1 to 2 sentences adding useful context (120 to 220 characters).
+- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. No generic filler like #viral or #fyp unless the campaign brief requires it.
+- Do NOT write a quote field.
+- scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak. Favor funny, human, conversational moments over dry useful ones when both are complete.
+- reason: one short concrete sentence ${langName(ctx.language)} explaining why this clip can perform, tied to what happens in the clip (no generic "moment fort").
+- Never use em dashes (\u2014). Never put quotation marks around the hook or title.
+
+${ANTI_SLOP_COPY_RULES}${campaignPrompt(ctx.campaign)}
 
 Return ONLY valid JSON, no Markdown, with this exact shape:
-{"clips":[{"start":12.3,"end":42.9,"title":"...","hook":"...","caption":"...","description":"...","hashtags":["#..."],"quote":"...","reason":"...","scores":{"hook":9,"clarity":8,"emotion":8,"share":9,"overall":88}}]}`;
+{"clips":[{"start":12.3,"end":42.9,"title":"...","hook":"...","caption":"...","description":"...","hashtags":["#..."],"reason":"...","scores":{"hook":9,"clarity":8,"emotion":8,"share":9,"overall":88}}]}`;
 }
 function windowUtterances(utts, maxWindows = 5) {
   const totalChars = utts.reduce((n, u) => n + u.text.length, 0);
@@ -1047,7 +1148,7 @@ async function llmCandidates(env, ctx, window, want) {
   const userMsg = `Video title: ${ctx.videoTitle || "Untitled"}
 Video duration: ${clock(ctx.duration)}
 Platform: ${ctx.platform}
-Select up to ${want} strongest viral moments from this excerpt
+Select up to ${ctx.targetClips ? Math.min(want, Math.max(1, Math.trunc(Number(ctx.targetClips) || want))) : want} strongest viral moments from this excerpt
 Duration range: ${ctx.minDur}-${ctx.maxDur} seconds (hard limit)
 
 TRANSCRIPT EXCERPT:
@@ -1164,26 +1265,17 @@ function hashFromText(title, platform) {
   const uniq = Array.from(new Set(words)).slice(0, 2);
   return [...PLATFORM_HASHTAGS[platform], ...uniq.map((w) => `#${w}`)].slice(0, 5);
 }
-function cleanHashtags(input, fallbackSeed, platform) {
-  const out = [];
-  const add = (raw) => {
-    const t = raw.trim().replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
-    if (!t || t.length > 28) return;
-    const tag = `#${t}`;
-    if (!out.some((x) => x.toLowerCase() === tag.toLowerCase())) out.push(tag);
-  };
-  if (Array.isArray(input)) {
-    for (const item of input) if (typeof item === "string") add(item);
-  } else if (typeof input === "string") {
-    for (const item of input.split(/[\s,]+/)) add(item);
+function cleanLlmHashtags(input, fallbackSeed, platform) {
+  const topic = cleanTopicHashtags(input, 5);
+  if (topic.length >= 3) return topic;
+  for (const tag of cleanTopicHashtags(hashFromText(fallbackSeed, platform), 5)) {
+    if (topic.length >= 5) break;
+    if (!topic.some((t) => t.toLowerCase() === tag.toLowerCase())) topic.push(tag);
   }
-  if (out.length < 4) {
-    for (const tag of hashFromText(fallbackSeed, platform)) add(tag);
-  }
-  return out.slice(0, 6);
+  return topic.slice(0, 5);
 }
 function cleanLine(v, maxLen) {
-  let s = typeof v === "string" ? normalizeFrSpacing(v) : "";
+  let s = typeof v === "string" ? stripAiTells(normalizeFrSpacing(v)) : "";
   s = s.replace(/^["'«»“”]+|["'«»“”]+$/g, "").trim();
   if (s.length > maxLen) {
     const cut = s.slice(0, maxLen - 1);
@@ -1334,29 +1426,26 @@ function materialize(raw, timing, utts, ctx) {
   const llmOverall = num(rawScores.overall, (hook + clarity + emotion + share) * 2.5);
   const adj = hookAdjustment(opening);
   const overall = clamp(Math.round(llmOverall + adj), 35, 99);
-  const quote = cleanLine(raw.quote, 180) || firstSentence(bodyText, 140);
-  let title = cleanLine(raw.title, 62);
-  if (!title) title = firstSentence(opening || bodyText, 58);
-  let hookLine = cleanLine(raw.hook, 58);
-  if (!hookLine) hookLine = firstSentence(opening || bodyText, 55);
-  let description = cleanLine(raw.description, 220);
-  if (!description) description = firstSentence(bodyText.slice(opening.length).trim() || bodyText, 180);
-  const hashtags = cleanHashtags(raw.hashtags, `${title} ${description}`, ctx.platform);
-  let caption = typeof raw.caption === "string" ? raw.caption.replace(/\r/g, "").trim() : "";
-  caption = caption.replace(/\n{3,}/g, "\n\n").slice(0, 420);
+  const quote = "";
+  let title = polishTitle(cleanLine(raw.title, 76), 60);
+  if (!title) title = polishTitle(firstSentence(opening || bodyText, 58), 60);
+  let hookLine = polishHook(cleanLine(raw.hook, 110), 90);
+  if (!hookLine) hookLine = polishHook(firstSentence(opening || bodyText, 55), 90);
+  let description = polishProse(cleanLine(raw.description, 240), 220);
+  if (!description) description = polishProse(firstSentence(bodyText.slice(opening.length).trim() || bodyText, 180), 220);
+  const hashtags = cleanLlmHashtags(raw.hashtags, `${title} ${description} ${bodyText}`, ctx.platform);
+  let caption = typeof raw.caption === "string" ? stripAiTells(raw.caption.replace(/\r/g, "")) : "";
+  caption = caption.split(/\n+/).map((line) => line.replace(/(?:#\S+\s*)+$/g, "").trim()).filter(Boolean).join("\n\n").slice(0, 300);
   if (!caption) {
     caption = `${hookLine}
 
-${description}
-
-${hashtags.join(" ")}`.trim();
-  } else if (!hashtags.some((h) => caption.toLowerCase().includes(h.toLowerCase()))) {
-    caption = `${caption}
-
-${hashtags.join(" ")}`.trim();
+${description}`.trim();
   }
+  caption = `${caption}
+
+${hashtags.join(" ")}`.trim();
   let reason = cleanLine(raw.reason, 180);
-  if (!reason) reason = "Moment fort choisi pour son accroche et sa valeur per\xE7ue.";
+  if (!reason) reason = "Moment complet avec une id\xE9e claire et une chute utile.";
   return {
     idx: 0,
     title,
@@ -1378,7 +1467,7 @@ var VIRAL_MIN_SCORE = 66;
 function extractLabels(slice, startSec) {
   const complete = slice.filter((x) => x.kind !== "fragment");
   const near = complete.filter((x) => x.s >= startSec - 0.05 && x.s < startSec + 16);
-  const pool = (near.length ? near : complete).map((x) => formatSentence(x.text)).filter((t) => t.length >= 8);
+  const pool = (near.length ? near : complete).map((x) => formatSentence(stripSpokenFillers(x.text))).filter((t) => t.length >= 8);
   if (!pool.length) return null;
   const words = (t) => t.split(/\s+/).filter(Boolean).length;
   const short = pool.find((t) => t.length <= 60 && t.length >= 12 && words(t) >= 3);
@@ -1408,6 +1497,8 @@ function shortClause(sentence, max) {
 function makeWorkingClip(labels, s, e, text, opening, ctx) {
   const hashtags = hashFromText(`${labels.title} ${text}`, ctx.platform);
   const { score: sc, scores } = scoreExtractive(text, opening, labels, e - s);
+  const dur = Math.round((e - s) * 10) / 10;
+  const reasonCore = /\d/.test(labels.hook) ? "Chiffre concret d\xE8s l'accroche" : CALLOUT_RE.test(labels.hook) ? "Callout direct qui interpelle d\xE8s la premi\xE8re phrase" : STRONG_HOOK_RE.test(labels.hook) ? "Affirmation forte d\xE8s la premi\xE8re phrase" : "Id\xE9e compl\xE8te et claire d\xE8s l'ouverture";
   return {
     idx: 0,
     title: labels.title,
@@ -1420,7 +1511,7 @@ ${hashtags.join(" ")}`,
     description: labels.description,
     hashtags,
     quote: labels.quote,
-    reason: "S\xE9lection automatique : accroche, chiffres ou question forte dans les premi\xE8res secondes.",
+    reason: `${reasonCore}, clip de ${dur} s qui se termine sur une conclusion claire.`,
     startSec: round(s, 2),
     endSec: round(e, 2),
     durationSec: round(e - s, 2),
@@ -1557,8 +1648,28 @@ ${capMissing.join(" ")}`.trim().slice(0, 700);
     }
   }
 }
-function toAnalyzedClips(selected) {
-  const sorted = [...selected].sort((a, b) => b.score - a.score || a.startSec - b.startSec);
+function evidenceBonus(c) {
+  let b = 0;
+  const hook = c.hook || "";
+  const body = `${c.title} ${c.description} ${c.quote || ""}`;
+  if (/[?？]\s*$/.test(hook)) b -= 4;
+  if (/^(?:et si|tu savais|vous saviez|est-ce que|pourquoi)\b/i.test(hook)) b -= 2;
+  if (/\b(?:je|j'|moi|mon|ma|mes|on|nous|tu|toi|ton|ta|tes|vous)\b/i.test(hook)) b += 2;
+  if (/\b(?:pas|jamais|personne|rien|erreur|secret|v[eé]rit[eé]|arr[eê]te|supprime|fais|dois|devez|faut)\b/i.test(hook)) b += 3;
+  if (/\d/.test(hook)) b += 1;
+  if (/\b(?:en tant que|quand j'[eé]tais|quand j'ai|un jour|moi qui)\b/i.test(hook)) b += 2;
+  if (c.durationSec >= 24 && c.durationSec <= 55) b += 4;
+  else if (c.durationSec < 15) b -= 5;
+  if (/(?:dis[- ]moi en commentaire|dites[- ]moi en commentaire|let me know in the comments|en commentaire si tu es d'accord)\b/i.test(body)) b -= 2;
+  return b;
+}
+function applyEvidenceSelection(clips, ctx) {
+  const target = Math.trunc(Number(ctx.targetClips) || 0);
+  if (target <= 0) return clips;
+  return [...clips].map((c) => ({ c, rank: c.score + evidenceBonus(c) })).sort((a, b) => b.rank - a.rank || b.c.score - a.c.score || a.c.startSec - b.c.startSec).slice(0, target).map((x) => x.c);
+}
+function toAnalyzedClips(selected, preserveOrder = false) {
+  const sorted = preserveOrder ? [...selected] : [...selected].sort((a, b) => b.score - a.score || a.startSec - b.startSec);
   return sorted.map((c, i) => ({
     idx: i,
     title: c.title,
@@ -1594,7 +1705,8 @@ function extractStrictClips(utts, ctx, total, sentences) {
     }
   }
   attachBriefTags(selected, ctx);
-  return toAnalyzedClips(selected);
+  const limited = applyEvidenceSelection(selected, ctx);
+  return toAnalyzedClips(limited, limited !== selected);
 }
 async function analyzeClips(env, ctx) {
   const utts = ctx.utterances.filter((u) => u.e > u.s).sort((a, b) => a.s - b.s);
@@ -1666,7 +1778,8 @@ async function analyzeClips(env, ctx) {
     }
   }
   attachBriefTags(selected, ctx);
-  const clips = toAnalyzedClips(selected);
+  const limited = applyEvidenceSelection(selected, ctx);
+  const clips = toAnalyzedClips(limited, limited !== selected);
   const source = llmUsed === 0 ? "heuristique" : llmFailed > 0 || pool.length < clips.length ? "mix" : "llm";
   return { clips, source, strict, minScore };
 }
@@ -5285,7 +5398,7 @@ function norm3(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
 function cleanText2(s) {
-  return normalizeFrSpacing(String(s || "").replace(/^[\s\-–—•»"“']+/g, ""));
+  return normalizeFrSpacing(stripAiTells(String(s || "").replace(/^[\s\-–—•»"“']+/g, "")));
 }
 function splitSentences(text) {
   return cleanText2(text).split(/(?<=[.!?…])\s+|\n+/).map((s) => s.trim()).filter((s) => s.length >= 12);
@@ -5321,36 +5434,35 @@ var PLATFORM_TAGS = {
 };
 var PLATFORM_CTA = {
   tiktok: [
-    "Regarde jusqu'au bout \u{1F440} Dis-moi en commentaire si tu es d'accord.",
-    "La fin vaut le d\xE9tour. Enregistre pour ne pas le perdre.",
-    "Partage \xE0 quelqu'un qui a besoin d'entendre \xE7a."
+    "Enregistre ce clip pour le revoir quand tu en auras besoin.",
+    "La fin vaut l'attente. Regarde jusqu'au bout.",
+    "Partage-le \xE0 quelqu'un qui vit exactement \xE7a."
   ],
   reels: [
-    "Enregistre ce Reel pour le revoir plus tard \u{1F4CC}",
-    "Partage-le \xE0 quelqu'un que \xE7a va aider.",
-    "Dis-moi en commentaire ce que tu en penses."
+    "Enregistre ce Reel pour le revoir plus tard.",
+    "Partage-le \xE0 quelqu'un que \xE7a peut aider.",
+    "La le\xE7on est dans les derni\xE8res secondes."
   ],
   shorts: [
     "Abonne-toi pour ne pas manquer la suite.",
-    "Dis-moi ton avis en commentaire.",
-    "Regarde la vid\xE9o compl\xE8te sur la cha\xEEne."
+    "Regarde la vid\xE9o compl\xE8te sur la cha\xEEne.",
+    "La conclusion r\xE9sume tout le raisonnement."
   ]
 };
 var HOOK_TEMPLATES = [
   (s) => s,
-  (s) => `\xAB ${s} \xBB`,
   (s) => `\xC0 retenir : ${s}`,
   (s) => `Le point cl\xE9 : ${s}`,
-  (s) => `La phrase qui r\xE9sume tout : ${s}`,
-  (s) => `Vous n'avez pas entendu \xE7a assez souvent : ${s}`
+  (s) => `Ce qui compte : ${s}`,
+  (s) => `${s.replace(/[.!?…]+$/, "")}. C'est la phrase \xE0 garder.`
 ];
 var TITLE_TEMPLATES = [
   (s) => s,
-  (s, kw) => kw ? `Le conseil ${kw} qui change tout : ${s}` : `Le conseil qui change tout : ${s}`,
-  (s, kw) => kw ? `${kw} : ce qu'il faut vraiment retenir \u2014 ${s}` : `Ce qu'il faut vraiment retenir \u2014 ${s}`,
+  (s, kw) => kw ? `${kw.charAt(0).toUpperCase() + kw.slice(1)} : ${truncateSmart(s, 52)}` : s,
   (s) => `\xC0 retenir : ${s}`,
-  (s, kw) => kw ? `La v\xE9rit\xE9 sur ${kw} : ${s}` : `La v\xE9rit\xE9 en une phrase : ${s}`,
-  (s) => `Ce passage dit tout : ${s}`
+  (s, kw) => kw ? `Le conseil ${kw} en une phrase : ${s}` : `Le conseil en une phrase : ${s}`,
+  (s) => `Ce passage dit tout : ${s}`,
+  (s, kw) => kw ? `${kw.charAt(0).toUpperCase() + kw.slice(1)} : ${truncateSmart(s, 52)}` : truncateSmart(s, 60)
 ];
 function pickDifferent(candidates, current, str2, seed) {
   const n = candidates.length;
@@ -5385,10 +5497,8 @@ function recopyClip({ clip, project, round: round3 }) {
   };
   const rotatedExisting = clip.hashtags.length ? [...clip.hashtags.slice(Math.abs(round3) % clip.hashtags.length), ...clip.hashtags.slice(0, Math.abs(round3) % clip.hashtags.length)] : [];
   rotatedExisting.forEach(push);
-  for (const kw of keywords.slice(0, 4)) push(hashtag(kw));
-  push("#viral");
+  for (const kw of keywords.slice(0, 3)) push(hashtag(kw));
   for (const t of PLATFORM_TAGS[project.platform] || PLATFORM_TAGS.tiktok) push(t);
-  push("#conseil");
   const caption = truncateSmart(`${hook}
 
 ${description}
@@ -7148,6 +7258,93 @@ function mimeOf(name) {
 function isoDatePlusDays(days) {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1e3).toISOString().slice(0, 10);
 }
+var REFERENCE_HOSTS = [
+  "youtube.com",
+  "youtu.be",
+  "tiktok.com",
+  "instagram.com",
+  "facebook.com",
+  "fb.watch",
+  "vimeo.com",
+  "snapchat.com",
+  "x.com",
+  "twitter.com",
+  "twitch.tv",
+  "dailymotion.com"
+];
+function sanitizeReferenceUrls(raw) {
+  const list2 = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[\s,]+/) : [];
+  const out = [];
+  for (const item of list2) {
+    const v = str(item).trim();
+    if (!v) continue;
+    if (v.length > 600) throw new Error("Lien de r\xE9f\xE9rence trop long.");
+    let u;
+    try {
+      u = new URL(v);
+    } catch {
+      throw new Error("Lien de r\xE9f\xE9rence invalide : collez une adresse YouTube, TikTok, Shorts ou Reels en https.");
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") {
+      throw new Error("Lien de r\xE9f\xE9rence invalide : seules les adresses https sont accept\xE9es.");
+    }
+    const host = u.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+    if (!REFERENCE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+      throw new Error("Lien de r\xE9f\xE9rence non pris en charge : YouTube, TikTok, Shorts, Reels, Facebook ou Vimeo.");
+    }
+    u.protocol = "https:";
+    const url = u.toString();
+    if (!out.includes(url)) out.push(url);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+var HEX6 = /^#[0-9a-f]{6}$/i;
+var clampNum = (v, min, max, fallback) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(Math.max(min, Math.min(max, n)) * 1e3) / 1e3 : fallback;
+};
+function sanitizeReferenceStyle(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw;
+  let sourceUrl = "";
+  let sourceUrls = [];
+  try {
+    const rawList = Array.isArray(p.sourceUrls) && p.sourceUrls.length ? p.sourceUrls : [p.sourceUrl];
+    sourceUrls = sanitizeReferenceUrls(rawList);
+    sourceUrl = sanitizeReferenceUrls([p.sourceUrl])[0] || sourceUrls[0] || "";
+    if (sourceUrl && !sourceUrls.includes(sourceUrl)) sourceUrls = [sourceUrl, ...sourceUrls].slice(0, 3);
+  } catch {
+    return null;
+  }
+  if (!sourceUrl) return null;
+  const hex = (v, fb) => typeof v === "string" && HEX6.test(v.trim()) ? v.trim().toLowerCase() : fb;
+  const cutTimes = (Array.isArray(p.cutTimes) ? p.cutTimes : []).map((x) => Number(x)).filter((n) => Number.isFinite(n) && n >= 0 && n <= 300).slice(0, 40).map((n) => Math.round(n * 100) / 100);
+  const density = p.textDensity === "high" || p.textDensity === "medium" || p.textDensity === "low" ? p.textDensity : "medium";
+  const notes = (Array.isArray(p.notes) ? p.notes : []).map((n) => str(n).replace(/[\r\n]+/g, " ").trim().slice(0, 180)).filter(Boolean).slice(0, 6);
+  return {
+    version: 1,
+    sourceUrl,
+    sourceUrls: sourceUrls.length ? sourceUrls : [sourceUrl],
+    platform: str(p.platform || "").slice(0, 24) || void 0,
+    durationSec: clampNum(p.durationSec, 0, 36e3, 0),
+    analyzedSec: clampNum(p.analyzedSec, 1, 60, 30),
+    cutCount: Math.round(clampNum(p.cutCount, 0, 500, cutTimes.length)),
+    cutTimes,
+    cutsPerMin: clampNum(p.cutsPerMin, 0, 200, 0),
+    firstCutSec: clampNum(p.firstCutSec, 0, 120, 0),
+    shotLengthSec: clampNum(p.shotLengthSec, 0.3, 120, 2.2),
+    motion: clampNum(p.motion, 0, 1, 0),
+    textDensity: density,
+    accentHex: hex(p.accentHex, "#ff5a36"),
+    bgHex: hex(p.bgHex, "#141210"),
+    inkHex: hex(p.inkHex, "#f7f5ef"),
+    avgBrightness: clampNum(p.avgBrightness, 0, 1, 0.4),
+    avgSaturation: clampNum(p.avgSaturation, 0, 1, 0.4),
+    notes,
+    analyzedAt: /^\d{4}-\d{2}-\d{2}T/.test(str(p.analyzedAt)) ? str(p.analyzedAt).slice(0, 32) : (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
 function normalizeBriefInput(input, meta) {
   const prev = meta.existing;
   const has = (k) => input[k] !== void 0;
@@ -7237,6 +7434,10 @@ function normalizeBriefInput(input, meta) {
     watermark: optBool("watermark")
   };
   const brandKit = sanitizeBrandKit(pick("brandKit", prev?.brandKit ?? null));
+  const prevRefs = Array.isArray(prev?.referenceUrls) ? prev.referenceUrls : [];
+  const referenceUrls = has("referenceUrls") ? sanitizeReferenceUrls(input.referenceUrls) : prevRefs;
+  const refsChanged = JSON.stringify(referenceUrls) !== JSON.stringify(prevRefs);
+  const referenceStyle = refsChanged ? null : prev?.referenceStyle ?? null;
   return {
     version: 1,
     slug: meta.slug,
@@ -7269,6 +7470,8 @@ function normalizeBriefInput(input, meta) {
     cutSilences,
     music,
     musics,
+    referenceUrls,
+    referenceStyle,
     options,
     brandKit
   };
@@ -7342,6 +7545,12 @@ function parseGenerateOverrides(raw) {
     out.qualityMin = int(n, 0, 0, 100);
   }
   if (body.regenerateAll === true) out.regenerateAll = true;
+  if (body.targetClips !== void 0) {
+    const n = Number(body.targetClips);
+    if (!Number.isFinite(n)) return { ok: false, error: "Nombre de clips invalide." };
+    out.targetClips = int(n, 10, 1, 50);
+  }
+  if (typeof body.fastBatch === "boolean") out.fastBatch = body.fastBatch;
   if (body.sourceUrl !== void 0) {
     const link = str(body.sourceUrl).trim();
     if (link) {
@@ -7412,6 +7621,8 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   const minDur = int(overrides.minDur, brief.minDur, 10, 90);
   let maxDur = int(overrides.maxDur, brief.maxDur, 12, 120);
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
+  const targetClips = int(overrides.targetClips, 10, 1, 50);
+  const fastBatch = overrides.fastBatch !== false;
   const pid = newId("prj");
   const now = nowMs();
   const title = `${String(row.name).slice(0, 90)} \u2014 clips${sourceUrl ? " (lien)" : ""}`;
@@ -7429,6 +7640,8 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   };
   if (qualityMin > 0) options.qualityMin = qualityMin;
   if (overrides.auto) options.auto = true;
+  options.targetClips = targetClips;
+  options.fastBatch = fastBatch;
   options.skipClipped = !overrides.regenerateAll;
   await env.DB.prepare(
     `INSERT INTO projects (id, title, source_type, source_url, file_name, file_size, chunk_count, platform, style, language,
@@ -8260,6 +8473,32 @@ function registerCampaignRoutes(app2, deps) {
       campaign: { id: String(camp.id), slug: String(camp.slug), name: String(camp.name) },
       brief
     });
+  });
+  app2.post("/api/runner/campaigns/:campaignId/reference-style", async (c) => {
+    const campaignId = c.req.param("campaignId");
+    const env = c.env;
+    const camp = await env.DB.prepare("SELECT id, brief FROM campaigns WHERE id = ?").bind(campaignId).first();
+    if (!camp) return error("Campagne introuvable.", 404);
+    const existing = safeJsonParse(camp.brief, null);
+    if (!existing) return error("Brief de campagne illisible.", 500);
+    const body = await c.req.json().catch(() => ({}));
+    const profile = sanitizeReferenceStyle(body.profile);
+    if (!profile) return error("Profil de style de r\xE9f\xE9rence invalide.", 400);
+    let urls = Array.isArray(existing.referenceUrls) ? existing.referenceUrls : [];
+    try {
+      const incoming = sanitizeReferenceUrls(body.referenceUrls ?? [profile.sourceUrl]);
+      urls = Array.from(/* @__PURE__ */ new Set([...urls, ...incoming])).slice(0, 3);
+    } catch {
+    }
+    const now = nowMs();
+    const brief = {
+      ...existing,
+      referenceUrls: urls,
+      referenceStyle: profile,
+      updatedAt: new Date(now).toISOString()
+    };
+    await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(brief), now, campaignId).run();
+    return json({ ok: true, referenceStyle: profile });
   });
   app2.get("/api/runner/campaigns/:campaignId/files", async (c) => {
     const campaignId = c.req.param("campaignId");
@@ -10081,6 +10320,8 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const words = (Array.isArray(body.words) ? body.words : []).filter((w) => w && typeof w.w === "string" && w.w.trim() && Number.isFinite(Number(w.s)) && Number.isFinite(Number(w.e)) && Number(w.e) > Number(w.s)).map((w) => ({ w: String(w.w).trim().slice(0, 80), s: Math.max(0, Number(w.s)), e: Math.max(0, Number(w.e)) })).slice(0, 4e4);
   const append = body.append === true;
   const idxOffset = int(body.idxOffset, 0, 0, 1e5);
+  const targetClips = int(body.targetClips, 0, 0, 50);
+  const dryRun = body.dryRun === true;
   const briefRaw = body.brief && typeof body.brief === "object" ? body.brief : null;
   const dbBrief = await campaignBriefForProject(env, row);
   const strict = isStrictBrief(dbBrief) || briefRaw?.strict === true;
@@ -10097,10 +10338,18 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const clean2 = utterances.filter((u) => u && typeof u.text === "string" && Number.isFinite(Number(u.s)) && Number.isFinite(Number(u.e))).map((u) => ({ s: Math.max(0, Number(u.s)), e: Math.max(0, Number(u.e)), text: String(u.text).slice(0, 2e3) })).slice(0, 3e3);
   if (!clean2.length) return error("Transcription vide.", 400);
   const now = nowMs();
-  await env.DB.prepare(
-    "UPDATE projects SET status='analyzing', duration_sec=?, transcript=?, lease_until=?, updated_at=? WHERE id=?"
-  ).bind(duration || null, JSON.stringify(clean2.slice(0, 1500)), now + 15 * 60 * 1e3, now, id).run();
+  if (!dryRun) {
+    await env.DB.prepare(
+      "UPDATE projects SET status='analyzing', duration_sec=?, transcript=?, lease_until=?, updated_at=? WHERE id=?"
+    ).bind(duration || null, JSON.stringify(clean2.slice(0, 1500)), now + 15 * 60 * 1e3, now, id).run();
+  }
   const qualityMin = int(project.options?.qualityMin, 0, 0, 100);
+  let performance;
+  try {
+    const insights = await getAgentInsights(env);
+    if (insights && insights.totalLaunches > 0) performance = insightsText(insights).slice(0, 1800);
+  } catch {
+  }
   try {
     const { clips, source, strict: strictApplied, minScore } = await analyzeClips(env, {
       utterances: clean2,
@@ -10113,9 +10362,17 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       videoTitle: project.title,
       campaign,
       strict,
-      minScore: qualityMin > 0 ? qualityMin : void 0
+      minScore: qualityMin > 0 ? qualityMin : void 0,
+      targetClips: targetClips > 0 ? targetClips : void 0,
+      performance
     });
     const created = nowMs();
+    if (dryRun) {
+      const previewClips = clips.map(
+        (cl, i) => clipRowToClip(`dry_${i}`, id, idxOffset + i, cl, created + i)
+      );
+      return json({ clips: previewClips, source, strict: strictApplied, count: previewClips.length, minScore, dryRun: true });
+    }
     const stmts = append ? [env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND video_url IS NULL").bind(id)] : [env.DB.prepare("DELETE FROM clips WHERE project_id = ?").bind(id)];
     const outClips = [];
     clips.forEach((cl, i) => {

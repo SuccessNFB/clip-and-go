@@ -1,6 +1,7 @@
-// Rendu d'un clip en 4K vertical minimum (2160×3840) : base FFmpeg 4K + habillage :
-// - Remotion (motion design sur mesure, images 4K composées sans redescendre) — moteur recommandé ;
-// - HyperFrames (HTML/CSS/GSAP, rendu 1080×1920 puis suréchantillonné lanczos en 2160×3840) ;
+// Rendu d'un clip vertical (1080×1920 par défaut, 2160×3840 si REMOTION_SCALE=2) :
+// base FFmpeg (CTA inclus avant l'habillage) + habillage :
+// - Remotion (motion design sur mesure, images PNG composées sur la base) — moteur recommandé ;
+// - HyperFrames (HTML/CSS/GSAP) ;
 // - secours FFmpeg/ASS. Utilisé par runner/worker.mjs et test-local.mjs.
 
 import { existsSync } from "node:fs";
@@ -8,7 +9,7 @@ import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { run } from "./proc.mjs";
-import { remotionScale, renderOverlayWithRemotion } from "./remotion.mjs";
+import { outputSize, remotionScale, renderOverlayWithRemotion } from "./remotion.mjs";
 
 export { run };
 
@@ -16,9 +17,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const RUNNER_DIR = path.resolve(__dirname, "..");
 const HF_BIN = path.join(RUNNER_DIR, "node_modules", ".bin", "hyperframes");
 
-/** Format de sortie des clips : 4K vertical (2160×3840) minimum. */
-export const OUT_W = 2160;
-export const OUT_H = 3840;
+/** Format de sortie par défaut (1080×1920) ; voir outputSize() pour le 4K optionnel. */
+export const OUT_W = 1080;
+export const OUT_H = 1920;
 const OUT_FPS = 30;
 
 export const STYLE_TOKENS = {
@@ -329,6 +330,85 @@ export function resolveBrandTokens(styleId, brand) {
   return out;
 }
 
+function srgbLum(hex) {
+  return brandLum(hex);
+}
+
+/** Choisit entre noir doux et blanc le texte le plus lisible sur un fond donné (contraste WCAG). */
+function readableInk(bgHex, prefer = "") {
+  const bg = brandHex(bgHex) || "#12100e";
+  const dark = "#111111";
+  const light = "#f7f5ef";
+  const ratio = (a, b) => {
+    const la = srgbLum(a), lb = srgbLum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const pref = brandHex(prefer);
+  const cands = [pref, dark, light].filter(Boolean);
+  return cands.sort((a, b) => ratio(b, bg) - ratio(a, bg))[0] || light;
+}
+
+/**
+ * Tokens d'habillage appris sur une vidéo de référence (profil mesuré par ffmpeg/yt-dlp) :
+ * palette (accent, fond, encre) avec contrastes lisibles, typo franche, carte de titre sobre.
+ * Remplace les styles préfaits quand un profil de référence existe.
+ */
+export function resolveReferenceTokens(profile, brand = null) {
+  const p = profile && typeof profile === "object" ? profile : {};
+  let accent = brandHex(p.accentHex) || "#ff5a36";
+  let bg = brandHex(p.bgHex) || "#141210";
+  let ink = brandHex(p.inkHex) || readableInk(bg);
+  if (brand && typeof brand === "object" && brand.colors) {
+    accent = brandHex(brand.colors.accent) || accent;
+    bg = brandHex(brand.colors.bg) || bg;
+    ink = brandHex(brand.colors.ink) || ink;
+  }
+  const onAccent = readableInk(accent);
+  const titleText = readableInk(bg, ink);
+  const capInk = titleText;
+  const dense = p.textDensity === "high";
+  return {
+    accent,
+    onAccent,
+    titleText,
+    titleCard: bg,
+    hl: accent,
+    activeBg: accent,
+    activeText: onAccent,
+    bar: null,
+    skew: 0,
+    shadeTop: 0.34,
+    shadeBottom: 0.56,
+    titleShadow: false,
+    titleFamily: "sans",
+    titleWeight: 900,
+    titleUppercase: true,
+    titleTracking: 0.2,
+    titleScale: 0.82,
+    titleRadius: 18,
+    titleRotate: Number(p.motion) > 0.55 ? -1.1 : 0,
+    titleCardBorder: null,
+    titleCardShadow: "0 18px 44px rgba(0,0,0,.34)",
+    titleCardPad: "22px 30px 26px",
+    capFont: "sans",
+    capWeight: 900,
+    capScale: dense ? 0.98 : 1.04,
+    capCard: bg,
+    capInk,
+    capStroke: null,
+    capShadow: false,
+    capRadius: 12,
+    capCardRadius: 16,
+    capBorder: null,
+    capCardShadow: "0 12px 32px rgba(0,0,0,.36)",
+    capRotate: 0,
+    capPadding: "12px 20px 16px",
+    capTracking: 0.2,
+    capActiveShadow: "none",
+    capActiveScale: 1,
+  };
+}
+
 /** Décor propre à chaque nouvel habillage (HyperFrames : HTML + CSS injectés dans la composition). */
 export const STYLE_DECOR = {
   terracotta: {
@@ -423,13 +503,12 @@ export async function probe(file) {
  * (coupes pleine image pendant que l'audio principal continue, la timeline ne change pas).
  * `ensureAudio` : ajoute une piste silencieuse si la source n'a pas de son (CTA muet).
  */
-export async function prepareBaseClip({ source, meta, start, end, out, log = () => {}, broll = [], ensureAudio = false }) {
+export async function prepareBaseClip({ source, meta, start, end, out, log = () => {}, broll = [], ensureAudio = false, scale = remotionScale() }) {
   const duration = Math.max(1, end - start);
   const ratio = meta.width / meta.height;
   const layout = ratio < 0.85 ? "cover" : "blur";
-  const W = OUT_W;
-  const H = OUT_H;
-  const FG_H = 2480; // hauteur du cadre source en mode fond flouté (ratio 4K)
+  const { width: W, height: H } = outputSize(scale);
+  const FG_H = Math.round(H * 0.646); // hauteur du cadre source en mode fond flouté
 
   let baseFilter;
   if (layout === "cover") {
@@ -467,8 +546,10 @@ export async function prepareBaseClip({ source, meta, start, end, out, log = () 
     windows.forEach((w, k) => {
       const at = Math.max(0, Number(w.at) || 0);
       const len = Math.max(0.2, Number(w.len) || 0);
+      const fd = Math.min(0.18, Math.max(0.08, Number(w.fade ?? 0.14)), len / 4);
+      const fdOut = Math.max(0, len - fd);
       parts.push(
-        `[${nextInput + k}:v]setpts=PTS-STARTPTS+${at.toFixed(3)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${OUT_FPS},setsar=1,format=yuv420p[b${k}]`,
+        `[${nextInput + k}:v]setpts=PTS-STARTPTS+${at.toFixed(3)}/TB,scale=${W}:${H}:force_original_aspect_ratio=increase,crop=${W}:${H},fps=${OUT_FPS},setsar=1,format=yuva420p,fade=t=in:st=0:d=${fd.toFixed(3)}:alpha=1,fade=t=out:st=${fdOut.toFixed(3)}:d=${fd.toFixed(3)}:alpha=1[b${k}]`,
       );
       const outLabel = `vb${k + 1}`;
       parts.push(
@@ -490,7 +571,7 @@ export async function prepareBaseClip({ source, meta, start, end, out, log = () 
     "-preset",
     "veryfast",
     "-crf",
-    "18",
+    "20",
     "-pix_fmt",
     "yuv420p",
     "-c:a",
@@ -510,7 +591,7 @@ export async function prepareBaseClip({ source, meta, start, end, out, log = () 
     out,
   );
   log(
-    `base clip 4K ${start.toFixed(2)}→${end.toFixed(2)} (${layout}, ${W}×${H}${windows.length ? `, ${windows.length} coupe(s) B-roll` : ""})`,
+    `base clip ${start.toFixed(2)}→${end.toFixed(2)} (${layout}, ${W}×${H}${windows.length ? `, ${windows.length} B-roll(s)` : ""})`,
   );
   await run("ffmpeg", args);
   return { layout, duration, width: W, height: H, broll: windows.length };
@@ -524,17 +605,125 @@ export function pickRotating(list, idx) {
   return arr[Math.abs(n) % arr.length];
 }
 
+const BROLL_STOP = new Set([
+  "video", "videos", "broll", "roll", "clip", "clips", "final", "export", "render", "img", "image", "photo",
+  "movie", "file", "fichier", "sequence", "scene", "plan", "shot", "footage", "stock", "media", "mov", "mp4",
+  "avec", "pour", "dans", "les", "des", "une", "sur", "pas", "que", "qui", "quoi", "mais", "donc", "nous", "vous",
+  "ils", "elles", "cette", "comme", "plus", "moins", "tres", "bien", "tout", "tous", "toute", "toutes", "faire",
+  "fait", "etre", "avoir", "sans", "avec", "leur", "leurs", "mon", "mes", "ton", "tes", "son", "ses", "the", "and",
+  "for", "with", "this", "that", "from", "your", "you", "are", "was", "were", "have", "has", "not", "but", "all",
+]);
+
+function brollNameTokens(name) {
+  return String(name || "")
+    .replace(/\.[a-z0-9]{2,5}$/i, "")
+    .toLowerCase()
+    .split(/[^a-z0-9àâäéèêëîïôöùûüç]+/i)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 4 && !/^\d+$/.test(t) && !BROLL_STOP.has(t));
+}
+
+function clipTextTokens(text) {
+  return String(text || "")
+    .toLowerCase()
+    .split(/[^a-z0-9àâäéèêëîïôöùûüç]+/i)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 4 && !/^\d+$/.test(t) && !BROLL_STOP.has(t));
+}
+
+function brollScore(file, clipTokens) {
+  const nameTokens = brollNameTokens(file.name || file.path);
+  let score = 0;
+  for (const nt of nameTokens) {
+    for (const ct of clipTokens) {
+      if (nt === ct) score += 2;
+      else if (nt.length >= 5 && ct.length >= 5 && (nt.startsWith(ct) || ct.startsWith(nt))) score += 1;
+    }
+  }
+  return score;
+}
+
 /**
- * Fenêtres de B-roll d'un clip : une coupe courte (2,2 s max) vers 18 % du clip, une seconde
- * (2 s) vers 62 % si le clip dure au moins 26 s. Les B-roll tournent d'un clip à l'autre :
- * avec assez de B-rolls, chaque clip prend les suivants sans reprendre ceux du clip précédent.
+ * Classe les B-rolls candidats par pertinence avec le texte du clip (nom de fichier vs mots du clip).
+ * Utilisé par le worker pour ne télécharger QUE les B-rolls utiles (aucun B-roll au hasard).
  */
-export function buildBrollWindows(duration, clipIdx, brollFiles) {
+export function rankBrollFiles(clipText, files) {
+  const tokens = clipTextTokens(clipText || "");
+  if (!tokens.length) return [];
+  return (files || [])
+    .map((file) => ({ file, score: brollScore(file, tokens) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || String(a.file.name || "").localeCompare(String(b.file.name || "")));
+}
+
+/**
+ * Fenêtres de B-roll d'un clip.
+ * Mode pertinent (context.relevantOnly = true, utilisé par le worker) : seuls les B-rolls dont le nom
+ * partage un mot-clé avec le texte du clip sont retenus (aucun B-roll au hasard), coupes courtes
+ * (1,4 à 1,9 s) alignées sur un début de mot, avec fondu alpha.
+ * Sans contexte de pertinence, l'ancienne rotation d'index est conservée (compatibilité).
+ */
+export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
   const files = (brollFiles || []).filter((b) => b && b.path && Number(b.meta?.duration || 0) >= 0.8);
   if (!files.length || !Number.isFinite(duration) || duration < 10) return [];
+  const base = Math.max(0, Number(clipIdx) || 0);
+
+  if (context && context.relevantOnly) {
+    const clipTokens = clipTextTokens(context.clipText || "");
+    if (!clipTokens.length) return [];
+    const ranked = files
+      .map((file) => ({ file, score: brollScore(file, clipTokens) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score || String(a.file.name || "").localeCompare(String(b.file.name || "")));
+    if (!ranked.length) return [];
+    // Rotation parmi les meilleurs B-rolls pertinents pour varier d'un clip à l'autre.
+    const top = ranked.filter((x) => x.score >= Math.max(1, ranked[0].score * 0.6));
+    const pool = [];
+    for (let i = 0; i < Math.min(3, top.length); i++) pool.push(top[(base + i) % top.length].file);
+    const words = Array.isArray(context.words) ? context.words : [];
+    const slots = duration >= 24 ? [{ frac: 0.22, len: 1.8 }, { frac: 0.6, len: 1.6 }] : [{ frac: 0.22, len: 1.7 }];
+    const out = [];
+    const used = new Set();
+    const maxLen = Math.max(1.2, Math.min(2, Number(context.maxBrollLen) || 1.9));
+    for (let k = 0; k < slots.length && k < pool.length; k++) {
+      const file = pool[k];
+      if (used.has(file.path)) continue;
+      const bDur = Number(file.meta?.duration || 0);
+      const len = Math.max(0.9, Math.min(slots[k].len, maxLen, duration - 2.4, bDur - 0.1));
+      if (len < 0.9) continue;
+      let at = duration * slots[k].frac;
+      // Aligne la coupe sur le début d'un mot proche pour éviter de trancher une phrase.
+      const wanted = words.filter((w) => w && Number.isFinite(w.s));
+      if (wanted.length) {
+        let best = null;
+        for (const w of wanted) {
+          if (w.s < 0.5 || w.s + len > duration - 0.8) continue;
+          const d = Math.abs(w.s - at);
+          if (d <= 1.4 && (!best || d < best.d)) best = { w, d };
+        }
+        if (best) at = best.w.s;
+      }
+      at = Math.max(0.4, Math.min(duration - len - 0.8, at));
+      if (at + len > duration - 0.3) continue;
+      const maxOff = Math.max(0, bDur - len - 0.05);
+      const offset = maxOff > 0 ? (base * 1.7 + k * 3.1) % maxOff : 0;
+      used.add(file.path);
+      out.push({
+        path: file.path,
+        name: file.name,
+        at: Math.round(at * 100) / 100,
+        len: Math.round(len * 100) / 100,
+        offset: Math.round(offset * 100) / 100,
+        duration: bDur,
+        fade: 0.14,
+        reason: "mot-clé",
+      });
+    }
+    return out;
+  }
+
   const slots = duration >= 26 ? [{ frac: 0.18, len: 2.2 }, { frac: 0.62, len: 2 }] : [{ frac: 0.18, len: 2.2 }];
   const out = [];
-  const base = Math.max(0, Number(clipIdx) || 0);
   // Indice de pool basé sur 2 emplacements par clip (et non sur les emplacements du clip courant),
   // pour qu'un clip court après un clip long ne reprenne pas le 2e B-roll du clip précédent.
   const poolWide = files.length >= 4;
@@ -557,6 +746,46 @@ export function buildBrollWindows(duration, clipIdx, brollFiles) {
     });
   });
   return out;
+}
+
+/**
+ * Intègre le CTA à la fin de la base AVANT l'habillage : fondu court (0,25 s) vidéo et audio,
+ * CTA plafonné à 6 s. L'habillage (titre, sous-titres, décor, filigrane) court ainsi jusqu'à la
+ * fin du CTA au lieu de s'arrêter avant.
+ */
+export async function joinCtaToBase({ base, cta, ctaMeta, workDir, idx, log = () => {}, maxCta = 6 }) {
+  const ctaDur = Math.min(Math.max(0.6, Number(ctaMeta?.duration || 0)), maxCta);
+  if (!cta || !ctaMeta || ctaDur < 0.6) return { path: base, ctaDuration: 0, fade: 0 };
+  const baseMeta = await probe(base);
+  const baseDur = Number(baseMeta.duration || 0);
+  if (!(baseDur > 0)) return { path: base, ctaDuration: 0, fade: 0 };
+  const scale = remotionScale();
+  const ctaBase = path.join(workDir, `cta-base-${idx}.mp4`);
+  await prepareBaseClip({ source: cta, meta: ctaMeta, start: 0, end: ctaDur, out: ctaBase, ensureAudio: true, log, scale });
+  const out = path.join(workDir, `base-cta-${idx}.mp4`);
+  const fade = Math.min(0.3, Math.max(0.15, Math.round(ctaDur * 0.12 * 100) / 100));
+  const offset = Math.max(0, baseDur - fade);
+  const total = Math.max(baseDur + 0.1, baseDur + ctaDur - fade);
+  const filter =
+    `[0:v]fps=${OUT_FPS},setsar=1,format=yuv420p[v0];` +
+    `[1:v]fps=${OUT_FPS},setsar=1,format=yuv420p[v1];` +
+    `[0:a]aresample=48000,aformat=channel_layouts=stereo,afade=t=out:st=${Math.max(0, offset).toFixed(3)}:d=${fade.toFixed(3)}[a0];` +
+    `[1:a]aresample=48000,aformat=channel_layouts=stereo,afade=t=in:st=0:d=${fade.toFixed(3)}[a1];` +
+    `[v0][v1]xfade=transition=fade:duration=${fade.toFixed(3)}:offset=${offset.toFixed(3)}[v];` +
+    `[a0][a1]acrossfade=d=${fade.toFixed(3)}:c1=tri:c2=tri[a]`;
+  await run("ffmpeg", [
+    "-y", "-hide_banner", "-loglevel", "error",
+    "-i", base, "-i", ctaBase,
+    "-filter_complex", filter,
+    "-map", "[v]", "-map", "[a]",
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+    "-t", String(total),
+    "-movflags", "+faststart",
+    out,
+  ]);
+  log(`CTA intégré à la base : ${ctaDur.toFixed(2)} s (fondu ${fade.toFixed(2)} s, total ${total.toFixed(2)} s)`);
+  return { path: out, ctaDuration: Math.round((total - baseDur) * 100) / 100, fade, baseDuration: baseDur, total };
 }
 
 /** Ajoute le CTA (4K vertical, son d'origine ou silence) à la fin d'un clip rendu. */
@@ -644,8 +873,8 @@ export function hasAudioMix(mix) {
 export async function applyAudioMix({ base, out, duration, mix, log = () => {} }) {
   if (!hasAudioMix(mix)) return base;
   const extras = [];
-  if (mix.music?.path) extras.push({ type: "music", gain: mix.music.gain ?? 0.12, ...mix.music });
-  for (const s of mix.sfx || []) if (s && s.path) extras.push({ type: "sfx", gain: s.gain ?? 0.3, at: s.at ?? 0, ...s });
+  if (mix.music?.path) extras.push({ type: "music", gain: mix.music.gain ?? 0.28, ...mix.music });
+  for (const s of mix.sfx || []) if (s && s.path) extras.push({ type: "sfx", gain: s.gain ?? 0.25, at: s.at ?? 0, ...s });
   if (!extras.length) return base;
 
   const args = ["-y", "-hide_banner", "-loglevel", "error", "-i", base];
@@ -654,15 +883,22 @@ export async function applyAudioMix({ base, out, duration, mix, log = () => {} }
     else args.push("-i", ex.path);
   }
 
-  const parts = ["[0:a]anull[a0]"];
-  const labels = ["[a0]"];
+  const hasMusic = extras.some((e) => e.type === "music");
+  // La voix est dupliquée pour piloter le ducking de la musique (sidechaincompress).
+  const parts = [hasMusic ? "[0:a]asplit=2[voice][sc]" : "[0:a]anull[a0]"];
+  const labels = hasMusic ? ["[voice]"] : ["[a0]"];
   let inputIdx = 1;
   extras.forEach((ex, k) => {
     const L = `[m${k}]`;
     if (ex.type === "music") {
-      const fadeOut = Math.max(0, duration - 0.6);
+      const fadeOut = Math.max(0, duration - 0.7);
+      const raw = `[mraw${k}]`;
       parts.push(
-        `[${inputIdx}:a]atrim=0:${duration.toFixed(3)},volume=${Number(ex.gain).toFixed(3)},afade=t=in:st=0:d=0.3,afade=t=out:st=${fadeOut.toFixed(3)}:d=0.6${L}`,
+        `[${inputIdx}:a]atrim=0:${duration.toFixed(3)},volume=${Number(ex.gain).toFixed(3)},afade=t=in:st=0:d=0.35,afade=t=out:st=${fadeOut.toFixed(3)}:d=0.7${raw}`,
+      );
+      // Ducking : la musique baisse automatiquement quand la voix parle, remonte dans les blancs.
+      parts.push(
+        `${raw}[sc]sidechaincompress=threshold=0.035:ratio=4:attack=15:release=260:makeup=1${L}`,
       );
     } else {
       const ms = Math.max(0, Math.round(Number(ex.at) * 1000));
@@ -680,7 +916,7 @@ export async function applyAudioMix({ base, out, duration, mix, log = () => {} }
     "-t", String(duration), "-movflags", "+faststart",
     out,
   );
-  log(`mixage audio : ${extras.map((e) => e.type).join(", ")}`);
+  log(`mixage audio : ${extras.map((e) => e.type).join(", ")}${hasMusic ? " (ducking voix)" : ""}`);
   await run("ffmpeg", args);
   return out;
 }
@@ -1183,38 +1419,76 @@ async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => 
 // Orchestration d'un clip
 // ---------------------------------------------------------------------------
 
-export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0 }) {
+export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0, styleProfile = null }) {
   const safeStyleId = styleId in STYLE_TOKENS ? styleId : "neon";
-  const tok = resolveBrandTokens(safeStyleId, brand);
+  const effectiveStyle = styleProfile ? "ref" : safeStyleId;
+  const tok = styleProfile ? resolveReferenceTokens(styleProfile, brand) : resolveBrandTokens(safeStyleId, brand);
   const idx = clip.idx;
   const start = Number(clip.startSec);
   const end = Number(clip.endSec);
-  const duration = Math.max(1, end - start);
+  const speechDuration = Math.max(1, end - start);
   const base = path.join(workDir, `base-${idx}.mp4`);
   const finalOut = path.join(workDir, `clip-${idx}.mp4`);
   const coverOut = path.join(workDir, `cover-${idx}.jpg`);
-
-  // Coupes B-roll (par-dessus la vidéo, audio principal continu) : la timeline ne bouge pas,
-  // les sous-titres et le titre restent donc synchronisés.
-  const brollWindows = buildBrollWindows(duration, idx + Math.trunc(Number(brollShift) || 0), mix?.broll || []);
-  const { layout } = await prepareBaseClip({ source, meta, start, end, out: base, log, broll: brollWindows });
-  // Mixage éventuel (musique d'ambiance, SFX) sur l'audio du clip.
-  let baseUsed = base;
-  if (hasAudioMix(audioMix)) {
-    const mixed = path.join(workDir, `base-mix-${idx}.mp4`);
-    baseUsed = await applyAudioMix({ base, out: mixed, duration, mix: audioMix, log });
-  }
 
   const clipWords = (clip.words || [])
     .filter((w) => w.e > start + 0.02 && w.s < end - 0.02)
     .map((w) => ({
       w: String(w.w || "").trim(),
       s: round2(Math.max(0, w.s - start)),
-      e: round2(Math.min(duration, w.e - start)),
+      e: round2(Math.min(speechDuration, w.e - start)),
     }))
     .filter((w) => w.w && w.e > w.s);
-  // Si le runner n'a pas reçu les mots (repli), on en dérive depuis les segments.
-  const groups = buildCaptionGroups(clipWords, duration);
+  const clipText = [clip.title, clip.hook, clip.caption, clip.quote, clipWords.map((w) => w.w).join(" ")]
+    .filter(Boolean)
+    .join(" ");
+
+  // Coupes B-roll : uniquement des médias dont le nom correspond au contenu du clip, coupes courtes
+  // alignées sur les mots, fondu alpha. La timeline ne bouge pas (sous-titres synchronisés).
+  const brollPool = mix?.broll || [];
+  const brollContext = {
+    relevantOnly: true,
+    clipText,
+    words: clipWords,
+    maxBrollLen: styleProfile ? Math.max(1.1, Math.min(2.6, Number(styleProfile.shotLengthSec) || 1.9)) : 1.9,
+  };
+  const brollWindows = buildBrollWindows(
+    speechDuration,
+    idx + Math.trunc(Number(brollShift) || 0),
+    brollPool,
+    brollContext,
+  );
+  const { layout, width: baseW, height: baseH } = await prepareBaseClip({ source, meta, start, end, out: base, log, broll: brollWindows });
+
+  // CTA intégré à la base AVANT l'habillage : titre, sous-titres et décor vont jusqu'au bout du CTA,
+  // avec un fondu court entre le clip et le CTA.
+  let baseWithCta = base;
+  let ctaDuration = 0;
+  let totalDuration = speechDuration;
+  let ctaApplied = false;
+  if (mix?.cta?.path && mix?.cta?.meta) {
+    try {
+      const joined = await joinCtaToBase({ base, cta: mix.cta.path, ctaMeta: mix.cta.meta, workDir, idx, log });
+      if (joined.path !== base) {
+        baseWithCta = joined.path;
+        ctaDuration = Number(joined.ctaDuration) || 0;
+        totalDuration = Number(joined.total) || speechDuration + ctaDuration;
+        ctaApplied = true;
+      }
+    } catch (e) {
+      log(`CTA non ajouté : ${String(e?.message || e).slice(0, 160)}`);
+    }
+  }
+
+  // Mixage éventuel (musique avec ducking sous la voix, SFX) sur toute la base (CTA inclus).
+  let baseUsed = baseWithCta;
+  if (hasAudioMix(audioMix)) {
+    const mixed = path.join(workDir, `base-mix-${idx}.mp4`);
+    baseUsed = await applyAudioMix({ base: baseWithCta, out: mixed, duration: totalDuration, mix: audioMix, log });
+  }
+
+  // Groupes de sous-titres : uniquement sur la parole (le CTA garde le titre/décor, sans sous-titres).
+  const groups = buildCaptionGroups(clipWords, speechDuration);
 
   let usedEngine = engine === "ffmpeg" ? "ffmpeg" : engine === "remotion" ? "remotion" : "hyperframes";
   let rendered = false;
@@ -1222,17 +1496,16 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   let usedScale = null;
 
   if (engine === "remotion") {
-    // Habillage motion design Remotion : images PNG transparentes rendues en 2160×3840
-    // (scale 2 = 4K graphique) puis composées sur la base 4K, sans redescendre.
+    // Habillage Remotion : images PNG transparentes (1080×1920 par défaut) composées sur la base.
     try {
       const res = await renderOverlayWithRemotion({
         base: baseUsed,
         out: finalOut,
-        duration,
+        duration: totalDuration,
         fps: 30,
         scale: remotionScale(),
         props: {
-          styleId: safeStyleId,
+          styleId: effectiveStyle,
           tokens: tok,
           layout,
           title: (() => {
@@ -1241,6 +1514,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
           })(),
           hook: String(clip.hook || clip.title || ""),
           groups,
+          contentDuration: speechDuration,
           options: options || {},
           logoSrc: logoDataUrl || null,
         },
@@ -1263,7 +1537,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
       await copyFile(baseUsed, path.join(assetsDir, "base.mp4"));
       await copyFontsAndScripts(assetsDir);
       const html = buildCompositionHtml({
-        duration,
+        duration: totalDuration,
         hook: clip.hook || clip.title,
         groups,
         options,
@@ -1273,13 +1547,17 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         tokens: tok,
       });
       await writeFile(path.join(compDir, "index.html"), html, "utf8");
-      // La composition HyperFrames rend en 1080×1920 : on suréchantillonne en 2160×3840.
       const hfRaw = path.join(workDir, `hf-${idx}.mp4`);
       await renderWithHyperframes({ compDir, out: hfRaw, log, quality });
       if (!existsSync(hfRaw)) throw new Error("HyperFrames n'a pas produit de fichier de sortie");
-      await upscaleTo4k(hfRaw, finalOut, { log });
-      await rm(hfRaw, { force: true }).catch(() => {});
-      if (!existsSync(finalOut)) throw new Error("Suréchantillonnage 4K de HyperFrames impossible");
+      if (remotionScale() > 1) {
+        await upscaleTo4k(hfRaw, finalOut, { log });
+        await rm(hfRaw, { force: true }).catch(() => {});
+      } else {
+        await copyFile(hfRaw, finalOut);
+        await rm(hfRaw, { force: true }).catch(() => {});
+      }
+      if (!existsSync(finalOut)) throw new Error("Rendu HyperFrames impossible");
       rendered = true;
     } catch (e) {
       lastError = e;
@@ -1291,7 +1569,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   if (!rendered) {
     try {
       const ass = buildAss({
-        duration,
+        duration: speechDuration,
         hook: clip.hook || clip.title,
         groups,
         options,
@@ -1313,18 +1591,21 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
     }
   }
 
-  // CTA : ajouté à la fin du clip rendu (4K vertical, son d'origine ou silence).
   let finalUsed = finalOut;
-  if (mix?.cta?.path && mix?.cta?.meta) {
+  if (!ctaApplied && mix?.cta?.path && mix?.cta?.meta) {
+    // Repli si l'intégration avant habillage a échoué : ancien ajout après coup.
     try {
       const appended = await appendCta({ clip: finalOut, cta: mix.cta.path, ctaMeta: mix.cta.meta, workDir, idx, log });
-      if (appended && appended !== finalOut) finalUsed = appended;
+      if (appended && appended !== finalOut) {
+        finalUsed = appended;
+        ctaApplied = true;
+      }
     } catch (e) {
       log(`CTA non ajouté : ${String(e?.message || e).slice(0, 160)}`);
     }
   }
 
-  await extractCover(finalUsed, coverOut, duration);
+  await extractCover(finalUsed, coverOut, speechDuration);
   const finalMeta = await probe(finalUsed);
   const stat = await import("node:fs/promises").then((m) => m.stat(finalUsed));
   return {
@@ -1334,11 +1615,14 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
     engine: usedEngine,
     layout,
     overlayScale: usedScale,
-    durationSec: round2(finalMeta.duration || duration),
-    width: finalMeta.width,
-    height: finalMeta.height,
+    durationSec: round2(finalMeta.duration || totalDuration),
+    width: finalMeta.width || baseW,
+    height: finalMeta.height || baseH,
     sizeBytes: stat.size,
     broll: brollWindows.length,
-    cta: finalUsed !== finalOut,
+    brollWindows: brollWindows.map((w) => ({ name: w.name, at: w.at, len: w.len })),
+    cta: ctaApplied,
+    ctaDuration,
+    speechDuration: round2(speechDuration),
   };
 }

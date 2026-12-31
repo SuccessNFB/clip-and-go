@@ -20,6 +20,7 @@ import type {
   DriveScan,
   EngineId,
   PlatformId,
+  ReferenceStyleProfile,
   StyleId,
 } from "../shared/types";
 import { briefTextBlock, isStrictBrief, removeBriefTextBlock } from "../shared/types";
@@ -335,6 +336,96 @@ function isoDatePlusDays(days: number): string {
   return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
+const REFERENCE_HOSTS = [
+  "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "fb.watch",
+  "vimeo.com", "snapchat.com", "x.com", "twitter.com", "twitch.tv", "dailymotion.com",
+];
+
+/** Valide une URL de vidéo de référence (https public, plateformes vidéo connues). */
+export function sanitizeReferenceUrls(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[\s,]+/) : [];
+  const out: string[] = [];
+  for (const item of list) {
+    const v = str(item).trim();
+    if (!v) continue;
+    if (v.length > 600) throw new Error("Lien de référence trop long.");
+    let u: URL;
+    try {
+      u = new URL(v);
+    } catch {
+      throw new Error("Lien de référence invalide : collez une adresse YouTube, TikTok, Shorts ou Reels en https.");
+    }
+    if (u.protocol !== "https:" && u.protocol !== "http:") {
+      throw new Error("Lien de référence invalide : seules les adresses https sont acceptées.");
+    }
+    const host = u.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+    if (!REFERENCE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+      throw new Error("Lien de référence non pris en charge : YouTube, TikTok, Shorts, Reels, Facebook ou Vimeo.");
+    }
+    u.protocol = "https:";
+    const url = u.toString();
+    if (!out.includes(url)) out.push(url);
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+const HEX6 = /^#[0-9a-f]{6}$/i;
+const clampNum = (v: unknown, min: number, max: number, fallback: number): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(Math.max(min, Math.min(max, n)) * 1000) / 1000 : fallback;
+};
+
+/** Nettoie un profil de style appris envoyé par le runner (bornes strictes, aucune donnée arbitraire). */
+export function sanitizeReferenceStyle(raw: unknown): ReferenceStyleProfile | null {
+  if (!raw || typeof raw !== "object") return null;
+  const p = raw as Record<string, unknown>;
+  let sourceUrl = "";
+  let sourceUrls: string[] = [];
+  try {
+    const rawList = Array.isArray(p.sourceUrls) && p.sourceUrls.length ? p.sourceUrls : [p.sourceUrl];
+    sourceUrls = sanitizeReferenceUrls(rawList);
+    sourceUrl = sanitizeReferenceUrls([p.sourceUrl])[0] || sourceUrls[0] || "";
+    if (sourceUrl && !sourceUrls.includes(sourceUrl)) sourceUrls = [sourceUrl, ...sourceUrls].slice(0, 3);
+  } catch {
+    return null;
+  }
+  if (!sourceUrl) return null;
+  const hex = (v: unknown, fb: string) => (typeof v === "string" && HEX6.test(v.trim()) ? v.trim().toLowerCase() : fb);
+  const cutTimes = (Array.isArray(p.cutTimes) ? p.cutTimes : [])
+    .map((x) => Number(x))
+    .filter((n) => Number.isFinite(n) && n >= 0 && n <= 300)
+    .slice(0, 40)
+    .map((n) => Math.round(n * 100) / 100);
+  const density = p.textDensity === "high" || p.textDensity === "medium" || p.textDensity === "low" ? p.textDensity : "medium";
+  const notes = (Array.isArray(p.notes) ? p.notes : [])
+    .map((n) => str(n).replace(/[\r\n]+/g, " ").trim().slice(0, 180))
+    .filter(Boolean)
+    .slice(0, 6);
+  return {
+    version: 1,
+    sourceUrl,
+    sourceUrls: sourceUrls.length ? sourceUrls : [sourceUrl],
+    platform: str(p.platform || "").slice(0, 24) || undefined,
+    durationSec: clampNum(p.durationSec, 0, 36000, 0),
+    analyzedSec: clampNum(p.analyzedSec, 1, 60, 30),
+    cutCount: Math.round(clampNum(p.cutCount, 0, 500, cutTimes.length)),
+    cutTimes,
+    cutsPerMin: clampNum(p.cutsPerMin, 0, 200, 0),
+    firstCutSec: clampNum(p.firstCutSec, 0, 120, 0),
+    shotLengthSec: clampNum(p.shotLengthSec, 0.3, 120, 2.2),
+    motion: clampNum(p.motion, 0, 1, 0),
+    textDensity: density,
+    accentHex: hex(p.accentHex, "#ff5a36"),
+    bgHex: hex(p.bgHex, "#141210"),
+    inkHex: hex(p.inkHex, "#f7f5ef"),
+    avgBrightness: clampNum(p.avgBrightness, 0, 1, 0.4),
+    avgSaturation: clampNum(p.avgSaturation, 0, 1, 0.4),
+    notes,
+    analyzedAt: /^\d{4}-\d{2}-\d{2}T/.test(str(p.analyzedAt)) ? str(p.analyzedAt).slice(0, 32) : new Date().toISOString(),
+  };
+}
+
 function normalizeBriefInput(
   input: Record<string, unknown>,
   meta: { slug: string; name: string; createdAt: string; updatedAt: string; existing: CampaignBrief | null },
@@ -473,6 +564,11 @@ function normalizeBriefInput(
     watermark: optBool("watermark"),
   };
   const brandKit = sanitizeBrandKit(pick("brandKit", prev?.brandKit ?? null));
+  // Vidéos de référence : 3 max. Tout changement de lien efface le style appris précédent.
+  const prevRefs = Array.isArray(prev?.referenceUrls) ? prev.referenceUrls : [];
+  const referenceUrls = has("referenceUrls") ? sanitizeReferenceUrls(input.referenceUrls) : prevRefs;
+  const refsChanged = JSON.stringify(referenceUrls) !== JSON.stringify(prevRefs);
+  const referenceStyle = refsChanged ? null : prev?.referenceStyle ?? null;
 
   return {
     version: 1,
@@ -506,6 +602,8 @@ function normalizeBriefInput(
     cutSilences,
     music,
     musics,
+    referenceUrls,
+    referenceStyle,
     options,
     brandKit,
   };
@@ -594,6 +692,12 @@ export function parseGenerateOverrides(raw: unknown): { ok: true; value: Campaig
     out.qualityMin = int(n, 0, 0, 100);
   }
   if (body.regenerateAll === true) out.regenerateAll = true;
+  if (body.targetClips !== undefined) {
+    const n = Number(body.targetClips);
+    if (!Number.isFinite(n)) return { ok: false, error: "Nombre de clips invalide." };
+    out.targetClips = int(n, 10, 1, 50);
+  }
+  if (typeof body.fastBatch === "boolean") out.fastBatch = body.fastBatch;
   if (body.sourceUrl !== undefined) {
     const link = str(body.sourceUrl).trim();
     if (link) {
@@ -692,6 +796,9 @@ export async function createCampaignGeneration(
   const minDur = int(overrides.minDur, brief.minDur, 10, 90);
   let maxDur = int(overrides.maxDur, brief.maxDur, 12, 120);
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
+  // Mode rapide par défaut : les 10 meilleurs clips (analyse globale puis rendu parallèle).
+  const targetClips = int(overrides.targetClips, 10, 1, 50);
+  const fastBatch = overrides.fastBatch !== false;
 
   const pid = newId("prj");
   const now = nowMs();
@@ -711,6 +818,8 @@ export async function createCampaignGeneration(
   // Seuil qualité : seuls les clips au-dessus sont retenus (0 = seuil historique).
   if (qualityMin > 0) options.qualityMin = qualityMin;
   if (overrides.auto) options.auto = true;
+  options.targetClips = targetClips;
+  options.fastBatch = fastBatch;
   // Par défaut, une nouvelle génération ne refait pas les talks déjà clippés (talks suivants
   // ajoutés depuis le Drive, reprise après erreur…). « Changer de style » refait tout.
   // « Changer de style » (regenerateAll) refait explicitement tous les talks, même déjà traités.
@@ -1674,6 +1783,37 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       campaign: { id: String(camp.id), slug: String(camp.slug), name: String(camp.name) },
       brief,
     });
+  });
+
+  // Enregistre le style appris sur une vidéo de référence (appelé par le worker après analyse).
+  app.post("/api/runner/campaigns/:campaignId/reference-style", async (c) => {
+    const campaignId = c.req.param("campaignId");
+    const env = c.env;
+    const camp = await env.DB.prepare("SELECT id, brief FROM campaigns WHERE id = ?").bind(campaignId).first<Row>();
+    if (!camp) return error("Campagne introuvable.", 404);
+    const existing = safeJsonParse<CampaignBrief | null>(camp.brief, null);
+    if (!existing) return error("Brief de campagne illisible.", 500);
+    const body = (await c.req.json().catch(() => ({}))) as { profile?: unknown; sourceUrl?: unknown; referenceUrls?: unknown };
+    const profile = sanitizeReferenceStyle(body.profile);
+    if (!profile) return error("Profil de style de référence invalide.", 400);
+    let urls: string[] = Array.isArray(existing.referenceUrls) ? existing.referenceUrls : [];
+    try {
+      const incoming = sanitizeReferenceUrls(body.referenceUrls ?? [profile.sourceUrl]);
+      urls = Array.from(new Set([...urls, ...incoming])).slice(0, 3);
+    } catch {
+      // garde les URLs existantes
+    }
+    const now = nowMs();
+    const brief: CampaignBrief = {
+      ...existing,
+      referenceUrls: urls,
+      referenceStyle: profile,
+      updatedAt: new Date(now).toISOString(),
+    };
+    await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?")
+      .bind(JSON.stringify(brief), now, campaignId)
+      .run();
+    return json({ ok: true, referenceStyle: profile });
   });
 
   app.get("/api/runner/campaigns/:campaignId/files", async (c) => {

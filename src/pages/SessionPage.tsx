@@ -203,7 +203,7 @@ function StageSelectAnim({ project, clips }: { project: Project; clips: Clip[] }
           key: c.id,
           rank: i + 1,
           title: c.title || `Moment fort #${i + 1}`,
-          quote: c.quote || c.hook || "Passage repéré dans la transcription.",
+          hook: c.hook || c.title || "Moment repéré dans la transcription.",
           score: Math.round(c.score || 0),
           dur: (c.endSec || 0) - (c.startSec || 0),
         })),
@@ -219,7 +219,7 @@ function StageSelectAnim({ project, clips }: { project: Project; clips: Clip[] }
                 <span className="sess-cand-rank">#{c.rank}</span>
                 <div className="sess-cand-body">
                   <b>{c.title}</b>
-                  <p>« {c.quote.length > 86 ? `${c.quote.slice(0, 86)}…` : c.quote} »</p>
+                  <p>{c.hook.length > 86 ? `${c.hook.slice(0, 86)}…` : c.hook}</p>
                   <small>{formatDur(c.dur)} · score {c.score}</small>
                 </div>
                 <div className="sess-cand-score" aria-hidden="true">
@@ -270,7 +270,7 @@ function StageRenderAnim({ project, clips }: { project: Project; clips: Clip[] }
             <b>{top?.title ? (top.title.length > 46 ? `${top.title.slice(0, 46)}…` : top.title) : project.title}</b>
           </div>
           <div className="sess-mock-caption" style={{ color: styleMeta.ink }}>
-            {(top?.quote || "Montage en cours : titre animé, sous-titres et habillage…").slice(0, 64)}
+            {(top?.hook || top?.title || "Montage en cours : titre animé, sous-titres et habillage…").slice(0, 64)}
           </div>
           <div className="sess-mock-progress">
             <i style={{ width: `${Math.max(4, Math.min(100, project.progress))}%`, background: styleMeta.accent }} />
@@ -543,44 +543,8 @@ export default function SessionPage() {
     }
   }
 
-  // Panneau de styles partagé : disponible à tout moment (clips prêts, aucun clip, erreur).
-  const stylesPanel = stylesMounted ? (
-    <div
-      className={`sess-styles${stylesClosing ? " is-closing" : ""}`}
-      aria-hidden={stylesClosing || undefined}
-      onAnimationEnd={stylesClosing ? stylesEndExit : undefined}
-    >
-      <div className="sess-styles-head">
-        <b>Choisis le nouveau style</b>
-        <span>Clipio relance un montage 4K avec ce style. Autant de fois que tu veux.</span>
-      </div>
-      <div className="sess-styles-grid">
-        {STYLES.map((s) => (
-          <button
-            key={s.id}
-            type="button"
-            className={`sess-style ${s.id === currentStyleId ? "on" : ""}`}
-            disabled={Boolean(restyling)}
-            onClick={() => restyle(s.id)}
-            aria-label={`Relancer en style ${s.name}`}
-          >
-            <span className="sess-style-prev" style={{ background: s.bg, color: s.ink }}>
-              <i style={{ background: s.accent }} />
-              {s.preview}
-            </span>
-            <span className="sess-style-name">{s.name}</span>
-            {restyling === s.id ? (
-              <span className="sess-style-loading">
-                <Loader2 size={13} className="spin" /> Relance…
-              </span>
-            ) : s.id === currentStyleId ? (
-              <span className="sess-style-current">Style actuel</span>
-            ) : null}
-          </button>
-        ))}
-      </div>
-    </div>
-  ) : null;
+  // Styles préfaits supprimés : le style vient des vidéos de référence du brief (page projet).
+  const stylesPanel = null;
 
   if (loading && !project) {
     return (
@@ -620,12 +584,12 @@ export default function SessionPage() {
           <h1 className="sess-title">{campaign?.campaign.name || project.title}</h1>
           <p className="sess-sub">
             {done
-              ? "Clipio a terminé le montage. Visionne, Copie, change de style ou refais le copy."
+              ? "Clipio a terminé le montage. Visionne, copie ou refais le copy."
               : project.status === "error"
                 ? "Le rendu s'est arrêté. Clipio peut le relancer."
                 : queued
                   ? "Le projet attend le moteur de rendu : la session démarre dès qu'il est disponible."
-                  : "Clipio lit le brief, regarde les vidéos et fabrique tes clips en 4K."}
+                  : "Clipio lit le brief, regarde les vidéos et fabrique tes clips en 1080×1920."}
           </p>
         </div>
         <div className="sess-head-side">
@@ -633,7 +597,7 @@ export default function SessionPage() {
             <span className={`sess-pill ${done ? "ok" : project.status === "error" ? "err" : queued ? "" : "live"}`}>
               {busy && !queued && <Loader2 size={13} className="spin" />} {statusWord}
             </span>
-            <span className="sess-pill">{styleName}</span>
+            <span className="sess-pill">{campaign?.campaign.brief?.referenceStyle ? "Style appris" : "Montage sur mesure"}</span>
             <span className="sess-pill">{platformLabel}</span>
             {eta && (
               <span className="sess-pill sess-pill-eta" title="Estimation selon la taille du projet et l'avancement">
@@ -643,7 +607,7 @@ export default function SessionPage() {
                   : `Temps estimé : ~${formatEta(eta.totalSec)}`}
               </span>
             )}
-            <span className="sess-pill sess-pill-strong">4K · 2160×3840</span>
+            <span className="sess-pill sess-pill-strong">1080×1920</span>
           </div>
           <ClipioCompanion
             label="Clipio"
@@ -662,28 +626,28 @@ export default function SessionPage() {
             }
             description={
               done
-                ? "Tu peux changer de style autant de fois que tu veux (Clipio relance un montage 4K) ou refaire le copy des clips."
+                ? "Tu peux refaire le copy des clips ou modifier tes vidéos de référence dans le brief du projet."
                 : project.status === "error"
                   ? "Relance le rendu : je reprends là où on s'était arrêté."
                   : queued
-                    ? "Dès que le moteur de rendu est disponible, je lance la transcription et le montage des clips en 4K."
-                    : "Je transcris, je repère les meilleurs moments puis je monte les clips en 4K."
+                    ? "Dès que le moteur de rendu est disponible, je lance la transcription et le montage des clips en 1080×1920."
+                    : "Je transcris, je repère les meilleurs moments puis je monte les 10 meilleurs clips en parallèle."
             }
             tips={
               done
-                ? ["« Changer de style » relance un nouveau montage 4K.", "« Refaire le copy » réécrit titres, accroches et légendes.", "Les clips sont aussi rangés dans la Bibliothèque."]
-                : ["La transcription se fait localement (Whisper).", "Les meilleurs moments sont classés par score.", "Chaque clip sort en 2160×3840."]
+                ? ["« Refaire le copy » réécrit titres, accroches et légendes.", "Modifie tes vidéos de référence dans le brief du projet pour changer de montage.", "Les clips sont aussi rangés dans la Bibliothèque."]
+                : ["La transcription se fait localement (Whisper).", "Les meilleurs moments sont classés avec les données de performance 2026.", "Chaque clip sort en 1080×1920."]
             }
             actions={
               done
                 ? [
-                    { label: "Changer de style", hint: "Relancer un montage avec un autre style, autant de fois que voulu", onClick: () => setShowStyles(true), icon: <Palette size={15} /> },
+                    { label: "Vidéos de référence", hint: "Modifier le brief et les vidéos de référence", href: `/studio/campaigns/${campaign?.campaign.id || ""}`, icon: <Palette size={15} /> },
                     { label: "Refaire le copy", hint: "Nouveaux titres, accroches et légendes", onClick: () => void recopy(), icon: <RefreshCw size={15} /> },
                     { label: "Ouvrir la bibliothèque", hint: "Tous les clips rangés par projet", href: "/studio/library" },
                   ]
                 : [
                     ...(project.status === "error"
-                      ? [{ label: "Changer de style", hint: "Relancer un montage avec un autre style, autant de fois que voulu", onClick: () => setShowStyles(true), icon: <Palette size={15} /> }]
+                      ? [{ label: "Vidéos de référence", hint: "Modifier le brief et les vidéos de référence", href: `/studio/campaigns/${campaign?.campaign.id || ""}`, icon: <Palette size={15} /> }]
                       : []),
                     { label: "Retour à l'Accueil", hint: "Lancer une autre session", href: "/studio" },
                   ]
@@ -707,9 +671,11 @@ export default function SessionPage() {
                 <button type="button" className="btn btn-primary" onClick={retry} disabled={retrying}>
                   {retrying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Relancer avec Clipio
                 </button>
-                <button type="button" className="btn btn-outline" onClick={() => setShowStyles((v) => !v)} disabled={Boolean(restyling)}>
-                  <Palette size={16} /> Changer de style
-                </button>
+                {campaign?.campaign.id && (
+                  <Link to={`/studio/campaigns/${campaign.campaign.id}`} className="btn btn-outline">
+                    <Palette size={16} /> Brief et références
+                  </Link>
+                )}
                 <Link to="/studio" className="btn btn-ghost">
                   Retour à l'Accueil
                 </Link>
@@ -738,9 +704,11 @@ export default function SessionPage() {
                   <button type="button" className="btn btn-primary" onClick={retry} disabled={retrying}>
                     {retrying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Relancer le rendu
                   </button>
-                  <button type="button" className="btn btn-outline" onClick={() => setShowStyles((v) => !v)} disabled={Boolean(restyling)}>
-                    <Palette size={16} /> Changer de style
-                  </button>
+                  {campaign?.campaign.id && (
+                    <Link to={`/studio/campaigns/${campaign.campaign.id}`} className="btn btn-outline">
+                      <Palette size={16} /> Brief et références
+                    </Link>
+                  )}
                 </div>
               </div>
               {stylesPanel}
@@ -754,7 +722,7 @@ export default function SessionPage() {
                 <h2>
                   {clips.length} clip{clips.length > 1 ? "s" : ""} prêt{clips.length > 1 ? "s" : ""} à publier
                 </h2>
-                <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en 4K.</p>
+                <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en 1080×1920.</p>
               </div>
 
               <div className="ce-layout">
@@ -763,14 +731,11 @@ export default function SessionPage() {
                     <ClipioPanel key={selectedClip.id} clip={selectedClip} onUpdated={handleClipUpdated} className="ce-clipio" />
                   )}
                   <div className="sw-side-actions">
-                    <button
-                      type="button"
-                      className="btn btn-outline btn-sm"
-                      onClick={() => setShowStyles((v) => !v)}
-                      disabled={Boolean(restyling)}
-                    >
-                      <Palette size={16} /> Changer de style
-                    </button>
+                    {campaign?.campaign.id && (
+                      <Link to={`/studio/campaigns/${campaign.campaign.id}`} className="btn btn-outline btn-sm">
+                        <Palette size={16} /> Brief et références
+                      </Link>
+                    )}
                     <button type="button" className="btn btn-outline btn-sm" onClick={recopy} disabled={recopying}>
                       {recopying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Refaire le copy
                     </button>

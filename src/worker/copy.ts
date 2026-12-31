@@ -5,6 +5,7 @@
 
 import type { Clip, PlatformId } from "../shared/types";
 import { classifyOpening, formatSentence, normalizeFrSpacing } from "./sentences";
+import { stripAiTells } from "./copyRules";
 
 const STOPWORDS = new Set(
   (
@@ -24,7 +25,7 @@ function norm(s: string): string {
 }
 
 function cleanText(s: string): string {
-  return normalizeFrSpacing(String(s || "").replace(/^[\s\-–—•»"“']+/g, ""));
+  return normalizeFrSpacing(stripAiTells(String(s || "").replace(/^[\s\-–—•»"“']+/g, "")));
 }
 
 function splitSentences(text: string): string[] {
@@ -73,38 +74,37 @@ const PLATFORM_TAGS: Record<PlatformId, string[]> = {
 
 const PLATFORM_CTA: Record<PlatformId, string[]> = {
   tiktok: [
-    "Regarde jusqu'au bout 👀 Dis-moi en commentaire si tu es d'accord.",
-    "La fin vaut le détour. Enregistre pour ne pas le perdre.",
-    "Partage à quelqu'un qui a besoin d'entendre ça.",
+    "Enregistre ce clip pour le revoir quand tu en auras besoin.",
+    "La fin vaut l'attente. Regarde jusqu'au bout.",
+    "Partage-le à quelqu'un qui vit exactement ça.",
   ],
   reels: [
-    "Enregistre ce Reel pour le revoir plus tard 📌",
-    "Partage-le à quelqu'un que ça va aider.",
-    "Dis-moi en commentaire ce que tu en penses.",
+    "Enregistre ce Reel pour le revoir plus tard.",
+    "Partage-le à quelqu'un que ça peut aider.",
+    "La leçon est dans les dernières secondes.",
   ],
   shorts: [
     "Abonne-toi pour ne pas manquer la suite.",
-    "Dis-moi ton avis en commentaire.",
     "Regarde la vidéo complète sur la chaîne.",
+    "La conclusion résume tout le raisonnement.",
   ],
 };
 
 const HOOK_TEMPLATES: ((s: string) => string)[] = [
   (s) => s,
-  (s) => `« ${s} »`,
   (s) => `À retenir : ${s}`,
   (s) => `Le point clé : ${s}`,
-  (s) => `La phrase qui résume tout : ${s}`,
-  (s) => `Vous n'avez pas entendu ça assez souvent : ${s}`,
+  (s) => `Ce qui compte : ${s}`,
+  (s) => `${s.replace(/[.!?…]+$/, "")}. C'est la phrase à garder.`,
 ];
 
 const TITLE_TEMPLATES: ((s: string, kw: string) => string)[] = [
   (s) => s,
-  (s, kw) => (kw ? `Le conseil ${kw} qui change tout : ${s}` : `Le conseil qui change tout : ${s}`),
-  (s, kw) => (kw ? `${kw} : ce qu'il faut vraiment retenir — ${s}` : `Ce qu'il faut vraiment retenir — ${s}`),
+  (s, kw) => (kw ? `${kw.charAt(0).toUpperCase() + kw.slice(1)} : ${truncateSmart(s, 52)}` : s),
   (s) => `À retenir : ${s}`,
-  (s, kw) => (kw ? `La vérité sur ${kw} : ${s}` : `La vérité en une phrase : ${s}`),
+  (s, kw) => (kw ? `Le conseil ${kw} en une phrase : ${s}` : `Le conseil en une phrase : ${s}`),
   (s) => `Ce passage dit tout : ${s}`,
+  (s, kw) => (kw ? `${kw.charAt(0).toUpperCase() + kw.slice(1)} : ${truncateSmart(s, 52)}` : truncateSmart(s, 60)),
 ];
 
 function pickDifferent<T>(candidates: T[], current: string, str: (x: T) => string, seed: number): T {
@@ -165,10 +165,8 @@ export function recopyClip({ clip, project, round }: RecopyInput): RecopyOutput 
     ? [...clip.hashtags.slice(Math.abs(round) % clip.hashtags.length), ...clip.hashtags.slice(0, Math.abs(round) % clip.hashtags.length)]
     : [];
   rotatedExisting.forEach(push);
-  for (const kw of keywords.slice(0, 4)) push(hashtag(kw));
-  push("#viral");
+  for (const kw of keywords.slice(0, 3)) push(hashtag(kw));
   for (const t of PLATFORM_TAGS[project.platform] || PLATFORM_TAGS.tiktok) push(t);
-  push("#conseil");
 
   const caption = truncateSmart(`${hook}\n\n${description}\n\n${tags.join(" ")}`, 2000);
 

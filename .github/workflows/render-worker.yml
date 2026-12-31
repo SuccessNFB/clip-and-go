@@ -1,7 +1,7 @@
 name: Clip & Go — cloud render worker
 
-# Moteur de rendu cloud (GitHub Actions) : traite la file de projets, rend les clips 4K,
-# publie les MP4 sur les releases GitHub puis s'arrête. Le serveur déclenche ce workflow
+# Moteur de rendu cloud (GitHub Actions) : traite la file de projets, rend les clips
+# en 1080×1920 (10 meilleurs clips en parallèle), publie les MP4 sur les releases GitHub puis s'arrête. Le serveur déclenche ce workflow
 # dès qu'un projet est prêt ; le cron relance la session suivante toutes les 15 minutes.
 on:
   workflow_dispatch:
@@ -28,8 +28,11 @@ jobs:
       WHISPER_CACHE: /home/runner/cg-whisper-models
       WHISPER_MODEL: small
       WHISPER_LOCAL_ONLY: "1"
-      REMOTION_SCALE: "2"
-      REMOTION_CONCURRENCY: "4"
+      # 1080×1920 (rapide) et 10 clips rendus en parallèle : 10 clips en quelques minutes.
+      REMOTION_SCALE: "1"
+      REMOTION_CONCURRENCY: "1"
+      CLIP_CONCURRENCY: "3"
+      FAST_SCAN_BUDGET_SEC: "210"
       MAX_SOURCE_MIN: "45"
       # 5 h 20 de rendu utile : sortie propre avant la limite de 6 h du job.
       MAX_RUN_SECONDS: "19200"

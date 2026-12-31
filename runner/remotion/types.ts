@@ -11,7 +11,8 @@ export type StyleId =
   | "sky"
   | "cinema"
   | "violet"
-  | "comic";
+  | "comic"
+  | "ref";
 export type LayoutId = "cover" | "blur";
 
 export interface ThemeTokens {
@@ -56,6 +57,7 @@ export interface ThemeTokens {
   capPadding?: string;
   capTracking?: number;
   capActiveShadow?: string;
+  capActiveScale?: number;
 }
 
 export interface CaptionWord {
@@ -88,6 +90,8 @@ export interface OverlayOptions {
 export interface OverlayProps {
   fps: number;
   duration: number;
+  /** Durée de la parole (hors CTA) : le titre s'efface sur cette durée, l'habillage continue jusqu'au bout du CTA. */
+  contentDuration?: number;
   styleId: StyleId;
   tokens: ThemeTokens;
   layout: LayoutId;
@@ -95,4 +99,5 @@ export interface OverlayProps {
   hook: string;
   groups: CaptionGroup[];
   options: OverlayOptions;
+  logoSrc?: string | null;
 }

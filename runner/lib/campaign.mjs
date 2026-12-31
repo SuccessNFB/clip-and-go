@@ -161,7 +161,14 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     cutSilences: b.cutSilences !== false,
     // Rôles des fichiers importés du Drive (CTA, B-roll, vidéo à analyser) + lien du dossier.
     mediaRoles: sanitizeMediaRoles(b.mediaRoles),
+    // Correspondance nom de fichier local → identifiant Drive (nécessaire pour le rôle auto/broll/cta).
+    driveFiles: b.driveFiles && typeof b.driveFiles === "object" && !Array.isArray(b.driveFiles)
+      ? Object.fromEntries(Object.entries(b.driveFiles).filter(([k, v]) => k && typeof v === "string").slice(0, 5000))
+      : {},
     driveUrl: /^https?:\/\//i.test(String(b.driveUrl || "")) ? String(b.driveUrl).slice(0, 600) : "",
+    // Vidéos de référence pour apprendre le montage (3 max) et dernier profil appris.
+    referenceUrls: strList(b.referenceUrls, 3).filter((u) => /^https?:\/\/[^\s]+$/i.test(u)).slice(0, 3),
+    referenceStyle: b.referenceStyle && typeof b.referenceStyle === "object" ? b.referenceStyle : null,
     brandKit: sanitizeBrand(b.brandKit),
   };
 }

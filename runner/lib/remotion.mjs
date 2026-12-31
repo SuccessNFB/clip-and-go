@@ -2,12 +2,11 @@
 //
 // 1. La composition « ClipOverlay » (runner/remotion/) dessine l'habillage seul :
 //    titre cinétique, sous-titres, motifs de marque, filigrane, progression.
-// 2. Remotion rend chaque image en PNG transparent (canal alpha) à 2160×3840
-//    (scale 2 = qualité graphique 4K), puis FFmpeg la compose sur la vidéo de base
-//    4K (2160×3840) sans redescendre : le clip final est exporté en 4K vertical.
+// 2. Remotion rend chaque image en PNG transparent (canal alpha) à 1080×1920 (scale 1)
+//    ou 2160×3840 (scale 2), puis FFmpeg la compose sur la vidéo de base de même taille.
 // 3. Le bundle Webpack est créé une seule fois par processus (réutilisé pour tous les clips).
 //
-// Variables : REMOTION_SCALE (défaut 2 → 2160×3840), REMOTION_CONCURRENCY (défaut auto).
+// Variables : REMOTION_SCALE (défaut 1 → 1080×1920), REMOTION_CONCURRENCY (défaut 1).
 
 import { existsSync, rmSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
@@ -36,8 +35,14 @@ process.once("exit", () => {
 
 /** Facteur de suréchantillonnage de l'habillage (2 = 2160×3840, soit le 4K vertical). */
 export function remotionScale() {
-  const n = Number(process.env.REMOTION_SCALE || 2);
-  return Number.isFinite(n) && n >= 1 && n <= 4 ? n : 2;
+  const n = Number(process.env.REMOTION_SCALE || 1);
+  return Number.isFinite(n) && n >= 1 && n <= 4 ? Math.round(n) : 1;
+}
+
+/** Dimensions de sortie pour un facteur d'échelle donné (1 = 1080×1920, 2 = 2160×3840). */
+export function outputSize(scale = remotionScale()) {
+  const s = Math.max(1, Math.min(4, Math.round(Number(scale) || 1)));
+  return { width: 1080 * s, height: 1920 * s, scale: s };
 }
 
 export function isRemotionAvailable() {
@@ -129,7 +134,8 @@ export async function renderOverlayWithRemotion({ base, out, duration, props, fp
     const pad = String(Math.max(0, files.length - 1)).length;
     const pattern = path.join(framesDir, `overlay-%0${pad}d.png`);
     const dur = Math.max(0.2, Number(duration) || 1);
-    const filter = "[1:v]scale=2160:3840:flags=lanczos[ov];[0:v][ov]overlay=0:0:format=auto:shortest=1,format=yuv420p[v]";
+    const { width: outW, height: outH } = outputSize(scale);
+    const filter = `[1:v]scale=${outW}:${outH}:flags=lanczos[ov];[0:v][ov]overlay=0:0:format=auto:shortest=1,format=yuv420p[v]`;
     await run(
       "ffmpeg",
       [
@@ -154,9 +160,9 @@ export async function renderOverlayWithRemotion({ base, out, duration, props, fp
         "-c:v",
         "libx264",
         "-preset",
-        "fast",
+        "veryfast",
         "-crf",
-        "18",
+        "20",
         "-pix_fmt",
         "yuv420p",
         "-c:a",
@@ -170,7 +176,7 @@ export async function renderOverlayWithRemotion({ base, out, duration, props, fp
       { timeoutMs: 20 * 60 * 1000 },
     );
     log(
-      `habillage Remotion ${scale > 1 ? `${scale * 1080}×${scale * 1920}` : "1080×1920"} → 2160×3840 : ${rendered.frameCount} images rendues en ${((tRender - t0) / 1000).toFixed(1)} s, composées en ${((Date.now() - tRender) / 1000).toFixed(1)} s (lanczos, 4K)`,
+      `habillage Remotion ${outW}×${outH} : ${rendered.frameCount} images rendues en ${((tRender - t0) / 1000).toFixed(1)} s, composées en ${((Date.now() - tRender) / 1000).toFixed(1)} s`,
     );
     return { frames: rendered.frameCount, scale };
   } finally {

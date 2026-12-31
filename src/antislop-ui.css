@@ -2232,3 +2232,74 @@
 .cf-hero .btn-danger-ghost:disabled {
   opacity: 0.55;
 }
+
+
+/* --------------------------------------------------------------------------
+   Vidéos de référence (style appris) sur la page projet
+   -------------------------------------------------------------------------- */
+.studio .cf-ref-box {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--ax-line);
+  border-radius: 16px;
+  background: var(--ax-card);
+  color: var(--ax-ink);
+  font-size: 0.86rem;
+}
+.studio .cf-ref-box b {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.9rem;
+}
+.studio .cf-ref-box ul {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 4px;
+}
+.studio .cf-ref-box p,
+.studio .cf-ref-box small {
+  margin: 0;
+  color: var(--ax-ink-2);
+}
+.studio .cf-ref-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.studio .cf-ref-links a {
+  min-height: 28px;
+  overflow-wrap: anywhere;
+}
+.studio .cf-ref-current {
+  display: grid;
+  gap: 3px;
+  min-height: 44px;
+  padding: 9px 12px;
+  border: 1px solid var(--ax-line);
+  border-radius: 12px;
+  background: var(--ax-card);
+}
+.studio .cf-ref-current b {
+  font-size: 0.88rem;
+}
+.studio .cf-ref-current small {
+  color: var(--ax-ink-2);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+.studio textarea {
+  width: 100%;
+  min-height: 88px;
+  padding: 10px 12px;
+  border: 1px solid var(--ax-line-strong);
+  border-radius: 12px;
+  background: var(--ax-card);
+  color: var(--ax-ink);
+  font: inherit;
+  font-size: 0.9rem;
+  resize: vertical;
+}

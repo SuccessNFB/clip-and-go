@@ -447,7 +447,6 @@ export default function ClipModal({
                       </div>
                     </div>
                   )}
-                  {data.quote && <blockquote className="cm-quote">« {clean(data.quote)} »</blockquote>}
                   <AgentWorkflow
                     project={projectDetail?.project || null}
                     clips={workflowClips}

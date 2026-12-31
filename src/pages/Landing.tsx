@@ -1,6 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { STYLES } from "../shared/types";
 import "../landing.css";
 
 // ---------------------------------------------------------------------------
@@ -457,7 +456,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <W i={4} lt>avec une vraie direction</W>
                 </h2>
                 <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  Whisper transcrit, le score hook-first choisit, Remotion 4K habille chaque clip.
+                  Whisper transcrit, les données virales 2026 classent les moments, Remotion habille chaque clip.
                 </p>
               </div>
 
@@ -530,27 +529,26 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 </article>
 
                 <article className="lp-card lp-c-pad lp-rv" style={{ "--d": 4 } as StyleVars}>
-                  <div className="lp-styles" aria-label="Les dix styles signature">
-                    {STYLES.map((s) => (
-                      <span
-                        key={s.id}
-                        className="lp-style-tile"
-                        style={{ background: s.bg, color: s.ink, borderColor: s.accent }}
-                        title={s.name}
-                      >
-                        {s.preview}
-                      </span>
-                    ))}
+                  <div className="lp-styles" aria-label="Vidéos de référence analysées">
+                    <span className="lp-style-tile" style={{ background: "#2a1811", color: "#f7efe2", borderColor: "#b8491e" }}>
+                      YouTube
+                    </span>
+                    <span className="lp-style-tile" style={{ background: "#b8491e", color: "#fffaf2", borderColor: "#2a1811" }}>
+                      TikTok
+                    </span>
+                    <span className="lp-style-tile" style={{ background: "#f4ddcf", color: "#231710", borderColor: "#b8491e" }}>
+                      Shorts
+                    </span>
                   </div>
                   <div className="lp-txt">
-                    <h3>Un style cohérent, à chaque clip</h3>
-                    <p>Dix styles signature et votre logo : un seul univers.</p>
+                    <h3>Ton style, appris sur tes références</h3>
+                    <p>Envoie une vidéo YouTube ou TikTok : Clipio mesure ses coupes, sa palette et son rythme, puis l'applique.</p>
                   </div>
                 </article>
 
                 <article className="lp-card lp-c-pad lp-rv" style={{ "--d": 5 } as StyleVars}>
                   <ul className="lp-checks lp-insight-checks">
-                    <li><i />Export MP4 4K prêt à publier</li>
+                    <li><i />Export MP4 1080×1920 prêt à publier</li>
                     <li><i />Musique et SFX du projet</li>
                     <li><i />Sous-titres mot-à-mot</li>
                   </ul>
