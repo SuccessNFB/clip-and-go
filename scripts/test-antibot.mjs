@@ -223,7 +223,7 @@ try {
     }
   });
 
-  await check("downloadUrl : cookies YT_COOKIES et proxy YT_PROXY transmis à yt-dlp", async () => {
+  await check("downloadUrl : cookies YT_COOKIES (Netscape ou base64) et proxy YT_PROXY transmis à yt-dlp", async () => {
     const work = await mkdtemp(path.join(dir, "dl-args-"));
     const log = path.join(work, "args.log");
     process.env.FAKE_YTDLP_ARGS = log;
@@ -233,13 +233,41 @@ try {
       await worker.downloadUrl(YT, work).catch(() => undefined);
     } finally {
       delete process.env.FAKE_YTDLP_ARGS;
-      delete process.env.YT_COOKIES;
       delete process.env.YT_PROXY;
     }
     const args = await readFile(log, "utf8").catch(() => "");
     assert.match(args, /--cookies \S*cg-yt-cookies\.txt/);
     assert.match(args, /--proxy http:\/\/proxy\.test:8080/);
     assert.match(args, /--js-runtimes deno/);
+    const cookieFile = args.match(/--cookies (\S*cg-yt-cookies\.txt)/)?.[1];
+    assert.ok(cookieFile, "fichier cookies transmis");
+    assert.match(await readFile(cookieFile, "utf8"), /\tSID\tabc/);
+    // Secret encodé en base64 : décodé avant écriture.
+    process.env.YT_COOKIES = Buffer.from("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\txyz\n").toString("base64");
+    try {
+      await worker.downloadUrl(YT, work).catch(() => undefined);
+    } finally {
+      delete process.env.YT_COOKIES;
+    }
+    assert.match(await readFile(cookieFile, "utf8"), /\tSID\txyz/);
+  });
+
+  await check("processJob sur GitHub Actions avec YT_COOKIES : message d'échec dédié (cookies expirés)", async () => {
+    calls.length = 0;
+    process.env.GITHUB_ACTIONS = "true";
+    process.env.YT_COOKIES = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n";
+    try {
+      const outcome = await worker.processJob(baseProject("p7"));
+      assert.equal(outcome, undefined);
+      const fails = calls.filter((c) => c.path === "/api/runner/projects/p7/fail");
+      assert.equal(fails.length, 1);
+      assert.match(fails[0].body.error, /cookies/i);
+      assert.match(fails[0].body.error, /expiré/i);
+      assert.match(fails[0].body.error, /YT_COOKIES/);
+    } finally {
+      delete process.env.GITHUB_ACTIONS;
+      delete process.env.YT_COOKIES;
+    }
   });
 } finally {
   await new Promise((resolve) => server.close(resolve));

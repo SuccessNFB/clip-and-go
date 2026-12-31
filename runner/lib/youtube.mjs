@@ -13,6 +13,8 @@ export const YOUTUBE_ANTIBOT_RETRY_FAILED_MESSAGE =
 // GitHub Actions : les IP des runners cloud sont bloquées par YouTube, une relance ne change rien.
 export const YOUTUBE_ANTIBOT_GH_MESSAGE =
   "YouTube bloque le téléchargement depuis les serveurs cloud (anti-robot). Importez le fichier MP4 de la vidéo dans la médiathèque du projet, ou ajoutez le secret GitHub YT_COOKIES pour que Clipio télécharge les liens YouTube automatiquement.";
+export const YOUTUBE_ANTIBOT_GH_COOKIES_MESSAGE =
+  "YouTube a refusé le téléchargement même avec vos cookies (anti-robot) : ils ont peut-être expiré. Mettez à jour le secret GitHub YT_COOKIES, ou importez le fichier MP4 de la vidéo dans la médiathèque du projet.";
 
 export function isYouTubeUrl(url) {
   try {

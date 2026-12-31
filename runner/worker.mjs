@@ -56,6 +56,7 @@ import { fetchDriveDirect, isTemporaryDriveError } from "./lib/drive.mjs";
 import { analyzeReferenceUrl, mergeReferenceProfiles } from "./lib/reference.mjs";
 import {
   YOUTUBE_ANTIBOT_FINAL_MESSAGE,
+  YOUTUBE_ANTIBOT_GH_COOKIES_MESSAGE,
   YOUTUBE_ANTIBOT_GH_MESSAGE,
   YOUTUBE_ANTIBOT_MESSAGE,
   YOUTUBE_ANTIBOT_RETRY_FAILED_MESSAGE,
@@ -680,7 +681,8 @@ async function handleJobFailure(projectId, e, label) {
     if (String(process.env.GITHUB_ACTIONS || "") === "true") {
       // GitHub Actions : les IP des runners sont bloquées par YouTube, relancer un run ne change rien.
       // Échec immédiat avec la marche à suivre (MP4 dans la médiathèque ou secret YT_COOKIES).
-      err = new YouTubeAntiBotError(YOUTUBE_ANTIBOT_GH_MESSAGE, e.detail);
+      const hasCookies = Boolean(String(process.env.YT_COOKIES || "").trim());
+      err = new YouTubeAntiBotError(hasCookies ? YOUTUBE_ANTIBOT_GH_COOKIES_MESSAGE : YOUTUBE_ANTIBOT_GH_MESSAGE, e.detail);
     } else {
       const handoff = await requestFreshSandbox(projectId, e);
       if (handoff.outcome === "fresh-sandbox" || handoff.outcome === "ignored") return handoff.outcome;

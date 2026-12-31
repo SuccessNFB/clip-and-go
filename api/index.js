@@ -12999,6 +12999,10 @@ app.post("/api/runner/claim", async (c) => {
   ).bind(lease, now).run();
   const row = res.results?.[0];
   if (!row) return c.body(null, 204);
+  if (String(settings.fresh_mode || "") === "github") {
+    await setSetting(env, "fresh_mode", "").catch(() => void 0);
+    await setSetting(env, "sandbox_boot_until", "0").catch(() => void 0);
+  }
   const project = mapProject(row, true);
   let campaign = null;
   if (row.source_type === "campaign" && row.campaign_id) {

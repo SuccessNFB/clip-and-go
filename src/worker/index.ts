@@ -1062,6 +1062,12 @@ app.post("/api/runner/claim", async (c) => {
     .run();
   const row = (res as unknown as { results?: Row[] }).results?.[0];
   if (!row) return c.body(null, 204);
+  // Un run cloud a repris le travail : la relance anti-robot GitHub est terminée, on efface
+  // l'état de grâce pour qu'il ne reste pas actif après ce projet.
+  if (String(settings.fresh_mode || "") === "github") {
+    await setSetting(env, "fresh_mode", "").catch(() => undefined);
+    await setSetting(env, "sandbox_boot_until", "0").catch(() => undefined);
+  }
   const project = mapProject(row, true);
   let campaign: { id: string; slug: string; name: string } | null = null;
   if (row.source_type === "campaign" && row.campaign_id) {

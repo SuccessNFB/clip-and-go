@@ -194,6 +194,20 @@ function makeEnv(state) {
             c.error = null;
             c.updated_at = now;
           }
+        } else if (sql.includes("UPDATE projects SET status='claimed', stage='Moteur connecté'")) {
+          const [lease, now] = binds;
+          const p = state.projects
+            .filter((x) => x.status === "queued")
+            .sort((a, b) => (a.created_at || 0) - (b.created_at || 0))[0];
+          if (p) {
+            p.status = "claimed";
+            p.stage = "Moteur connecté";
+            p.progress = 3;
+            p.lease_until = lease;
+            p.attempts = (p.attempts || 0) + 1;
+            p.updated_at = now;
+            results.push({ ...p });
+          }
         } else if (sql.includes("INSERT INTO settings")) {
           const [key, value] = binds;
           state.settings[key] = String(value);
@@ -743,6 +757,66 @@ try {
     assert.equal(body.dispatched, false);
     assert.equal(state.stopped, 0);
     assert.equal(state.created, 0);
+  });
+
+  await check("watchdog : relance GitHub anti-robot en cours de grâce → aucun échec, aucun nouveau run", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.projects.push(project("p1", { status: "queued", stage: "Relance automatique (anti-robot YouTube 1/2) — nouveau run cloud", updated_at: now - 120000 }));
+    state.settings.fresh_mode = "github";
+    state.settings.sandbox_boot_until = String(now + 300000);
+    installStub(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.projects[0].status, "queued");
+    assert.equal(state.projects[0].error, null);
+    assert.equal(state.created, 0);
+    assert.match(lastStatus(state).detail, /sandbox fraîche en cours de démarrage/);
+  });
+
+  await check("watchdog : grâce GitHub expirée sans heartbeat → projet gardé en file, un seul nouveau run, état effacé", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.projects.push(project("p1", { status: "queued", stage: "Relance automatique (anti-robot YouTube 2/2) — nouveau run cloud", updated_at: now - 420000 }));
+    state.settings.fresh_mode = "github";
+    state.settings.sandbox_boot_until = String(now - 60000);
+    installStub(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.projects[0].status, "queued", "le projet ne passe jamais en erreur pour une relance GitHub");
+    assert.equal(state.projects[0].error, null);
+    assert.equal(state.created, 1);
+    assert.equal(state.stopped, 0);
+    assert.equal(state.settings.fresh_mode, "");
+    assert.equal(state.settings.sandbox_boot_until, "0");
+    const st = lastStatus(state);
+    assert.equal(st.dispatched, true);
+    assert.match(st.detail, /run cloud \(GitHub Actions\) relancé/);
+  });
+
+  await check("claim : un run qui reprend le projet efface l'état de relance GitHub", async () => {
+    const state = makeState();
+    const now = Date.now();
+    state.projects.push(project("p1", { status: "queued" }));
+    state.settings.fresh_mode = "github";
+    state.settings.sandbox_boot_until = String(now + 300000);
+    installStub(state);
+    const env = makeEnv(state);
+    const res = await worker.fetch(
+      new Request("https://example.test/api/runner/claim", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.project?.id, "p1");
+    assert.equal(state.projects[0].status, "claimed");
+    assert.equal(state.settings.fresh_mode, "");
+    assert.equal(state.settings.sandbox_boot_until, "0");
   });
 
   await check("watchdog : stop et relance utilisent le nom de la sandbox active après rotation", async () => {
