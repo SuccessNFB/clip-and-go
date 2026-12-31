@@ -52,14 +52,6 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
         </nav>
 
         <div className="side-foot ax-side-foot">
-          <div className={`ax-engine ${cloudOnline ? "is-on" : ""}`}>
-            <span className="ax-engine-dot" aria-hidden="true" />
-            <div className="ax-engine-txt">
-              <b>{cloudOnline ? "Moteur cloud actif" : "Moteur au repos"}</b>
-              <small>{cloudOnline ? "Des clips sont en cours de rendu." : "Il démarre au lancement d'un projet."}</small>
-            </div>
-          </div>
-
           <Link to="/studio/chat" className="side-clipio ax-clipio-card" aria-label="Ouvrir le chat avec Clipio">
             <ClipioMascot size="default" awake={cloudOnline} mood={cloudOnline ? "working" : "idle"} talking={cloudOnline} />
             <span className="side-clipio-text">

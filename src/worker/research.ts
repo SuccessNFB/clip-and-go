@@ -829,7 +829,9 @@ Réponds UNIQUEMENT par un JSON valide :
     values: strList(parsed.values, 6, 50),
     keywords: strList(parsed.keywords, 10, 40),
     colors: { accent, bg, ink },
-    font: parsed.font === "sans" ? "sans" : parsed.font === "display" ? "display" : fallback?.font || "display",
+    font: (["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(parsed.font))
+      ? parsed.font
+      : fallback?.font || "display") as "display" | "sans" | "condensed" | "editorial" | "serif" | "script",
     visualStyle: compact(String(parsed.visualStyle || fallback?.visualStyle || preset.visualStyle), 260),
     baseStyle,
     styleRationale: compact(String(parsed.styleRationale || fallback?.styleRationale || ""), 240) || undefined,

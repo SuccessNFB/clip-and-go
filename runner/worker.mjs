@@ -37,6 +37,7 @@ import {
   unmapTime,
 } from "./lib/campaign.mjs";
 import { buildSfxBank, sfxCuesForClip } from "./lib/sfx.mjs";
+import { fetchDriveDirect, isTemporaryDriveError } from "./lib/drive.mjs";
 import { analyzeReferenceUrl, mergeReferenceProfiles } from "./lib/reference.mjs";
 import {
   YOUTUBE_ANTIBOT_FINAL_MESSAGE,
@@ -757,67 +758,6 @@ async function processJob(project) {
 // campagne, servis par l'API du Worker depuis le stockage privé (D1 + KV).
 // ---------------------------------------------------------------------------
 
-const DRIVE_UA =
-  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36";
-
-function driveEntities(s) {
-  return String(s || "").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
-}
-
-/** URL du formulaire de confirmation Google (gros fichiers) avec tous ses champs cachés. */
-function driveConfirmFormUrl(html, id) {
-  if (!/download-form|confirm/i.test(html)) return null;
-  const action = html.match(/<form[^>]+action="([^"]+)"/i)?.[1];
-  if (!action) return null;
-  const url = new URL(driveEntities(action).replace(/&amp;/g, "&"));
-  for (const m of html.matchAll(/<input[^>]+name="([^"]+)"[^>]*value="([^"]*)"/gi)) {
-    url.searchParams.set(m[1], driveEntities(m[2]));
-  }
-  for (const m of html.matchAll(/<input[^>]+value="([^"]*)"[^>]*name="([^"]+)"/gi)) {
-    if (!url.searchParams.has(m[2])) url.searchParams.set(m[2], driveEntities(m[1]));
-  }
-  if (!url.searchParams.has("id")) url.searchParams.set("id", id);
-  url.searchParams.set("confirm", "t");
-  return url.toString();
-}
-
-/**
- * Télécharge un fichier du Drive en UN seul appel (jamais de plages répétées : Google limite
- * alors le fichier). Un refus temporaire (quota) est signalé par l'erreur « Drive : … ».
- */
-async function fetchDriveDirect(f, dest) {
-  const headers = { "user-agent": DRIVE_UA };
-  const base = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(f.driveId)}&export=download&confirm=t`;
-  let res = await fetch(base, { headers, redirect: "follow" });
-  let ctype = (res.headers.get("content-type") || "").toLowerCase();
-  if (res.ok && ctype.includes("text/html")) {
-    const html = await res.text();
-    if (/quota exceeded|too many users|access denied|demande d'accès/i.test(html)) {
-      throw new Error("Google Drive limite temporairement ce fichier (quota)");
-    }
-    const next = driveConfirmFormUrl(html, f.driveId);
-    if (!next) throw new Error("Google Drive a refusé le téléchargement");
-    res = await fetch(next, { headers, redirect: "follow" });
-    ctype = (res.headers.get("content-type") || "").toLowerCase();
-    if (!res.ok || ctype.includes("text/html")) throw new Error("Google Drive a refusé le téléchargement");
-  }
-  if (!res.ok || !res.body) throw new Error(`Google Drive a refusé le téléchargement (${res.status})`);
-  await mkdir(path.dirname(dest), { recursive: true });
-  try {
-    await pipeline(Readable.fromWeb(res.body), createWriteStream(dest));
-    const st = await stat(dest).catch(() => null);
-    if (!st || st.size < 1) throw new Error("fichier Drive vide");
-    if (Number(f.size) > 0 && st.size !== Number(f.size)) {
-      throw new Error(`téléchargement incomplet (${st.size}/${f.size} octets)`);
-    }
-  } catch (e) {
-    // Jamais de fichier tronqué laissé dans raw/ : il serait pris pour une vidéo locale au tour suivant.
-    await rm(dest, { force: true }).catch(() => {});
-    throw e;
-  }
-  await sleep(300);
-}
-
 /** Télécharge un fichier de campagne (lien Drive direct, ou stockage privé morceau par morceau). */
 async function fetchCampaignChunks(campaignId, f, dest, { quiet = false } = {}) {
   await mkdir(path.dirname(dest), { recursive: true });
@@ -1071,9 +1011,19 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   const skipClipped = project.options?.skipClipped !== false && !linkedUrl;
   const doneSet = new Set();
   for (const n of Array.isArray(savedCp.doneVideos) ? savedCp.doneVideos : []) if (typeof n === "string" && n) doneSet.add(n);
+  const treatedSet = new Set();
+  for (const n of Array.isArray(savedCp.treatedVideos) ? savedCp.treatedVideos : []) if (typeof n === "string" && n) treatedSet.add(n);
+  for (const n of doneSet) treatedSet.add(n);
   if (skipClipped && Array.isArray(cpRes?.campaignClipped)) {
-    for (const n of cpRes.campaignClipped) if (typeof n === "string" && n) doneSet.add(n);
+    for (const n of cpRes.campaignClipped) {
+      if (typeof n === "string" && n) {
+        doneSet.add(n);
+        treatedSet.add(n);
+      }
+    }
   }
+  const blockedTalks = [];
+  const treatedBefore = treatedSet.size;
   let idxOffset = Math.max(0, Math.round(Number(savedCp.nextIdx) || 0));
   const publishedBefore = Math.max(0, Math.round(Number(savedCp.totalClips) || 0));
   const sessions = Math.max(0, Math.round(Number(savedCp.sessions) || 0)) + 1;
@@ -1100,6 +1050,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         ...(Array.isArray(extra.doneVideos) && extra.doneVideos.length ? { doneVideos: extra.doneVideos } : {}),
         checkpoint: {
           doneVideos: [...doneSet],
+          treatedVideos: [...treatedSet],
           nextIdx: idxOffset,
           totalClips: publishedBefore + (extra.published || 0),
           inventory,
@@ -1182,11 +1133,35 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     const linkStat = await stat(linkPath);
     candidates.push({ name: path.basename(linkPath), path: linkPath, size: linkStat.size, linked: true });
   } else {
+    const seen = skipClipped ? treatedSet : new Set();
     const mains = sets.mains
-      .filter((f) => !doneSet.has(f.name))
+      .filter((f) => !seen.has(f.name))
       .sort((a, b) => Number(b.size || 0) - Number(a.size || 0));
     if (!mains.length && skipClipped && sets.mains.length) {
-      throw new UserError("Tous les talks principaux de cette campagne ont déjà été clippés.");
+      // Tous les talks du dossier ont été analysés (clips produits ou aucun clip retenu) :
+      // le projet se termine proprement au lieu de rester en attente.
+      await saveCheckpoint({ published: 0 });
+      const all = sets.mains.length;
+      await api(`/api/runner/projects/${id}/complete`, {
+        method: "POST",
+        body: {
+          durationSec: firstDuration || null,
+          clips: [],
+          final: true,
+          emptyOk: true,
+          minScore: Number(qualityEmpty?.minScore || project.options?.qualityMin || 0),
+          meta: {
+            fastBatch: true,
+            treatedTalks: all,
+            totalTalks: all,
+            remainingTalks: 0,
+            quality: { minScore: Number(qualityEmpty?.minScore || project.options?.qualityMin || 0), retained: publishedBefore, filteredRaws: qualityEmpty?.raws || 0 },
+            sessions,
+          },
+        },
+      });
+      log(`tous les talks de la campagne ont été traités (${all}/${all})`);
+      return "done";
     }
     for (const f of mains) candidates.push({ ...f, path: null, file: f });
   }
@@ -1213,8 +1188,15 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       try {
         rawPath = await ensureCampaignRaw(campaign, campDir, f, (m) => log(m));
       } catch (e) {
-        log(`raw/${f.name} indisponible : ${e.message}`);
-        skippedRaw.push({ file: f.name, reason: "Drive temporairement indisponible" });
+        const msg = String(e?.message || e);
+        if (isTemporaryDriveError(e)) {
+          if (!blockedTalks.some((b) => b.name === f.name)) blockedTalks.push({ name: f.name, reason: msg.slice(0, 140) });
+          skippedRaw.push({ file: f.name, reason: "Drive temporairement indisponible — nouvelle tentative automatique" });
+          log(`raw/${f.name} bloqué temporairement par Drive (${msg.slice(0, 100)}) — retenté automatiquement`);
+        } else {
+          skippedRaw.push({ file: f.name, reason: msg.slice(0, 120) });
+          log(`raw/${f.name} indisponible : ${msg.slice(0, 140)}`);
+        }
         continue;
       }
       if (!rawPath) continue;
@@ -1331,10 +1313,37 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     }
   }
   log(`sélection globale : ${selected.length}/${targetClips} clip(s) parmi ${pool.length} candidat(s) (${scanned} talk(s) analysé(s))`);
+  const selectedTalkNames = new Set(selected.map((c) => c.sourceName));
+  // Talks analysés sans aucun clip retenu : définitivement traités (pas de nouvelle analyse).
+  for (const n of scannedNames) if (!selectedTalkNames.has(n)) treatedSet.add(n);
 
   if (!selected.length) {
-    // Rien au-dessus du seuil : on termine proprement si un seuil qualité explique le vide.
     const qMin = Number(qualityEmpty?.minScore || project.options?.qualityMin || 0);
+    await saveCheckpoint({ published: 0 });
+    const remainingTalks = skipClipped ? sets.mains.filter((f) => !treatedSet.has(f.name)) : [];
+    if (remainingTalks.length > 0 && scanned > 0) {
+      await api(`/api/runner/projects/${id}/yield`, {
+        method: "POST",
+        body: {
+          stage: `Suite auto • ${sets.mains.length - remainingTalks.length}/${sets.mains.length} talk(s) traités • nouvelle analyse`,
+          progress: Math.min(90, 20 + Math.round(((sets.mains.length - remainingTalks.length) / Math.max(1, sets.mains.length)) * 70)),
+        },
+      });
+      log(`aucun clip retenu sur ce passage — suite automatique (${remainingTalks.length} talk(s) restant(s))`);
+      return "batch-more";
+    }
+    if (remainingTalks.length > 0 && blockedTalks.length > 0) {
+      await api(`/api/runner/projects/${id}/yield`, {
+        method: "POST",
+        body: {
+          stage: `${blockedTalks.length} fichier(s) Drive bloqué(s) temporairement • nouvelle tentative automatique dans 10 min`,
+          progress: 20,
+        },
+      });
+      log(`tous les talks accessibles sont bloqués par Drive (${blockedTalks.length}) — nouvelle tentative dans 10 min`);
+      return "drive-retry";
+    }
+    // Rien au-dessus du seuil et plus rien à analyser : on termine proprement si un seuil qualité explique le vide.
     if (qualityEmpty || qMin > 0) {
       const threshold = qMin || 90;
       await api(`/api/runner/projects/${id}/complete`, {
@@ -1345,7 +1354,13 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
           final: true,
           emptyOk: true,
           minScore: threshold,
-          meta: { quality: { minScore: threshold, retained: 0, filteredRaws: qualityEmpty?.raws || scanned }, fastBatch: true },
+          meta: {
+            quality: { minScore: threshold, retained: 0, filteredRaws: qualityEmpty?.raws || scanned },
+            fastBatch: true,
+            treatedTalks: treatedSet.size,
+            totalTalks: sets.mains.length,
+            remainingTalks: remainingTalks.length,
+          },
         },
       });
       return "done";
@@ -1462,6 +1477,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         audioMix,
         logoDataUrl: null,
         brand: brief.brandKit || null,
+        typography: brief.typography || null,
         mix: { broll: brollAssets, cta: ctaForClip },
         log: (m) => log(`clip ${clipIdx + 1}: ${m}`),
       });
@@ -1566,7 +1582,10 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   // Seuls les talks dont au moins un clip est rendu sont marqués comme clippés : les talks scannés
   // dont aucun clip n'a été retenu ou dont le rendu a échoué restent disponibles pour une relance.
   const renderedTalks = [...new Set(rendered.map((r) => r.sourceFile).filter((n) => typeof n === "string" && n))];
-  for (const n of renderedTalks) doneSet.add(n);
+  for (const n of renderedTalks) {
+    doneSet.add(n);
+    treatedSet.add(n);
+  }
   if (Array.isArray(savedCp.doneVideos)) {
     for (const n of savedCp.doneVideos) doneSet.add(n);
   }
@@ -1637,6 +1656,34 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       })),
     },
   };
+  const remainingTalks = skipClipped ? sets.mains.filter((f) => !treatedSet.has(f.name)) : [];
+  metaInfo.fastBatch.treatedTalks = treatedSet.size;
+  metaInfo.fastBatch.totalTalks = sets.mains.length;
+  metaInfo.fastBatch.remainingTalks = remainingTalks.length;
+  if (remainingTalks.length > 0) {
+    const remainingNames = new Set(remainingTalks.map((f) => f.name));
+    const blockedPending = blockedTalks.filter((b) => remainingNames.has(b.name));
+    const onlyBlocked = remainingTalks.every((f) => blockedPending.some((b) => b.name === f.name));
+    const doneCount = sets.mains.length - remainingTalks.length;
+    if (!onlyBlocked && treatedSet.size === treatedBefore) {
+      throw lastError || new Error("Aucun nouveau talk n'a pu être traité sur ce passage (rendu en échec).");
+    }
+    const stage = onlyBlocked
+      ? `${blockedPending.length} fichier(s) Drive bloqué(s) temporairement • nouvelle tentative automatique dans 10 min`
+      : `Suite auto • ${doneCount}/${sets.mains.length} talk(s) traités • ${rendered.length} nouveau(x) clip(s)`;
+    await api(`/api/runner/projects/${id}/yield`, {
+      method: "POST",
+      body: {
+        stage,
+        progress: Math.min(95, 40 + Math.round((doneCount / Math.max(1, sets.mains.length)) * 55)),
+      },
+    });
+    log(
+      `lot rapide : ${rendered.length} clip(s) publié(s), ${doneCount}/${sets.mains.length} talk(s) traités` +
+        `${onlyBlocked ? " — fichiers Drive bloqués, nouvelle tentative dans 10 min" : ` — ${remainingTalks.length} talk(s) restant(s), suite automatique`}`,
+    );
+    return onlyBlocked ? "drive-retry" : "batch-more";
+  }
   await api(`/api/runner/projects/${id}/complete`, {
     method: "POST",
     body: {
@@ -1648,7 +1695,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       meta: metaInfo,
     },
   });
-  log(`lot rapide terminé : ${rendered.length} clip(s) publié(s) en ${fmtDur((Date.now() - startedAt) / 1000)} (${scanned} talk(s) analysé(s) sur ${sets.mains.length || 1})`);
+  log(`lot rapide terminé : ${rendered.length} clip(s) publié(s) en ${fmtDur((Date.now() - startedAt) / 1000)} (${scanned} talk(s) analysé(s) sur ${sets.mains.length || 1}) — tous les talks traités`);
   return "done";
 }
 
@@ -2070,6 +2117,7 @@ async function processCampaignJob(project) {
             audioMix,
             logoDataUrl,
             brand: brief.brandKit || null,
+        typography: brief.typography || null,
             // Mixage : B-roll en coupes pendant la voix + CTA du pool (rotation) à la fin du clip.
             mix: { broll: brollAssets, cta: ctaForClip },
             log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
@@ -2588,6 +2636,7 @@ function renderEditedClip({ project, brief, clipRow, idx, dir, source, meta, wor
     audioMix,
     logoDataUrl: null,
     brand: brief.brandKit || null,
+        typography: brief.typography || null,
     mix: { broll: media.brollForRender, cta: media.ctaForClip },
     styleProfile: brief.referenceStyle || null,
     brollShift: media.brollShift,
@@ -2767,6 +2816,20 @@ export async function startWorker() {
           log("projet relancé sur une sandbox fraîche — arrêt de l'ancienne sandbox");
           break;
         }
+        if (outcome === "batch-more") {
+          log("lot suivant enchaîné automatiquement sur le même projet");
+          continue;
+        }
+        if (outcome === "drive-retry") {
+          const elapsed = Math.round((Date.now() - startedAt) / 1000);
+          if (MAX_RUN_SECONDS > 0 && MAX_RUN_SECONDS - elapsed <= 700) {
+            log("fichiers Drive en attente — reprise dans une nouvelle session");
+            break;
+          }
+          log("fichiers Drive temporairement bloqués — nouvelle tentative automatique dans 10 min");
+          await pause(10 * 60 * 1000);
+          continue;
+        }
         if (outcome === "partial") {
           if (MAX_RUN_SECONDS === 0) {
             // Moteur local permanent : on laisse passer 10 min avant de retenter (quota Drive).
@@ -2774,7 +2837,7 @@ export async function startWorker() {
             await pause(10 * 60 * 1000);
             continue;
           }
-          log("campagne mise en pause (talks suivants) — reprise dans une nouvelle session");
+          log("campagne mise en pause — reprise dans une nouvelle session");
           break;
         }
         continue;

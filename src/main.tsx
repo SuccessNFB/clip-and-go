@@ -7,6 +7,7 @@ import "./styles.css";
 import "./clipio.css";
 import "./studio-visuals.css";
 import "./antislop-ui.css";
+import "./antislop-pages.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -247,6 +247,20 @@ export const STYLE_TOKENS = {
   },
 };
 
+// Polices d'écriture disponibles pour l'habillage (fichiers locaux @fontsource, aucun réseau).
+export const FONT_KEYS = ["display", "sans", "condensed", "editorial", "serif", "script"];
+export const FONT_META = {
+  display: { stack: "'Anton',sans-serif", weight: 400, capWeight: 400, uppercase: true, tracking: -0.5, scale: 0.78 },
+  sans: { stack: "'Inter',sans-serif", weight: 900, capWeight: 800, uppercase: true, tracking: 0.2, scale: 0.82 },
+  condensed: { stack: "'Bebas Neue','Anton',sans-serif", weight: 400, capWeight: 400, uppercase: true, tracking: 0.8, scale: 0.96 },
+  editorial: { stack: "'Playfair Display',Georgia,serif", weight: 800, capWeight: 800, uppercase: false, tracking: 0, scale: 0.86 },
+  serif: { stack: "'DM Serif Display',Georgia,serif", weight: 400, capWeight: 400, uppercase: false, tracking: 0, scale: 0.9 },
+  script: { stack: "'Caveat','Segoe Script',cursive", weight: 700, capWeight: 700, uppercase: false, tracking: 0, scale: 1.06 },
+};
+function fontMeta(key) {
+  return FONT_META[String(key || "")] || null;
+}
+
 // Couleur de texte lisible sur chaque accent (badges, pastilles du filigrane).
 const ON_ACCENT = {
   neon: "#08090c",
@@ -321,11 +335,13 @@ export function resolveBrandTokens(styleId, brand) {
     out.capActiveShadow = "none";
     if (base.capBorder === undefined) out.capBorder = null;
   }
-  if (brand.font === "sans" || brand.font === "display") {
+  const brandFont = fontMeta(brand.font);
+  if (brandFont) {
     out.titleFamily = brand.font;
-    out.titleWeight = brand.font === "sans" ? 900 : 400;
+    out.titleWeight = brandFont.weight;
+    out.titleUppercase = brandFont.uppercase;
     out.capFont = brand.font;
-    out.capWeight = brand.font === "sans" ? 800 : 400;
+    out.capWeight = brandFont.capWeight;
   }
   return out;
 }
@@ -353,7 +369,7 @@ function readableInk(bgHex, prefer = "") {
  * palette (accent, fond, encre) avec contrastes lisibles, typo franche, carte de titre sobre.
  * Remplace les styles préfaits quand un profil de référence existe.
  */
-export function resolveReferenceTokens(profile, brand = null) {
+export function resolveReferenceTokens(profile, brand = null, typography = null) {
   const p = profile && typeof profile === "object" ? profile : {};
   let accent = brandHex(p.accentHex) || "#ff5a36";
   let bg = brandHex(p.bgHex) || "#141210";
@@ -367,6 +383,14 @@ export function resolveReferenceTokens(profile, brand = null) {
   const titleText = readableInk(bg, ink);
   const capInk = titleText;
   const dense = p.textDensity === "high";
+  // Typographie : choix explicite du brief, sinon police de marque, sinon accord éditorial par défaut
+  // (titre Bebas Neue condensé + sous-titres Inter lisibles). Les polices plus expressives
+  // (Playfair, DM Serif, Caveat) s'appliquent au titre ET aux sous-titres quand elles sont choisies.
+  const explicitKey = fontMeta(typography) ? typography : fontMeta(brand?.font) ? brand.font : null;
+  const titleKey = explicitKey || "condensed";
+  const capKey = explicitKey || "sans";
+  const tMeta = fontMeta(titleKey);
+  const cMeta = fontMeta(capKey);
   return {
     accent,
     onAccent,
@@ -380,18 +404,18 @@ export function resolveReferenceTokens(profile, brand = null) {
     shadeTop: 0.34,
     shadeBottom: 0.56,
     titleShadow: false,
-    titleFamily: "sans",
-    titleWeight: 900,
-    titleUppercase: true,
-    titleTracking: 0.2,
-    titleScale: 0.82,
+    titleFamily: titleKey,
+    titleWeight: tMeta.weight,
+    titleUppercase: tMeta.uppercase,
+    titleTracking: tMeta.tracking,
+    titleScale: tMeta.scale,
     titleRadius: 18,
     titleRotate: Number(p.motion) > 0.55 ? -1.1 : 0,
     titleCardBorder: null,
     titleCardShadow: "0 18px 44px rgba(0,0,0,.34)",
     titleCardPad: "22px 30px 26px",
-    capFont: "sans",
-    capWeight: 900,
+    capFont: capKey,
+    capWeight: cMeta.capWeight,
     capScale: dense ? 0.98 : 1.04,
     capCard: bg,
     capInk,
@@ -1109,9 +1133,10 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
   const titleTop = layout === "cover" ? 176 : 118;
   const captionsBottom = layout === "cover" ? 430 : 330;
 
-  // Typographie du titre (Anton par défaut, Inter 900 pour les styles « affiche »).
-  const titleFamily = tok.titleFamily === "sans" ? "'Inter',sans-serif" : "'Anton',sans-serif";
-  const titleWeight = tok.titleWeight ?? (tok.titleFamily === "sans" ? 900 : 400);
+  // Typographie du titre : chaque police dispose de sa graisse et de sa casse propres.
+  const titleMeta = fontMeta(tok.titleFamily) || FONT_META.display;
+  const titleFamily = titleMeta.stack;
+  const titleWeight = tok.titleWeight ?? titleMeta.weight;
   const titleSize = Math.max(40, Math.round(title.fontSize * (tok.titleScale ?? 1)));
   const titleTracking = tok.titleTracking ?? 0.5;
   const titleUpper = tok.titleUppercase ? "text-transform:uppercase;" : "";
@@ -1131,8 +1156,9 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
     : `#titleBar{display:none;}`;
 
   // Sous-titres : police, carte, contour et pastille du mot actif pilotés par le style.
-  const capFamily = tok.capFont === "sans" ? "'Inter',sans-serif" : "'Anton',sans-serif";
-  const capWeight = tok.capWeight ?? (tok.capFont === "sans" ? 800 : 400);
+  const capMeta = fontMeta(tok.capFont) || FONT_META.display;
+  const capFamily = capMeta.stack;
+  const capWeight = tok.capWeight ?? capMeta.capWeight;
   const capInk = tok.capInk || "#ffffff";
   const capStrokeCss = tok.capStroke ? `-webkit-text-stroke:10px ${tok.capStroke};paint-order:stroke fill;` : "";
   const capTextShadowCss = tok.capShadow === false ? "" : "text-shadow:0 10px 24px rgba(0,0,0,.55);";
@@ -1158,6 +1184,10 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
 <script src="assets/gsap.min.js"></script>
 <style>
 @font-face{font-family:'Anton';src:url('assets/anton.woff2') format('woff2');font-weight:400;font-style:normal;font-display:block;}
+@font-face{font-family:'Bebas Neue';src:url('assets/bebas.woff2') format('woff2');font-weight:400;font-style:normal;font-display:block;}
+@font-face{font-family:'Playfair Display';src:url('assets/playfair-800.woff2') format('woff2');font-weight:800;font-style:normal;font-display:block;}
+@font-face{font-family:'DM Serif Display';src:url('assets/dmserif.woff2') format('woff2');font-weight:400;font-style:normal;font-display:block;}
+@font-face{font-family:'Caveat';src:url('assets/caveat-700.woff2') format('woff2');font-weight:700;font-style:normal;font-display:block;}
 @font-face{font-family:'Inter';src:url('assets/inter-600.woff2') format('woff2');font-weight:600;font-style:normal;font-display:block;}
 @font-face{font-family:'Inter';src:url('assets/inter-800.woff2') format('woff2');font-weight:800;font-style:normal;font-display:block;}
 @font-face{font-family:'Inter';src:url('assets/inter-900.woff2') format('woff2');font-weight:900;font-style:normal;font-display:block;}
@@ -1175,7 +1205,7 @@ ${titleInnerCss}
 #titleInner .hl{color:${tok.hl};}
 ${barCss}
 #capWrap{position:absolute;left:0;right:0;bottom:${captionsBottom}px;display:flex;justify-content:center;padding:0 40px;z-index:35;opacity:0;}
-#capBox{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;${capBoxFontCss}font-size:84px;line-height:1.02;text-align:center;text-transform:uppercase;max-width:1000px;${capCardCss}}
+#capBox{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;${capBoxFontCss}font-size:84px;line-height:1.02;text-align:center;${capMeta.uppercase ? "text-transform:uppercase;" : ""}max-width:1000px;${capCardCss}}
 #capBox .w{display:inline-block;color:${capInk};${capStrokeCss}${capTextShadowCss}padding:4px 10px 8px;margin:2px 3px;transform-origin:50% 60%;will-change:transform;border-radius:${capWordRadius}px;}
 #capBox .w.on{background:${tok.activeBg};color:${tok.activeText};-webkit-text-stroke:0px transparent;text-shadow:none;box-shadow:${tok.capActiveShadow === "none" ? "none" : (tok.capActiveShadow ?? "0 10px 0 rgba(0,0,0,.3)")};padding:4px 18px 8px;}
 #safe{display:none;}
@@ -1290,6 +1320,10 @@ async function copyFontsAndScripts(assetsDir) {
   await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/inter/files/inter-latin-600-normal.woff2"), path.join(assetsDir, "inter-600.woff2"));
   await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/inter/files/inter-latin-800-normal.woff2"), path.join(assetsDir, "inter-800.woff2"));
   await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/inter/files/inter-latin-900-normal.woff2"), path.join(assetsDir, "inter-900.woff2"));
+  await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/bebas-neue/files/bebas-neue-latin-400-normal.woff2"), path.join(assetsDir, "bebas.woff2"));
+  await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/playfair-display/files/playfair-display-latin-800-normal.woff2"), path.join(assetsDir, "playfair-800.woff2"));
+  await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/dm-serif-display/files/dm-serif-display-latin-400-normal.woff2"), path.join(assetsDir, "dmserif.woff2"));
+  await copyFile(path.join(RUNNER_DIR, "node_modules/@fontsource/caveat/files/caveat-latin-700-normal.woff2"), path.join(assetsDir, "caveat-700.woff2"));
   await copyFile(path.join(RUNNER_DIR, "node_modules/gsap/dist/gsap.min.js"), path.join(assetsDir, "gsap.min.js"));
 }
 
@@ -1419,11 +1453,11 @@ async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => 
 // Orchestration d'un clip
 // ---------------------------------------------------------------------------
 
-export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0, styleProfile = null }) {
-  // Plus de style préfait : le montage est toujours sobre ("ref"), teinté par la vidéo de référence
-  // et la palette de marque quand elles existent.
+export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0, styleProfile = null, typography = null }) {
+  // Plus de style préfait : le montage est toujours sobre ("ref"), teinté par la vidéo de référence,
+  // la palette de marque et la typographie choisie (Anton, Bebas, Playfair, DM Serif, Caveat, Inter).
   const effectiveStyle = "ref";
-  const tok = styleProfile ? resolveReferenceTokens(styleProfile, brand) : resolveReferenceTokens(null, brand);
+  const tok = resolveReferenceTokens(styleProfile, brand, typography || brand?.typography || null);
   const idx = clip.idx;
   const start = Number(clip.startSec);
   const end = Number(clip.endSec);

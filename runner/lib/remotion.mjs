@@ -9,12 +9,13 @@
 // Variables : REMOTION_SCALE (défaut 1 → 1080×1920), REMOTION_CONCURRENCY (défaut 1).
 
 import { existsSync, rmSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { copyFile, link, mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { bundle } from "@remotion/bundler";
-import { renderFrames, selectComposition } from "@remotion/renderer";
+import { renderFrames, renderMedia, selectComposition } from "@remotion/renderer";
 import { run } from "./proc.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -57,6 +58,10 @@ async function ensurePublicDir() {
     ["@fontsource/inter/files/inter-latin-600-normal.woff2", "inter-600.woff2"],
     ["@fontsource/inter/files/inter-latin-800-normal.woff2", "inter-800.woff2"],
     ["@fontsource/inter/files/inter-latin-900-normal.woff2", "inter-900.woff2"],
+    ["@fontsource/bebas-neue/files/bebas-neue-latin-400-normal.woff2", "bebas.woff2"],
+    ["@fontsource/playfair-display/files/playfair-display-latin-800-normal.woff2", "playfair-800.woff2"],
+    ["@fontsource/dm-serif-display/files/dm-serif-display-latin-400-normal.woff2", "dmserif.woff2"],
+    ["@fontsource/caveat/files/caveat-latin-700-normal.woff2", "caveat-700.woff2"],
   ];
   for (const [src, dst] of fonts) {
     const dest = path.join(PUBLIC_DIR, dst);
@@ -94,8 +99,79 @@ export async function getRemotionBundle(log = () => {}) {
  * @param {number} opts.duration durée en secondes
  * @param {object} opts.props props de la composition ClipOverlay
  */
+function remotionConcurrency() {
+  const conc = Number(process.env.REMOTION_CONCURRENCY || 0);
+  return Number.isFinite(conc) && conc > 0 ? Math.round(conc) : null;
+}
+
+/**
+ * Rendu complet en UN passage : la vidéo de base (avec audio, CTA et mixage) est lue par
+ * <OffthreadVideo> sous l'habillage, puis encodée directement en H.264/AAC. Plus de milliers
+ * de PNG transparents sur disque ni de second encodage FFmpeg : même qualité 1080×1920.
+ */
+async function renderSinglePass({ serveUrl, base, out, duration, props, fps, log, scale }) {
+  const jobId = randomUUID();
+  const jobDir = path.join(bundleDir, "public", "jobs", jobId);
+  await mkdir(jobDir, { recursive: true });
+  const jobFile = path.join(jobDir, "base.mp4");
+  const t0 = Date.now();
+  try {
+    try {
+      await link(base, jobFile);
+    } catch {
+      await copyFile(base, jobFile);
+    }
+    const inputProps = { ...props, duration, fps, baseVideo: `jobs/${jobId}/base.mp4` };
+    const composition = await selectComposition({
+      serveUrl,
+      id: "ClipFull",
+      inputProps,
+      logLevel: "warn",
+    });
+    const total = Math.max(1, composition.durationInFrames);
+    let lastPct = -1;
+    await renderMedia({
+      composition,
+      serveUrl,
+      codec: "h264",
+      outputLocation: out,
+      inputProps,
+      imageFormat: "jpeg",
+      jpegQuality: 96,
+      crf: 18,
+      x264Preset: "veryfast",
+      pixelFormat: "yuv420p",
+      audioCodec: "aac",
+      audioBitrate: "192k",
+      concurrency: remotionConcurrency(),
+      logLevel: "warn",
+      timeoutInMilliseconds: 120000,
+      onProgress: ({ renderedFrames }) => {
+        const pct = Math.floor((Math.min(total, Number(renderedFrames) || 0) / total) * 100);
+        if (pct >= lastPct + 25) {
+          lastPct = pct;
+          log(`habillage Remotion ${outputSize(scale).width}×${outputSize(scale).height} : ${Math.min(100, pct)} % (${renderedFrames}/${total} images)`);
+        }
+      },
+    });
+    const { width: outW, height: outH } = outputSize(scale);
+    log(`habillage Remotion ${outW}×${outH} : rendu complet en un passage en ${((Date.now() - t0) / 1000).toFixed(1)} s (${total} images, H.264/AAC)`);
+    return { frames: total, scale, singlePass: true };
+  } finally {
+    await rm(jobDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 export async function renderOverlayWithRemotion({ base, out, duration, props, fps = 30, log = () => {}, scale = remotionScale() }) {
   const serveUrl = await getRemotionBundle(log);
+  if (process.env.REMOTION_SINGLE_PASS !== "0") {
+    try {
+      return await renderSinglePass({ serveUrl, base, out, duration, props, fps, log, scale });
+    } catch (e) {
+      log(`Remotion en un passage indisponible, repli transparent : ${String(e?.message || e).slice(0, 220)}`);
+      await rm(out, { force: true }).catch(() => {});
+    }
+  }
   const framesDir = await mkdtemp(path.join(os.tmpdir(), "cg-remotion-frames-"));
   try {
     const inputProps = { ...props, duration, fps };
@@ -107,7 +183,6 @@ export async function renderOverlayWithRemotion({ base, out, duration, props, fp
       logLevel: "warn",
     });
     const total = Math.max(1, composition.durationInFrames);
-    const conc = Number(process.env.REMOTION_CONCURRENCY || 0);
     let lastPct = -1;
     const rendered = await renderFrames({
       composition,
@@ -117,7 +192,7 @@ export async function renderOverlayWithRemotion({ base, out, duration, props, fp
       imageFormat: "png",
       scale,
       imageSequencePattern: "overlay-[frame].[ext]",
-      concurrency: Number.isFinite(conc) && conc > 0 ? conc : null,
+      concurrency: remotionConcurrency(),
       logLevel: "warn",
       timeoutInMilliseconds: 120000,
       onFrameUpdate: (done) => {

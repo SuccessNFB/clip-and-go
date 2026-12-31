@@ -348,7 +348,7 @@ export interface DriveSummary {
   briefTexts?: DriveBriefText[];
 }
 
-/** Réponse de POST /api/campaigns/:id/drive/import (un fichier, repris morceau par morceau si besoin). */
+/** Réponse de POST /api/campaigns/:id/drive/import-all (tous les fichiers du dossier, sans plafond). */
 export interface DriveImportAllResult {
   ok: boolean;
   /** Fichiers Drive reliés à la campagne (sans copie : lus à la demande pendant le rendu). */
@@ -361,16 +361,7 @@ export interface DriveImportAllResult {
   videos: number;
 }
 
-export interface DriveImportResult {
-  done: boolean;
-  file?: CampaignFile;
-  name?: string;
-  role?: DriveEntry["role"];
-  nextChunk?: number;
-  chunks?: number;
-  uploaded?: number;
-  warnings?: string[];
-}
+export type TypographyId = "display" | "sans" | "condensed" | "editorial" | "serif" | "script";
 
 /** Profil de montage appris sur une vidéo de référence (YouTube, TikTok, Shorts, Reels). */
 export interface ReferenceStyleProfile {
@@ -452,6 +443,8 @@ export interface CampaignBrief {
   options: BriefOverlayOptions;
   /** Identité de marque extraite par Clipio : palette et direction visuelle appliquées au rendu. */
   brandKit?: BrandKit | null;
+  /** Police d'écriture du titre et des sous-titres (auto si absent : Bebas Neue + Inter). */
+  typography?: TypographyId;
 }
 
 export interface BriefOverlayOptions {
@@ -523,6 +516,7 @@ export interface CampaignBriefInput {
   referenceUrls?: string[];
   options?: Partial<BriefOverlayOptions>;
   brandKit?: BrandKit | null;
+  typography?: TypographyId;
 }
 
 export interface Campaign {
@@ -952,7 +946,7 @@ export interface BrandKit {
   values: string[];
   keywords: string[];
   colors: { accent: string; bg: string; ink: string };
-  font?: "display" | "sans";
+  font?: TypographyId;
   visualStyle?: string;
   /** Style de mise en page de base (parmi les styles du studio) adapté à la marque. */
   baseStyle: StyleId;

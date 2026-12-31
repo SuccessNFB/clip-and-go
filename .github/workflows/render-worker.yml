@@ -30,7 +30,10 @@ jobs:
       WHISPER_LOCAL_ONLY: "1"
       # 1080×1920 (rapide) et 10 clips rendus en parallèle : 10 clips en quelques minutes.
       REMOTION_SCALE: "1"
-      REMOTION_CONCURRENCY: "1"
+      # Rendu complet en un passage (base + habillage + audio) et capture JPEG parallèle :
+      # supprime les milliers de PNG intermédiaires et le second encodage FFmpeg.
+      REMOTION_SINGLE_PASS: "1"
+      REMOTION_CONCURRENCY: "3"
       CLIP_CONCURRENCY: "3"
       FAST_SCAN_BUDGET_SEC: "210"
       MAX_SOURCE_MIN: "45"

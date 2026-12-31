@@ -4,7 +4,8 @@
 // conversation avec un lien Drive (jamais confondu avec un lien vidéo).
 // Lancement : npm run test:drive — 100 % hors ligne (réponses Google simulées).
 import { build } from "esbuild";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -16,6 +17,7 @@ import {
   roleFromFileName,
 } from "../runner/lib/campaign.mjs";
 import { buildBrollWindows, pickRotating } from "../runner/lib/render.mjs";
+import { fetchDriveDirect, isTemporaryDriveError } from "../runner/lib/drive.mjs";
 
 const failures = [];
 async function check(name, fn) {
@@ -26,6 +28,10 @@ async function check(name, fn) {
     failures.push(name);
     console.log(`FAIL  ${name} — ${e.message}`);
   }
+}
+
+function initRedirect(url) {
+  return String(url);
 }
 
 const dir = await mkdtemp(path.join(tmpdir(), "cg-drive-"));
@@ -646,84 +652,112 @@ function fakeEnv(extra = {}) {
 
 const origFetch = globalThis.fetch;
 try {
-  await check("talks suivants : au-delà de 4, ordre du dossier, copies et talks déjà importés écartés, 4 par lot", () => {
-    const mk = (id, name, size) => ({
-      id, name, path: `Talks/${name}`, mime: "video/mp4", size, kind: "video", role: "auto", folder: "raw", exportName: name, importable: true,
-    });
-    const entries = [
-      mk("t1", "talk-1.mp4", 1000),
-      mk("t2", "talk-2.mp4", 2000),
-      // Copie exacte de t1 (même nom + même taille) : écartée.
-      mk("t1copy", "talk-1.mp4", 1000),
-      mk("t3", "talk-3.mp4", 3000),
-      mk("t4", "talk-4.mp4", 4000),
-      mk("t5", "talk-5.mp4", 5000),
-      mk("t6", "talk-6.mp4", 6000),
-      mk("t7", "talk-7.mp4", 7000),
-      mk("t8", "talk-8.mp4", 8000),
-      { ...mk("cta1", "cta-fin.mp4", 900), role: "cta" },
-    ];
-    const d = { url: LINK, folderId: ROOT_ID, name: "Talks", scannedAt: 0, entries, counts: {}, warnings: [] };
-    const first = driveImport.selectNextDriveTalks(d, ["t1", "t2", "t3", "t4"]);
-    assert.deepEqual(first.entries.map((e) => e.id), ["t5", "t6", "t7", "t8"], "les 4 talks suivants, dans l'ordre du Drive (copie et CTA exclus)");
-    assert.equal(first.remaining, 4);
-    assert.equal(first.remainingAfter, 0);
-    const ten = { ...d, entries: [...entries, mk("t9", "talk-9.mp4", 9000), mk("t10", "talk-10.mp4", 10000)] };
-    const lot = driveImport.selectNextDriveTalks(ten, ["t1", "t2", "t3", "t4"]);
-    assert.equal(lot.entries.length, 4);
-    assert.equal(lot.remaining, 6);
-    assert.equal(lot.remainingAfter, 2, "2 talks encore dans le Drive après le lot");
-    const end = driveImport.selectNextDriveTalks(ten, ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]);
-    assert.equal(end.entries.length, 0);
-    assert.equal(end.remaining, 0);
-  });
-
-  await check("talks suivants : import réel via l'API (scan frais + fichiers Drive un par un au-delà des 4 premiers)", async () => {
-    const mk = (id, name, size) => ({
-      id, name, path: `Talks/${name}`, mime: "video/mp4", size, kind: "video", role: "auto", folder: "raw", exportName: name, importable: true,
-    });
-    const bigDrive = {
-      url: LINK,
-      folderId: ROOT_ID,
-      name: "Talks",
-      scannedAt: 0,
-      entries: [
-        mk("t1", "talk-1.mp4", 1000),
-        mk("t2", "talk-2.mp4", 2000),
-        mk("t3", "talk-3.mp4", 3000),
-        mk("t4", "talk-4.mp4", 4000),
-        mk("t5", "talk-5.mp4", 5000),
-        mk("t6", "talk-6.mp4", 6000),
-      ],
-      counts: {},
-      warnings: [],
-    };
+  await check("import complet : les 118 talks du dossier RGT reliés en un seul appel import-all, sans plafond", async () => {
+    const entries = Array.from({ length: 118 }, (_, i) => ({
+      id: `rgt${String(i + 1).padStart(3, "0")}`,
+      name: `rgt-talk-${String(i + 1).padStart(3, "0")}.mp4`,
+      path: `Talks RGT/rgt-talk-${String(i + 1).padStart(3, "0")}.mp4`,
+      mime: "video/mp4",
+      size: 100000 + i,
+      kind: "video",
+      role: "auto",
+      folder: "raw",
+      exportName: `rgt-talk-${String(i + 1).padStart(3, "0")}.mp4`,
+      importable: true,
+    }));
+    const rgtDrive = { url: LINK, folderId: ROOT_ID, name: "RGT — 118 talks", scannedAt: 0, entries, counts: {}, warnings: [] };
+    assert.equal(driveImport.selectDriveImportEntries(rgtDrive).entries.length, 118, "aucun plafond de 4 fichiers");
     const calls = [];
     globalThis.fetch = async (input, init = {}) => {
       const url = String(input);
       const body = init.body ? JSON.parse(String(init.body)) : null;
       calls.push({ url, body });
       if (url === "/api/drive/scan") {
-        assert.equal(body.fresh, true, "scan frais pour voir les nouveaux talks du Drive");
-        return new Response(JSON.stringify({ drive: bigDrive }), { status: 200, headers: { "content-type": "application/json" } });
+        assert.equal(body.fresh, true, "scan frais avant l'import complet");
+        return new Response(JSON.stringify({ drive: rgtDrive }), { status: 200, headers: { "content-type": "application/json" } });
       }
-      if (/\/drive\/import$/.test(url)) {
-        return new Response(JSON.stringify({ done: true, fileId: body.fileId }), { status: 200, headers: { "content-type": "application/json" } });
+      if (url === "/api/campaigns/cmp_rgt/drive/import-all") {
+        assert.equal(body.url, LINK);
+        return new Response(JSON.stringify({ ok: true, linked: 118, skipped: 0, total: 118, videos: 118 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
       }
       throw new Error(`requête inattendue : ${url}`);
     };
     const progress = [];
-    const res = await driveImport.importNextDriveTalks("cmp_1", LINK, ["t1", "t2", "t3", "t4"], (p) => progress.push(p.message), 4);
-    assert.equal(res.imported, 2, "les talks 5 et 6 sont importés dans la même campagne");
-    assert.deepEqual(res.names, ["talk-5.mp4", "talk-6.mp4"]);
-    assert.equal(res.remaining, 0);
-    const imports = calls.filter((c) => /\/drive\/import$/.test(c.url)).map((c) => c.body.fileId);
-    assert.deepEqual(imports, ["t5", "t6"], "les 4 premiers talks ne sont pas réimportés");
-    // Tout est déjà importé : aucun appel d'import, message clair.
-    calls.length = 0;
-    const none = await driveImport.importNextDriveTalks("cmp_1", LINK, ["t1", "t2", "t3", "t4", "t5", "t6"], undefined, 4);
-    assert.equal(none.imported, 0);
-    assert.equal(calls.filter((c) => /\/drive\/import$/.test(c.url)).length, 0);
+    const res = await driveImport.importDriveIntoCampaign("cmp_rgt", LINK, (p) => progress.push(p.message));
+    assert.equal(res.imported, 118, "les 118 talks sont reliés à la campagne");
+    assert.equal(res.videos, 118);
+    assert.equal(res.scan.name, "RGT — 118 talks");
+    assert.deepEqual(calls.map((c) => c.url), ["/api/drive/scan", "/api/campaigns/cmp_rgt/drive/import-all"], "un seul appel d'import complet");
+    assert.equal(calls.some((c) => /\/drive\/import$/.test(c.url)), false, "l'ancienne route morceau par morceau n'est plus appelée");
+    assert.ok(progress.some((m) => /118/.test(m)), "progression annonce les 118 fichiers");
+  });
+
+  await check("téléchargement direct Drive : un appel, confirmation pour gros fichier, taille vérifiée, refus temporaire signalé", async () => {
+    const work = await mkdtemp(path.join(tmpdir(), "cg-drive-direct-"));
+    try {
+      const dest = path.join(work, "raw", "talk.mp4");
+      const calls = [];
+      const body = "bonjour-drive";
+      const fetchImpl = async (input, init = {}) => {
+        const url = String(input);
+        calls.push(url);
+        if (calls.length === 1) {
+          // Gros fichier : Google renvoie une page avec formulaire de confirmation.
+          return new Response(
+            `<html><body><form id="download-form" action="https://drive.usercontent.google.com/download" method="get">` +
+              `<input type="hidden" name="id" value="driveTalk123456"><input type="hidden" name="export" value="download">` +
+              `<input type="hidden" name="confirm" value="t"><input type="hidden" name="uuid" value="abc-123"></form></body></html>`,
+            { status: 200, headers: { "content-type": "text/html; charset=utf-8" } },
+          );
+        }
+        assert.match(url, /drive\.usercontent\.google\.com\/download\?/);
+        assert.match(url, /id=driveTalk123456/);
+        assert.match(url, /confirm=t/);
+        assert.match(url, /uuid=abc-123/);
+        return new Response(body, { status: 200, headers: { "content-type": "video/mp4" } });
+      };
+      const f = { driveId: "driveTalk123456", name: "talk.mp4", size: body.length };
+      await fetchDriveDirect(f, dest, { fetchImpl, retryPauseMs: 0 });
+      assert.equal(calls.length, 2, "téléchargement direct en un seul passage (page de confirmation puis fichier)");
+      assert.equal(await readFile(dest, "utf8"), body);
+      assert.equal(initRedirect(calls[0]), "https://drive.usercontent.google.com/download?id=driveTalk123456&export=download&confirm=t");
+
+      // Quota temporaire : erreur claire, considérée comme temporaire (retentée automatiquement).
+      const quotaFetch = async () =>
+        new Response("<html>Quota exceeded for quota metric 'download' — too many users have viewed this file</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      let quotaErr = null;
+      try {
+        await fetchDriveDirect(f, dest, { fetchImpl: quotaFetch, retryPauseMs: 0 });
+      } catch (e) {
+        quotaErr = e;
+      }
+      assert.ok(quotaErr, "le quota Drive doit échouer");
+      assert.match(quotaErr.message, /limite temporairement/i);
+      assert.equal(isTemporaryDriveError(quotaErr), true, "quota Drive = erreur temporaire à retenter");
+      assert.equal(isTemporaryDriveError(new Error("Google Drive a refusé l'accès à ce fichier (non partagé)")), false, "fichier non partagé = erreur définitive");
+
+      // Fichier tronqué : jamais laissé dans raw/.
+      const shortFetch = async () => new Response("court", { status: 200, headers: { "content-type": "video/mp4" } });
+      const dest2 = path.join(work, "raw", "tronque.mp4");
+      let truncErr = null;
+      try {
+        await fetchDriveDirect({ ...f, size: 50 }, dest2, { fetchImpl: shortFetch, retryPauseMs: 0 });
+      } catch (e) {
+        truncErr = e;
+      }
+      assert.ok(truncErr);
+      assert.match(truncErr.message, /incomplet/i);
+      assert.equal(isTemporaryDriveError(truncErr), true, "téléchargement incomplet = retenté");
+      assert.equal(existsSync(dest2), false, "aucun fichier tronqué conservé");
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
   });
 
   await check("chat : dossier Drive ouvert pour de vrai, briefs lus, proposition prête sans lien vidéo", async () => {

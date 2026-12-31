@@ -6,7 +6,11 @@
   "description": "Moteur de rendu cloud CLIP & GO (Remotion 4K + HyperFrames + FFmpeg + Workers AI)",
   "dependencies": {
     "@fontsource/anton": "^6.0.1",
+    "@fontsource/bebas-neue": "^6.0.1",
+    "@fontsource/caveat": "^6.0.2",
+    "@fontsource/dm-serif-display": "^6.0.1",
     "@fontsource/inter": "^6.0.1",
+    "@fontsource/playfair-display": "^6.0.2",
     "@remotion/bundler": "4.0.552",
     "@remotion/cli": "4.0.552",
     "@remotion/renderer": "4.0.552",

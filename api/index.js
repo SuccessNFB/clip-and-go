@@ -16,12 +16,6 @@ function isStrictBrief(brief) {
   if (!brief) return false;
   return typeof brief.strict === "boolean" ? brief.strict : brief.voiceover === false;
 }
-function briefTextBlock(fileName, text, maxChars = 3500) {
-  const clean2 = String(text || "").trim();
-  if (!clean2) return "";
-  return `Brief joint (${fileName}) :
-${clean2.slice(0, maxChars)}`;
-}
 function removeBriefTextBlock(notes, fileName) {
   const base = String(notes || "").trim();
   const label = String(fileName || "").trim();
@@ -2186,24 +2180,6 @@ async function openDriveDownload(entry, opts = {}) {
   }
   return res;
 }
-async function resolveDriveSize(entry, fetchImpl = fetch) {
-  if (entry.size != null) return entry.size;
-  if (entry.mime === GDOC_MIME) {
-    const res2 = await openDriveDownload(entry, { fetchImpl });
-    if (!res2.ok) throw new DriveError(`Export du document Google refus\xE9 (${res2.status}).`);
-    return (await res2.arrayBuffer()).byteLength;
-  }
-  const res = await openDriveDownload(entry, { fetchImpl, range: { start: 0, end: 0 } });
-  if (!res.ok) throw new DriveError(`T\xE9l\xE9chargement Drive refus\xE9 (${res.status}).`);
-  const cr = res.headers.get("content-range") || "";
-  const total = cr.match(/\/(\d+)\s*$/);
-  if (total) {
-    await res.body?.cancel().catch(() => void 0);
-    return Number(total[1]);
-  }
-  const buf = await res.arrayBuffer();
-  return buf.byteLength;
-}
 var BriefTextError = class extends Error {
   constructor(message) {
     super(message);
@@ -4289,7 +4265,7 @@ R\xE9ponds UNIQUEMENT par un JSON valide :
     values: strList(parsed.values, 6, 50),
     keywords: strList(parsed.keywords, 10, 40),
     colors: { accent, bg, ink },
-    font: parsed.font === "sans" ? "sans" : parsed.font === "display" ? "display" : fallback?.font || "display",
+    font: ["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(parsed.font)) ? parsed.font : fallback?.font || "display",
     visualStyle: compact(String(parsed.visualStyle || fallback?.visualStyle || preset.visualStyle), 260),
     baseStyle,
     styleRationale: compact(String(parsed.styleRationale || fallback?.styleRationale || ""), 240) || void 0,
@@ -6876,6 +6852,7 @@ function campaignClippedKey(campaignId) {
 function emptyCheckpoint() {
   return {
     doneVideos: [],
+    treatedVideos: [],
     nextIdx: 0,
     totalClips: 0,
     inventory: [],
@@ -6925,6 +6902,7 @@ function sanitizeCheckpoint(input, prev = emptyCheckpoint()) {
   const o = input && typeof input === "object" ? input : {};
   const out = {
     doneVideos: o.doneVideos !== void 0 ? names(o.doneVideos) : [...prev.doneVideos],
+    treatedVideos: o.treatedVideos !== void 0 ? names(o.treatedVideos) : o.doneVideos !== void 0 ? names(o.doneVideos) : [...prev.treatedVideos],
     nextIdx: o.nextIdx !== void 0 && Number.isFinite(Number(o.nextIdx)) ? Math.max(0, Math.round(Number(o.nextIdx))) : prev.nextIdx,
     totalClips: o.totalClips !== void 0 && Number.isFinite(Number(o.totalClips)) ? Math.max(0, Math.round(Number(o.totalClips))) : prev.totalClips,
     inventory: o.inventory !== void 0 ? list(o.inventory) : prev.inventory,
@@ -7153,7 +7131,7 @@ function sanitizeBrandKit(raw) {
     values: list2(o.values, 6),
     keywords: list2(o.keywords, 10),
     colors: { accent, bg, ink },
-    font: o.font === "sans" ? "sans" : o.font === "display" ? "display" : void 0,
+    font: ["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(o.font)) ? o.font : void 0,
     visualStyle: str(o.visualStyle).slice(0, 260) || void 0,
     baseStyle: STYLES2.includes(o.baseStyle) ? o.baseStyle : "clean",
     styleRationale: str(o.styleRationale).slice(0, 240) || void 0,
@@ -7209,29 +7187,6 @@ function suffixedFileName(name, n) {
   const ext = m?.[2] || "";
   const room = Math.max(8, 70 - ext.length - String(n).length - 1);
   return `${stem.slice(0, room)}-${n}${ext}`;
-}
-function concatBytes(a, b) {
-  const out = new Uint8Array(a.length + b.length);
-  out.set(a, 0);
-  out.set(b, a.length);
-  return out;
-}
-async function readKvChunks(env, campaignId, fileId, chunks) {
-  const parts = [];
-  let total = 0;
-  for (let i = 0; i < chunks; i++) {
-    const buf = await env.UPLOADS.get(`cup/${campaignId}/${fileId}/${i}`, "arrayBuffer");
-    if (!buf) throw new Error(`morceau ${i + 1}/${chunks} introuvable`);
-    parts.push(new Uint8Array(buf));
-    total += buf.byteLength;
-  }
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const p of parts) {
-    out.set(p, off);
-    off += p.byteLength;
-  }
-  return out;
 }
 function sanitizeFileName(raw) {
   const base = String(raw || "").replace(/\\/g, "/").split("/").pop() || "";
@@ -7433,6 +7388,8 @@ function normalizeBriefInput(input, meta) {
     watermark: optBool("watermark")
   };
   const brandKit = sanitizeBrandKit(pick("brandKit", prev?.brandKit ?? null));
+  const typographyRaw = pick("typography", prev?.typography ?? "");
+  const typography = ["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(typographyRaw)) ? typographyRaw : void 0;
   const prevRefs = Array.isArray(prev?.referenceUrls) ? prev.referenceUrls : [];
   const referenceUrls = has("referenceUrls") ? sanitizeReferenceUrls(input.referenceUrls) : prevRefs;
   const refsChanged = JSON.stringify(referenceUrls) !== JSON.stringify(prevRefs);
@@ -7472,7 +7429,8 @@ function normalizeBriefInput(input, meta) {
     referenceUrls,
     referenceStyle,
     options,
-    brandKit
+    brandKit,
+    ...typography ? { typography } : {}
   };
 }
 async function deleteProjectRelease(env, projectId) {
@@ -8053,6 +8011,46 @@ function registerCampaignRoutes(app2, deps) {
     if (parsedRange) headers["content-range"] = `bytes ${start}-${end}/${size}`;
     return new Response(stream, { status: parsedRange ? 206 : 200, headers });
   });
+  app2.get("/api/campaigns/:id/files/:fileId/ocr-image", async (c) => {
+    const id = c.req.param("id");
+    const fileId = c.req.param("fileId");
+    const file = await c.env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, id).first();
+    if (!file || file.status !== "ready") return error("Fichier introuvable.", 404);
+    if (file.storage !== "drive") return error("Image locale : utilisez son adresse directe.", 400);
+    const driveId = String(file.path || "").replace(/^drive:/, "");
+    if (!driveId) return error("R\xE9f\xE9rence Drive invalide.", 500);
+    const thumb = `https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w1600`;
+    let upstream = null;
+    try {
+      const r = await fetch(thumb, {
+        headers: { "user-agent": "Mozilla/5.0 (compatible; ClipAndGo/1.0)" },
+        redirect: "follow"
+      });
+      if (r.ok && (r.headers.get("content-type") || "").startsWith("image/")) upstream = r;
+    } catch {
+      upstream = null;
+    }
+    if (!upstream) {
+      try {
+        const r = await openDriveDownload({ id: driveId, mime: "", name: String(file.name) }, { timeoutMs: 3e4 });
+        if (r.ok) upstream = r;
+      } catch {
+        upstream = null;
+      }
+    }
+    if (!upstream) return error("Image Drive indisponible pour l'analyse.", 502);
+    const type = upstream.headers.get("content-type") || "image/jpeg";
+    const bytes = await upstream.arrayBuffer();
+    return new Response(bytes, {
+      status: 200,
+      headers: {
+        "content-type": type,
+        "content-length": String(bytes.byteLength),
+        "cache-control": "private, max-age=300",
+        "x-content-type-options": "nosniff"
+      }
+    });
+  });
   app2.post("/api/drive/scan", async (c) => {
     const body = await c.req.json().catch(() => ({}));
     const url = str(body?.url).trim();
@@ -8159,271 +8157,6 @@ function registerCampaignRoutes(app2, deps) {
     }
     return json({ ok: true, linked, skipped, total: scan.entries.length, videos });
   });
-  app2.post("/api/campaigns/:id/drive/import", async (c) => {
-    const id = c.req.param("id");
-    const env = c.env;
-    const body = await c.req.json().catch(() => ({}));
-    const url = str(body.url).trim();
-    const fileId = str(body.fileId).trim();
-    const row = await getCampaignRow(env, id);
-    if (!row) return error("Campagne introuvable.", 404);
-    if (row.status === "generating") {
-      return error("G\xE9n\xE9ration en cours : attendez la fin avant d'importer depuis le Drive.", 409);
-    }
-    let scan;
-    try {
-      scan = await scanDriveFolderCached(env, url);
-    } catch (e) {
-      return error(e.message || "Dossier Drive illisible.", 400);
-    }
-    const entry = scan.entries.find((e) => e.id === fileId);
-    if (!entry) return error("Fichier introuvable dans le dossier Drive : relancez l'analyse du dossier.", 404);
-    if (!entry.importable || !entry.folder) return error(entry.reason || "Ce fichier ne peut pas \xEAtre import\xE9.", 400);
-    const folder = entry.folder;
-    const brief = safeJsonParse(row.brief, null);
-    if (!brief) return error("Brief de campagne illisible.", 500);
-    const driveFiles = sanitizeDriveFiles(void 0, brief.driveFiles);
-    const mediaRoles = sanitizeMediaRoles(void 0, brief.mediaRoles);
-    let assignedName = entry.exportName;
-    let existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?").bind(id, folder, assignedName).first();
-    let bump = 2;
-    while (existing && driveFiles[assignedName] !== entry.id) {
-      assignedName = suffixedFileName(entry.exportName, bump++);
-      existing = await env.DB.prepare("SELECT * FROM campaign_files WHERE campaign_id = ? AND folder = ? AND name = ?").bind(id, folder, assignedName).first();
-    }
-    const saveBrief = async (b, at2) => {
-      await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(b), at2, id).run();
-    };
-    if (existing && existing.status === "ready" && driveFiles[assignedName] === entry.id) {
-      return json({ done: true, file: mapFile(existing), name: assignedName, role: entry.role });
-    }
-    const gdoc = entry.mime === GDOC_MIME;
-    let prefetched = null;
-    let size;
-    try {
-      if (gdoc) {
-        const res0 = await openDriveDownload(entry);
-        if (!res0.ok) return error(`Export du document Google refus\xE9 (${res0.status}).`, 502);
-        prefetched = new Uint8Array(await res0.arrayBuffer());
-        size = prefetched.byteLength;
-      } else {
-        size = existing?.size != null && Number(existing.size) > 0 ? Number(existing.size) : await resolveDriveSize(entry);
-      }
-    } catch (e) {
-      return error(e.message || "T\xE9l\xE9chargement Drive impossible.", 502);
-    }
-    if (size < 1 || entry.kind === "video" && size < 64) return error("Fichier vide ou invalide.", 400);
-    if (entry.kind === "doc" && size > DOC_MAX_BYTES2) return error("Brief trop lourd : 25 Mo maximum.", 413);
-    if ((entry.kind === "image" || entry.kind === "audio") && size > SMALL_MAX_BYTES2) {
-      return error("Fichier trop lourd : 10 Mo maximum pour les images et l'audio.", 413);
-    }
-    const chunkSize = chunkBytes(env);
-    const chunks = Math.max(1, Math.ceil(size / chunkSize));
-    if (chunks > MAX_CHUNKS2) return error("Vid\xE9o trop lourde (limite de morceaux d\xE9pass\xE9e).", 413);
-    const now = nowMs();
-    let cfId;
-    let uploaded;
-    if (existing) {
-      cfId = String(existing.id);
-      uploaded = new Set(
-        safeJsonParse(existing.uploaded_chunks, []).filter((n) => Number.isInteger(n) && n >= 0 && n < chunks)
-      );
-    } else {
-      cfId = newId("cf");
-      uploaded = /* @__PURE__ */ new Set();
-      const kind = kindFromExt(extOf2(assignedName));
-      await env.DB.prepare(
-        `INSERT INTO campaign_files (id, campaign_id, folder, name, path, kind, size, storage, chunk_count, uploaded_chunks, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'kv', ?, '[]', 'uploading', ?, ?)`
-      ).bind(cfId, id, folder, assignedName, `campaigns/${String(row.slug)}/${folder}/${assignedName}`, kind, size, chunks, now, now).run();
-    }
-    const baseBrief = {
-      ...brief,
-      driveUrl: scan.url,
-      driveFolderId: scan.folderId,
-      driveFiles: { ...driveFiles, [assignedName]: entry.id },
-      mediaRoles
-    };
-    await saveBrief(baseBrief, now);
-    const persistProgress = async () => {
-      await env.DB.prepare("UPDATE campaign_files SET uploaded_chunks = ?, size = ?, chunk_count = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify([...uploaded].sort((a, b) => a - b)), size, chunks, nowMs(), cfId).run();
-    };
-    const putChunk = async (index, bytes) => {
-      const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-      await env.UPLOADS.put(`cup/${id}/${cfId}/${index}`, copy);
-      uploaded.add(index);
-    };
-    let startChunk = 0;
-    while (uploaded.has(startChunk) && startChunk < chunks) startChunk++;
-    if (startChunk < chunks) {
-      const started = Date.now();
-      const timeBudgetMs = 2e5;
-      const rangeStart = startChunk * chunkSize;
-      const rangeEnd = Math.min(size - 1, chunks * chunkSize - 1);
-      const expected = rangeEnd - rangeStart + 1;
-      let index = startChunk;
-      let pending = new Uint8Array(0);
-      let collected = 0;
-      let skip = 0;
-      let timedOut = false;
-      let ended = false;
-      let streamError = "";
-      let reader = null;
-      let prefetchedOffset = rangeStart;
-      if (!prefetched) {
-        let res;
-        try {
-          res = await openDriveDownload(entry, { range: { start: rangeStart, end: rangeEnd }, timeoutMs: timeBudgetMs + 3e4 });
-        } catch (e) {
-          return error(e.message || "T\xE9l\xE9chargement Drive impossible.", 502);
-        }
-        if (!res.ok) return error(`Google Drive a refus\xE9 le t\xE9l\xE9chargement (${res.status}).`, 502);
-        const ctype = (res.headers.get("content-type") || "").toLowerCase();
-        if (ctype.includes("text/html")) {
-          return error("Google Drive n'a pas renvoy\xE9 le fichier (dossier non public ou quota atteint).", 502);
-        }
-        if (res.status === 200 && rangeStart > 0) skip = rangeStart;
-        if (!res.body) return error("Flux de t\xE9l\xE9chargement Drive vide.", 502);
-        reader = res.body.getReader();
-      }
-      while (!ended) {
-        if (Date.now() - started > timeBudgetMs) {
-          timedOut = true;
-          break;
-        }
-        let value;
-        if (prefetched) {
-          if (prefetchedOffset > rangeEnd || prefetchedOffset >= prefetched.length) {
-            ended = true;
-            break;
-          }
-          value = prefetched.subarray(prefetchedOffset, Math.min(prefetched.length, prefetchedOffset + 256 * 1024));
-          prefetchedOffset += value.length;
-        } else {
-          let r;
-          try {
-            r = await reader.read();
-          } catch (e) {
-            streamError = e?.message || "flux interrompu";
-            break;
-          }
-          if (r.done) {
-            ended = true;
-            break;
-          }
-          value = r.value;
-        }
-        if (!value || !value.length) continue;
-        let chunk = value;
-        if (skip > 0) {
-          const drop = Math.min(skip, chunk.length);
-          chunk = chunk.subarray(drop);
-          skip -= drop;
-          if (!chunk.length) continue;
-        }
-        if (collected + chunk.length > expected) chunk = chunk.subarray(0, Math.max(0, expected - collected));
-        if (!chunk.length) {
-          ended = true;
-          break;
-        }
-        collected += chunk.length;
-        pending = pending.length ? concatBytes(pending, chunk) : chunk.slice();
-        while (index < chunks && pending.length >= chunkSize) {
-          await putChunk(index, pending.subarray(0, chunkSize));
-          pending = pending.subarray(chunkSize);
-          index++;
-          if (index % 2 === 0) await persistProgress();
-        }
-        if (collected >= expected) {
-          ended = true;
-          break;
-        }
-      }
-      if (reader) {
-        try {
-          await reader.cancel();
-        } catch {
-        }
-      }
-      if (timedOut || streamError) {
-        await persistProgress();
-        if (index > startChunk) {
-          return json({ done: false, nextChunk: index, chunks, uploaded: index });
-        }
-        return error(
-          streamError ? `T\xE9l\xE9chargement Drive interrompu : ${streamError.slice(0, 160)}. R\xE9essayez.` : "Import Drive interrompu, r\xE9essayez.",
-          502
-        );
-      }
-      if (collected < expected) {
-        await persistProgress();
-        return error(`T\xE9l\xE9chargement Drive incomplet (${collected}/${expected} octets). R\xE9essayez.`, 502);
-      }
-      while (index < chunks && pending.length > 0) {
-        const part = pending.subarray(0, Math.min(chunkSize, pending.length));
-        await putChunk(index, part);
-        pending = pending.subarray(part.length);
-        index++;
-      }
-      if (uploaded.size < chunks) {
-        await persistProgress();
-        return error("Import Drive incomplet : morceaux manquants. Relancez l'import.", 502);
-      }
-    }
-    const at = nowMs();
-    await env.DB.prepare(
-      "UPDATE campaign_files SET status='ready', storage='kv', uploaded_chunks=?, size=?, chunk_count=?, updated_at=? WHERE id=?"
-    ).bind(JSON.stringify([...uploaded].sort((a, b) => a - b)), size, chunks, at, cfId).run();
-    const finalRoles = sanitizeMediaRoles(void 0, baseBrief.mediaRoles);
-    if (folder === "raw" && DRIVE_ROLES.includes(entry.role)) {
-      finalRoles[assignedName] = entry.role;
-    }
-    let notes = baseBrief.notes || "";
-    let logo = baseBrief.logo || "";
-    let music = baseBrief.music || "";
-    let musics = Array.isArray(baseBrief.musics) ? [...baseBrief.musics] : music ? [music] : [];
-    const warnings = [];
-    if (entry.role === "logo" && !logo) logo = assignedName;
-    if (entry.role === "music") {
-      if (!music) music = assignedName;
-      if (!musics.includes(assignedName)) musics.push(assignedName);
-      musics = musics.slice(0, 12);
-    }
-    if (folder === "refs" && kindFromExt(extOf2(assignedName)) === "file") {
-      try {
-        const bytes = await readKvChunks(env, id, cfId, chunks);
-        const text = await extractBriefBytes(assignedName, bytes);
-        const header = `Brief joint (${assignedName}) :`;
-        if (text && !notes.includes(header)) {
-          const block = briefTextBlock(assignedName, text, 3500);
-          if (block && notes.length < 6e3) notes = `${notes ? `${notes}
-
-` : ""}${block}`.trim().slice(0, 6e3);
-        }
-      } catch (e) {
-        warnings.push(
-          `Texte de ${assignedName} non extrait : ${e?.message || "document illisible"}. Le fichier reste joint.`
-        );
-      }
-    }
-    const finalBrief = {
-      ...baseBrief,
-      notes,
-      logo,
-      music,
-      musics,
-      mediaRoles: finalRoles,
-      driveFiles: { ...driveFiles, [assignedName]: entry.id },
-      driveUrl: scan.url,
-      driveFolderId: scan.folderId,
-      updatedAt: new Date(at).toISOString()
-    };
-    await saveBrief(finalBrief, at);
-    const finalRow = await env.DB.prepare("SELECT * FROM campaign_files WHERE id = ?").bind(cfId).first();
-    return json(
-      { done: true, file: mapFile(finalRow || {}), name: assignedName, role: entry.role, warnings }
-    );
-  });
   app2.post("/api/campaigns/:id/generate", async (c) => {
     const id = c.req.param("id");
     const env = c.env;
@@ -8444,7 +8177,7 @@ function registerCampaignRoutes(app2, deps) {
           ).bind(id).first();
           if (Number(published?.n ?? 0) > 0) {
             return error(
-              "Tous les talks de ce projet ont d\xE9j\xE0 leurs clips. Importez les talks suivants du Drive (ou ajoutez une vid\xE9o) pour en produire de nouveaux.",
+              "Tous les talks de ce projet ont d\xE9j\xE0 leurs clips. Ajoutez une vid\xE9o ou un autre dossier Drive pour en produire de nouveaux.",
               400
             );
           }
@@ -8530,37 +8263,7 @@ function registerCampaignRoutes(app2, deps) {
     const file = await c.env.DB.prepare("SELECT * FROM campaign_files WHERE id = ? AND campaign_id = ?").bind(fileId, campaignId).first();
     if (!file) return error("Morceau de fichier introuvable.", 404);
     if (file.storage === "drive") {
-      const driveId = String(file.path || "").replace(/^drive:/, "");
-      if (!driveId) return error("R\xE9f\xE9rence Drive invalide.", 500);
-      const size = Math.max(0, Number(file.size ?? 0));
-      const cs = chunkBytes(c.env);
-      const start = index * cs;
-      const end = size > 0 ? Math.min(size - 1, start + cs - 1) : void 0;
-      if (size > 0 && start >= size) return error("Morceau de fichier introuvable.", 404);
-      let res;
-      try {
-        res = await openDriveDownload(
-          { id: driveId, mime: "", name: String(file.name) },
-          end != null ? { range: { start, end }, timeoutMs: 9e4 } : { timeoutMs: 9e4 }
-        );
-      } catch (e) {
-        return error(e.message || "T\xE9l\xE9chargement Drive impossible.", 502);
-      }
-      if (!res.ok && res.status !== 206) return error(`Drive a refus\xE9 le fichier (${res.status}).`, 502);
-      const buf = new Uint8Array(await res.arrayBuffer());
-      let out;
-      if (res.status === 206) {
-        out = buf;
-      } else if (end != null && buf.byteLength > end) {
-        out = buf.subarray(start, end + 1);
-      } else {
-        out = start === 0 ? buf : new Uint8Array(0);
-      }
-      if (!out.byteLength) return error("Morceau Drive vide.", 502);
-      return new Response(out, {
-        status: 200,
-        headers: { "content-type": "application/octet-stream", "content-length": String(out.byteLength) }
-      });
+      return error("Les fichiers Drive sont lus directement par le moteur, sans passer par un morceau.", 400);
     }
     const data = await c.env.UPLOADS.get(`cup/${campaignId}/${fileId}/${index}`, "arrayBuffer");
     if (!data) return error("Morceau de fichier introuvable.", 404);

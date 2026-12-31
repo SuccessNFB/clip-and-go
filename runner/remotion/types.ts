@@ -14,6 +14,7 @@ export type StyleId =
   | "comic"
   | "ref";
 export type LayoutId = "cover" | "blur";
+export type FontFamilyKey = "display" | "sans" | "condensed" | "editorial" | "serif" | "script";
 
 export interface ThemeTokens {
   accent: string;
@@ -29,7 +30,7 @@ export interface ThemeTokens {
   shadeBottom: number;
   titleShadow: boolean;
   // Habillage avancé (styles ajoutés : carte, affiche, comics…)
-  titleFamily?: "display" | "sans";
+  titleFamily?: FontFamilyKey;
   titleWeight?: number;
   titleUppercase?: boolean;
   titleTracking?: number;
@@ -42,7 +43,7 @@ export interface ThemeTokens {
   barW?: number;
   barH?: number;
   barShadow?: string;
-  capFont?: "display" | "sans";
+  capFont?: FontFamilyKey;
   capWeight?: number;
   capScale?: number;
   capCard?: string | null;
@@ -100,4 +101,6 @@ export interface OverlayProps {
   groups: CaptionGroup[];
   options: OverlayOptions;
   logoSrc?: string | null;
+  /** Rendu en un passage : fichier de base copié dans public/ du bundle Remotion. */
+  baseVideo?: string | null;
 }

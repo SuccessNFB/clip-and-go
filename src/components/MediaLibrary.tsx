@@ -13,6 +13,8 @@ import {
   mediaCategoryLabel,
   type MediaCategoryId,
 } from "../shared/mediaLibrary";
+import { classifyImageText, ocrExcerpt, shouldInspectImageName } from "../shared/imageInspect";
+import { recognizeImageText } from "../lib/ocr";
 import { Icon, Spinner, formatBytes } from "../lib/ui";
 
 const PAGE_SIZE = 24;
@@ -59,6 +61,11 @@ export default function MediaLibrary({
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [preview, setPreview] = useState<CampaignFile | null>(null);
   const [broken, setBroken] = useState<Record<string, boolean>>({});
+  const [ocrNote, setOcrNote] = useState("");
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrTexts, setOcrTexts] = useState<Record<string, string>>({});
+  const [previewOcrBusy, setPreviewOcrBusy] = useState(false);
+  const inspectedRef = useRef<Set<string>>(new Set());
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const initialized = useRef(false);
@@ -115,6 +122,68 @@ export default function MediaLibrary({
     };
   }, [preview]);
 
+  const ocrUrlFor = (file: CampaignFile): string => {
+    const raw =
+      file.storage === "drive"
+        ? `/api/campaigns/${encodeURIComponent(file.campaignId)}/files/${encodeURIComponent(file.id)}/ocr-image`
+        : fileUrl(file);
+    return typeof window === "undefined" ? raw : new URL(raw, window.location.origin).href;
+  };
+
+  async function readImageText(file: CampaignFile): Promise<string | null> {
+    try {
+      const text = await recognizeImageText(ocrUrlFor(file));
+      setOcrTexts((prev) => ({ ...prev, [file.id]: text }));
+      return text;
+    } catch {
+      return null;
+    }
+  }
+
+  // Images aux noms génériques (uuid Drive) encore rangées dans Photos : l'OCR lit leur contenu
+  // et celles qui sont des captures ou des notes écrites passent automatiquement dans Consignes.
+  useEffect(() => {
+    const todo = files
+      .filter(
+        (f) =>
+          f.status === "ready" &&
+          (f.kind === "image" || isImageLike(f.name)) &&
+          f.folder === "refs" &&
+          shouldInspectImageName({ name: f.name, kind: f.kind }) &&
+          !inspectedRef.current.has(f.id) &&
+          categorizeFile(f, brief) === "photos",
+      )
+      .slice(0, 12);
+    if (!todo.length) {
+      setOcrBusy(false);
+      setOcrNote("");
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      setOcrBusy(true);
+      for (let i = 0; i < todo.length; i++) {
+        const f = todo[i];
+        if (cancelled) break;
+        inspectedRef.current.add(f.id);
+        setOcrNote(`Lecture OCR ${i + 1}/${todo.length} : ${f.name.slice(0, 14)}…`);
+        const text = await readImageText(f);
+        if (cancelled) break;
+        if (text && classifyImageText(text) === "consignes") {
+          await onSetCategory(f, "consignes");
+        }
+      }
+      if (!cancelled) {
+        setOcrNote("");
+        setOcrBusy(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [files, brief]);
+
   const def = MEDIA_CATEGORIES.find((c) => c.id === active) || MEDIA_CATEGORIES[0];
   const list = categories[def.id] || [];
   const q = query.trim().toLowerCase();
@@ -139,6 +208,9 @@ export default function MediaLibrary({
   const previewAuto = preview
     ? categorizeFile(preview, { ...(brief || {}), fileCategories: undefined } as CampaignBrief)
     : "other";
+  const previewIsImage = preview ? preview.kind === "image" || isImageLike(preview.name) : false;
+  const previewOcrText = preview ? ocrTexts[preview.id] || "" : "";
+  const previewOcrSaysConsignes = Boolean(previewOcrText && classifyImageText(previewOcrText) === "consignes");
 
   return (
     <section className="ax-media" aria-label="Médiathèque du projet">
@@ -152,7 +224,8 @@ export default function MediaLibrary({
           </h2>
           <p className="ax-section-sub">
             {total} fichier{total > 1 ? "s" : ""} rangé{total > 1 ? "s" : ""} par catégorie. Le classement utilise le rôle
-            Drive, le type et le nom de chaque fichier (captures, consignes, photos). Chaque fichier s'ouvre et se télécharge.
+            Drive, le type, le nom et le texte lu par OCR sur les images aux noms génériques : une capture ou une note
+            écrite rejoint « Consignes ». Chaque fichier s'ouvre et se télécharge.
           </p>
         </div>
         <span className="ax-count-chip">{total} fichier{total > 1 ? "s" : ""}</span>
@@ -189,6 +262,11 @@ export default function MediaLibrary({
               aria-label={`Chercher dans ${def.label}`}
             />
           </div>
+          {ocrNote ? (
+            <span className="ax-ocr-note" role="status">
+              <Spinner size={13} /> {ocrNote}
+            </span>
+          ) : null}
           {def.id === "consignes" && hasDocs ? (
             <button
               type="button"
@@ -259,6 +337,7 @@ export default function MediaLibrary({
                   </span>
                   <span className="ax-media-meta">
                     {formatBytes(f.size)} · {f.storage === "drive" ? "Drive" : "Studio privé"}
+                    {ocrTexts[f.id] && classifyImageText(ocrTexts[f.id]) === "consignes" ? " · texte de consigne lu" : ""}
                   </span>
                 </button>
               </li>
@@ -366,6 +445,45 @@ export default function MediaLibrary({
                   L'aperçu est la vignette du fichier. Le fichier d'origine (photo HEIC, vidéo 4K) s'ouvre dans Drive ou
                   se télécharge avec les boutons ci-dessous.
                 </p>
+              ) : null}
+
+              {previewIsImage ? (
+                <div className="ax-media-ocr">
+                  <div className="ax-media-ocr-head">
+                    <b>Texte de l'image (OCR)</b>
+                    <button
+                      type="button"
+                      className="btn btn-soft btn-sm"
+                      onClick={async () => {
+                        if (!preview || previewOcrBusy) return;
+                        setPreviewOcrBusy(true);
+                        const text = await readImageText(preview);
+                        setPreviewOcrBusy(false);
+                        if (text && classifyImageText(text) === "consignes" && previewAuto !== "consignes") {
+                          void onSetCategory(preview, "consignes");
+                        }
+                      }}
+                      disabled={previewOcrBusy || ocrBusy}
+                    >
+                      {previewOcrBusy ? <Spinner size={13} /> : <Icon name="note" size={14} />}{" "}
+                      {previewOcrText ? "Relire l'image" : "Lire le texte"}
+                    </button>
+                  </div>
+                  {previewOcrText ? (
+                    <>
+                      <p className="ax-media-ocr-text">{ocrExcerpt(previewOcrText, 460)}</p>
+                      <small>
+                        {previewOcrSaysConsignes
+                          ? "Contenu de consigne ou de note détecté : l'image est classée dans Consignes."
+                          : "Pas assez de texte utile pour une consigne : l'image reste une photo."}
+                      </small>
+                    </>
+                  ) : (
+                    <small>
+                      Lecture locale dans le navigateur (français + anglais). Aucune image n'est envoyée à un service externe.
+                    </small>
+                  )}
+                </div>
               ) : null}
 
               <div className="ax-media-actions">

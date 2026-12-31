@@ -8,6 +8,7 @@ import {
   type EngineId,
   type PlatformId,
   type StyleId,
+  type TypographyId,
 } from "../shared/types";
 
 // Formulaire du brief de projet, partagé entre la création et la page projet.
@@ -47,7 +48,18 @@ export interface BriefForm {
   music: string;
   /** Liens de vidéos de référence (un par ligne, 3 max) pour apprendre le style de montage. */
   referenceUrls: string;
+  /** Police d'écriture des clips ("" = auto : Bebas Neue pour le titre, Inter pour les sous-titres). */
+  typography: TypographyId | "";
 }
+
+export const TYPOGRAPHIES: { id: TypographyId; label: string; sample: string; family: string; weight: number; note: string }[] = [
+  { id: "condensed", label: "Condensée", sample: "Bebas Neue", family: "'Bebas Neue', 'Anton', sans-serif", weight: 400, note: "Titres hauts et serrés, façon affiche de presse" },
+  { id: "editorial", label: "Éditoriale", sample: "Playfair Display", family: "'Playfair Display', Georgia, serif", weight: 800, note: "Serif de magazine, élégante et affirmée" },
+  { id: "serif", label: "Serif", sample: "DM Serif Display", family: "'DM Serif Display', Georgia, serif", weight: 400, note: "Serif ronde, chaleureuse et lisible" },
+  { id: "script", label: "Manuscrite", sample: "Caveat", family: "'Caveat', cursive", weight: 700, note: "Écriture à la main pour un ton complice" },
+  { id: "display", label: "Impact", sample: "Anton", family: "'Anton', Impact, sans-serif", weight: 400, note: "Bloc massif, très direct" },
+  { id: "sans", label: "Sans", sample: "Inter", family: "'Inter', system-ui, sans-serif", weight: 900, note: "Sobre et moderne" },
+];
 
 export const DEFAULT_BRIEF_FORM: BriefForm = {
   name: "",
@@ -66,6 +78,7 @@ export const DEFAULT_BRIEF_FORM: BriefForm = {
   cutSilences: true,
   music: "",
   referenceUrls: "",
+  typography: "",
 };
 
 export function splitList(v: string): string[] {
@@ -94,6 +107,7 @@ export function briefToForm(brief: CampaignBrief): BriefForm {
     cutSilences: brief.cutSilences !== false,
     music: brief.music || "",
     referenceUrls: (brief.referenceUrls || []).join("\n"),
+    typography: brief.typography || "",
   };
 }
 
@@ -117,6 +131,7 @@ export function formToBriefInput(form: BriefForm): CampaignBriefInput {
     cutSilences: form.cutSilences,
     music: form.music.trim(),
     referenceUrls: splitList(form.referenceUrls),
+    ...(form.typography ? { typography: form.typography } : {}),
   };
 }
 
@@ -293,6 +308,37 @@ export default function BriefFields({
       <p className="field-hint">
         Clipio analyse la vidéo au lancement de la création : rythme des coupes, durée des plans, palette, mouvement.
         Le montage appris s'applique ensuite à tous les clips. Aucun style préfait n'est imposé.
+      </p>
+      <h3 className="bf-sub">Police d'écriture des clips</h3>
+      <p className="field-hint">
+        Les polices sont embarquées dans le rendu : elles s'appliquent au titre et aux sous-titres, sans téléchargement au moment du montage.
+      </p>
+      <div className="type-picker" role="radiogroup" aria-label="Police d'écriture des clips">
+        {TYPOGRAPHIES.map((t) => {
+          const active = form.typography === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              className={`type-card${active ? " is-active" : ""}`}
+              onClick={() => onChange({ typography: active ? "" : t.id })}
+              title={t.note}
+            >
+              <span className="type-sample" style={{ fontFamily: t.family, fontWeight: t.weight }}>
+                {t.sample}
+              </span>
+              <span className="type-label">{t.label}</span>
+              <span className="type-note">{t.note}</span>
+            </button>
+          );
+        })}
+      </div>
+      <p className="field-hint">
+        {form.typography
+          ? "Cette police remplace le duo automatique. Cliquez à nouveau pour revenir à Bebas Neue + Inter."
+          : "Automatique : Bebas Neue pour le titre, Inter pour les sous-titres. Choisissez une police pour l'appliquer aux deux."}
       </p>
       <div className="brief-fields-end" hidden aria-hidden="true" />
     </div>

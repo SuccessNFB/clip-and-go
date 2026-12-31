@@ -179,7 +179,7 @@ export default function ClipioPanel({
     <section className={`cp${className ? ` ${className}` : ""}`} aria-label="Clipio, assistant du clip">
       <header className="cp-head">
         <span className="cp-mascot" aria-hidden="true">
-          <ClipioMascot size="compact" awake={!busy} talking={busy} mood={busy ? "working" : "happy"} />
+          <ClipioMascot size="default" awake={!busy} talking={busy} mood={busy ? "working" : "happy"} />
         </span>
         <div className="cp-head-text">
           <b>Clipio</b>

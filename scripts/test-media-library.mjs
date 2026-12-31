@@ -7,15 +7,14 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const dir = await mkdtemp(path.join(tmpdir(), "cg-media-"));
-const outfile = path.join(dir, "media.mjs");
-await build({
-  entryPoints: [path.resolve("src/shared/mediaLibrary.ts")],
-  bundle: true,
-  format: "esm",
-  platform: "node",
-  outfile,
-  logLevel: "error",
-});
+const outfile = path.join(dir, "mediaLibrary.mjs");
+const inspectOut = path.join(dir, "imageInspect.mjs");
+for (const [entryPoints, out] of [
+  [[path.resolve("src/shared/mediaLibrary.ts")], outfile],
+  [[path.resolve("src/shared/imageInspect.ts")], inspectOut],
+]) {
+  await build({ entryPoints, bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "error" });
+}
 const {
   MEDIA_CATEGORIES,
   categorizeCampaignFiles,
@@ -25,7 +24,8 @@ const {
   driveThumbnailUrl,
   driveViewUrl,
   mediaCategoryLabel,
-} = await import(pathToFileURL(outfile).href);
+} = await import(pathToFileURL(path.join(dir, "mediaLibrary.mjs")).href);
+const { classifyImageText, isGenericImageName, shouldInspectImageName } = await import(pathToFileURL(inspectOut).href);
 
 function file(name, kind, folder, extra = {}) {
   return { id: `cf_${name}`, campaignId: "cmp_test", folder, name, path: `drive:${"a".repeat(20)}`, kind, size: 1000, storage: "drive", chunkCount: 0, status: "ready", createdAt: 0, updatedAt: 0, ...extra };
@@ -85,6 +85,23 @@ assert.equal(driveFileId({ path: "drive:1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i" }), "
 assert.match(driveViewUrl({ path: "drive:1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i" }), /^https:\/\/drive\.google\.com\/file\/d\/1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i\/view$/);
 assert.match(driveDownloadUrl({ path: "drive:1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i" }), /export=download&confirm=t$/);
 assert.equal(mediaCategoryLabel("consignes"), "Consignes & captures");
+
+// Images aux noms génériques (uuid Drive) : OCR classe les captures et notes dans Consignes.
+const uuidName = "4f1c2a9e-7b3d-4e8a-9c21-6d5f8a0b1c2d.png";
+assert.equal(isGenericImageName(uuidName), true);
+assert.equal(isGenericImageName("4F1C2A9E7B3D4E8A9C216D5F8A0B1C2D.jpg"), true);
+assert.equal(isGenericImageName("capture-consignes.png"), false);
+assert.equal(isGenericImageName("logo.png"), false);
+assert.equal(shouldInspectImageName({ name: uuidName, kind: "image" }), true);
+assert.equal(shouldInspectImageName({ name: uuidName, kind: "video" }), false);
+assert.equal(categorizeFile(file(uuidName, "image", "refs"), {}), "photos", "sans OCR, une image uuid reste dans Photos");
+const noteOcr = "Consigne campagne : ne pas dépasser 30 secondes.\nTitre court, ton direct.\nÉviter les citations et les hashtags génériques.";
+assert.equal(classifyImageText(noteOcr), "consignes", "une note écrite est classée dans Consignes");
+assert.equal(classifyImageText("Rappel : publier le clip mardi à 18 h sur TikTok et Instagram avec le CTA de fin."), "consignes");
+assert.equal(classifyImageText(""), null);
+assert.equal(classifyImageText("IMG 2048"), null, "bruit OCR trop court : pas une consigne");
+assert.equal(classifyImageText("Soleil couchant sur la plage, ciel orange et mer calme"), null, "photo sans vocabulaire de consigne ni texte dense");
+assert.equal(categorizeFile(file(uuidName, "image", "refs"), { fileCategories: { [uuidName]: "consignes" } }), "consignes", "le classement OCR est persisté dans le brief");
 
 await rm(dir, { recursive: true, force: true });
 console.log("Médiathèque : toutes les vérifications passent.");

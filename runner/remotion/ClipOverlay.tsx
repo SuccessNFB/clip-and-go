@@ -19,8 +19,19 @@ import {
 } from "remotion";
 import type { CaptionGroup, LayoutId, OverlayProps, StyleId, ThemeTokens, TitleData } from "./types";
 
-const sans = "'Inter', system-ui, sans-serif";
-const display = "'Anton', Impact, sans-serif";
+const FONT_STACKS: Record<string, string> = {
+  display: "'Anton', Impact, sans-serif",
+  condensed: "'Bebas Neue', 'Anton', Impact, sans-serif",
+  editorial: "'Playfair Display', Georgia, serif",
+  serif: "'DM Serif Display', Georgia, serif",
+  script: "'Caveat', 'Segoe Script', cursive",
+  sans: "'Inter', system-ui, sans-serif",
+};
+const FONT_WEIGHT: Record<string, number> = { display: 400, condensed: 400, editorial: 800, serif: 400, script: 700, sans: 900 };
+const fontStack = (key?: string) => FONT_STACKS[String(key || "display")] || FONT_STACKS.display;
+const fontTitleWeight = (key?: string) => FONT_WEIGHT[String(key || "display")] || 400;
+const sans = FONT_STACKS.sans;
+const display = FONT_STACKS.display;
 const CLAMP = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const SPRING_CONFIG = { damping: 13, mass: 0.55, stiffness: 160 };
 
@@ -64,6 +75,10 @@ function useOverlayFonts() {
     };
     Promise.all([
       document.fonts.load("400 96px Anton"),
+      document.fonts.load("400 96px 'Bebas Neue'"),
+      document.fonts.load("800 96px 'Playfair Display'"),
+      document.fonts.load("400 96px 'DM Serif Display'"),
+      document.fonts.load("700 96px Caveat"),
       document.fonts.load("600 24px Inter"),
       document.fonts.load("800 24px Inter"),
       document.fonts.load("900 24px Inter"),
@@ -80,6 +95,10 @@ function useOverlayFonts() {
 const FontFaces: React.FC = () => (
   <style>{`
 @font-face{font-family:'Anton';src:url('${staticFile("anton.woff2")}') format('woff2');font-weight:400;font-style:normal;font-display:block;}
+@font-face{font-family:'Bebas Neue';src:url('${staticFile("bebas.woff2")}') format('woff2');font-weight:400;font-style:normal;font-display:block;}
+@font-face{font-family:'Playfair Display';src:url('${staticFile("playfair-800.woff2")}') format('woff2');font-weight:800;font-style:normal;font-display:block;}
+@font-face{font-family:'DM Serif Display';src:url('${staticFile("dmserif.woff2")}') format('woff2');font-weight:400;font-style:normal;font-display:block;}
+@font-face{font-family:'Caveat';src:url('${staticFile("caveat-700.woff2")}') format('woff2');font-weight:700;font-style:normal;font-display:block;}
 @font-face{font-family:'Inter';src:url('${staticFile("inter-600.woff2")}') format('woff2');font-weight:600;font-style:normal;font-display:block;}
 @font-face{font-family:'Inter';src:url('${staticFile("inter-800.woff2")}') format('woff2');font-weight:800;font-style:normal;font-display:block;}
 @font-face{font-family:'Inter';src:url('${staticFile("inter-900.woff2")}') format('woff2');font-weight:900;font-style:normal;font-display:block;}
@@ -400,8 +419,9 @@ const Title: React.FC<{
   const wordDelay = 0.055;
   const barStart = 0.14 + totalWords * wordDelay;
   const barP = easeOutCubic((t - barStart) / 0.45);
-  const titleFont = tokens.titleFamily === "sans" ? sans : display;
-  const titleWeight = tokens.titleWeight ?? (tokens.titleFamily === "sans" ? 900 : 400);
+  const titleKey = tokens.titleFamily || "display";
+  const titleFont = fontStack(titleKey);
+  const titleWeight = tokens.titleWeight ?? fontTitleWeight(titleKey);
   const titleTracking = tokens.titleTracking ?? 0.5;
   const cardRotate = tokens.titleRotate ?? (isCard ? -1.2 : 0);
   const barH = tokens.barH ?? (styleId === "street" ? 16 : 12);
@@ -558,8 +578,10 @@ const Captions: React.FC<{
   const chars = g.words.reduce((n, w) => n + w.t.length, 0);
   const baseFont = chars > 30 ? 60 : chars > 23 ? 68 : chars > 16 ? 76 : 84;
   const fontSize = Math.round(baseFont * (tokens.capScale ?? 1));
-  const capFont = tokens.capFont === "sans" ? sans : display;
-  const capWeight = tokens.capWeight ?? (tokens.capFont === "sans" ? 800 : 400);
+  const capKey = tokens.capFont || "display";
+  const capFont = fontStack(capKey);
+  const capWeight = tokens.capWeight ?? (capKey === "sans" ? 800 : fontTitleWeight(capKey));
+  const capUpper = ["editorial", "serif", "script"].includes(capKey) ? "none" : "uppercase";
   const capInk = tokens.capInk || "#ffffff";
   const capCard = Boolean(tokens.capCard);
   const activeShadow = tokens.capActiveShadow === "none" ? undefined : tokens.capActiveShadow || "0 10px 0 rgba(0,0,0,.3)";
@@ -594,7 +616,7 @@ const Captions: React.FC<{
           fontSize,
           lineHeight: 1.02,
           textAlign: "center",
-          textTransform: "uppercase",
+          textTransform: capUpper,
           letterSpacing: tokens.capTracking ?? 0.5,
           maxWidth: 1000,
           boxSizing: "border-box",

@@ -25,6 +25,8 @@ export interface CampaignClipMeta {
 export interface CampaignCheckpoint {
   /** Noms des vidéos raw/ déjà traitées (clips publiés ou aucun clip retenu). */
   doneVideos: string[];
+  /** Talks analysés une fois pour toutes (clip produit ou aucun clip retenu), pour traiter tout le dossier. */
+  treatedVideos: string[];
   /** Prochain index de clip (les clips déjà publiés gardent leurs index). */
   nextIdx: number;
   /** Nombre de clips publiés pour ce projet (toutes sessions confondues). */
@@ -51,6 +53,7 @@ export function campaignClippedKey(campaignId: string): string {
 export function emptyCheckpoint(): CampaignCheckpoint {
   return {
     doneVideos: [],
+    treatedVideos: [],
     nextIdx: 0,
     totalClips: 0,
     inventory: [],
@@ -108,6 +111,8 @@ export function sanitizeCheckpoint(input: unknown, prev: CampaignCheckpoint = em
   const o = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
   const out: CampaignCheckpoint = {
     doneVideos: o.doneVideos !== undefined ? names(o.doneVideos) : [...prev.doneVideos],
+    treatedVideos:
+      o.treatedVideos !== undefined ? names(o.treatedVideos) : o.doneVideos !== undefined ? names(o.doneVideos) : [...prev.treatedVideos],
     nextIdx: o.nextIdx !== undefined && Number.isFinite(Number(o.nextIdx)) ? Math.max(0, Math.round(Number(o.nextIdx))) : prev.nextIdx,
     totalClips:
       o.totalClips !== undefined && Number.isFinite(Number(o.totalClips)) ? Math.max(0, Math.round(Number(o.totalClips))) : prev.totalClips,

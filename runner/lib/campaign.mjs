@@ -170,6 +170,9 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     referenceUrls: strList(b.referenceUrls, 3).filter((u) => /^https?:\/\/[^\s]+$/i.test(u)).slice(0, 3),
     referenceStyle: b.referenceStyle && typeof b.referenceStyle === "object" ? b.referenceStyle : null,
     brandKit: sanitizeBrand(b.brandKit),
+    ...(["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(b.typography))
+      ? { typography: String(b.typography) }
+      : {}),
   };
 }
 
