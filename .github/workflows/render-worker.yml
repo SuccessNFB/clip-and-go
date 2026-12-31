@@ -37,8 +37,8 @@ jobs:
       # Rendu complet en un passage (base + habillage + audio) et capture JPEG parallèle :
       # supprime les milliers de PNG intermédiaires et le second encodage FFmpeg.
       REMOTION_SINGLE_PASS: "1"
-      REMOTION_CONCURRENCY: "3"
-      CLIP_CONCURRENCY: "3"
+      REMOTION_CONCURRENCY: "2"
+      CLIP_CONCURRENCY: "2"
       FAST_SCAN_BUDGET_SEC: "210"
       MAX_SOURCE_MIN: "45"
       # 5 h 20 de rendu utile : sortie propre avant la limite de 6 h du job.
@@ -155,6 +155,16 @@ jobs:
           else
             echo "Proxy WARP indisponible : téléchargement YouTube en direct (risque de blocage anti-robot)."
           fi
+
+      - name: Mémoire d'échange (swap 12 Go, évite l'arrêt du runner par manque de RAM en rendu 4K)
+        run: |
+          if [ ! -f /swapfile ]; then
+            sudo fallocate -l 12G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 status=none
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile > /dev/null
+          fi
+          sudo swapon /swapfile 2>/dev/null || true
+          free -h
 
       - name: Run cloud render worker
         env:
