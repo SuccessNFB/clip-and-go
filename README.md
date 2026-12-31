@@ -44,11 +44,11 @@ repère les meilleurs moments et lance le montage.
 L'onglet « Rendus », l'onglet « Créer des clips », les Tools et le bloc « Moteur cloud / GitHub Actions »
 n'existent plus.
 
-## Architecture (100 % Vercel + Neon)
+## Architecture (Cloudflare Workers + Neon + GitHub Actions)
 
 ```
-Navigateur (React/Vite, servie par Vercel)
-   │  /api/*  →  api/index.js (fonction Node Vercel, max 300 s)
+Navigateur (React/Vite, servie par Cloudflare)
+   │  /api/*  →  Worker Cloudflare « clip-and-go » (src/worker/index.ts, Hono)
    ▼
 Hono (src/worker/index.ts)  ──►  Neon PostgreSQL (projets, campagnes, stocks docs)
    │
@@ -59,21 +59,23 @@ Hono (src/worker/index.ts)  ──►  Neon PostgreSQL (projets, campagnes, stoc
    ├─ /api/agent/launches    : enregistrement des lancements faits depuis Clipio
    ├─ /api/agent/feedback    : retours de performance (top / ok / flop)
    ├─ /api/campaigns/*       : campagnes, upload par morceaux (4 Mo) vers Neon
-   └─ déclenche le rendu ──► POST /api/runner/sleep, /api/projects/:id
+   └─ déclenche le rendu ──► dispatch GitHub Actions (.github/workflows/render-worker.yml)
                                       │
                                       ▼
-                     Sandbox Vercel persistante « clipio-render » (4 vCPU)
+                     Runner GitHub Actions (ubuntu-latest, 6 h max par job)
                      • runner/worker.mjs : récupère le projet, télécharge raw/
                      • Whisper local (faster-whisper small, runner/whisper_local.py)
                      • analyse extractive (src/worker/ai.ts, sans IA cloud en mode strict)
                      • montage HyperFrames 4K natif + Remotion / FFmpeg (2160×3840)
                      • publie les MP4 en GitHub Releases (stockage uniquement)
-                     • POST /api/runner/sleep puis snapshot de la sandbox
+                     • POST /api/runner/sleep en fin de session
 ```
 
-- **Pas de GitHub Actions** : GitHub sert seulement de stockage des MP4 (Releases) via `GITHUB_DISPATCH_TOKEN`.
-- **Pas de Cloudflare** : le Worker n'est plus déployé sur Cloudflare ; `wrangler.jsonc` et le workflow
-  de rendu ont été supprimés.
+- **Hébergement** : Cloudflare Workers (`wrangler.jsonc`) sert le site (`dist/`) et l'API (`/api/*`),
+  avec deux crons : `*/5 * * * *` (watchdog) et `0 6 * * *` (agent automatique + veille du jour).
+  Neon garde la base et les médias ; GitHub Releases stocke les MP4 et GitHub Actions fait le rendu.
+  Le SDK `@vercel/sandbox` est aliasé vers un module d'indisponibilité (`src/worker/vercelSandboxUnavailable.ts`) :
+  l'ancienne sandbox Vercel n'est plus utilisée en production. Vercel reste un repli legacy (`npm run deploy:vercel`).
 - **Cerveau de Clipio** : la conversation passe par un vrai modèle de langage en streaming
   (API compatible OpenAI, Baseten par défaut : `BASETEN_API_KEY`, `BASETEN_MODEL_ID`, `BASETEN_API_URL`).
   Clipio répond phrase par phrase en temps réel, garde le fil, et apprend ses préférences et habitudes
@@ -98,8 +100,8 @@ Hono (src/worker/index.ts)  ──►  Neon PostgreSQL (projets, campagnes, stoc
   leçons par style, plateforme, durée, son et notes ; elles sont réinjectées dans le prompt et le panneau
   « Ce que Clipio apprend ».
 - **Tests hors-ligne** : `CLIPIO_RESEARCH_OFFLINE=1` désactive toute requête web (utilisé par `npm run test:brain`).
-- **Filet de sécurité** : `/api/cron/watchdog` (cron Vercel quotidien, aussi appelé par le watchdog paresseux)
-  remet en file les projets bloqués, réveille ou relance la sandbox.
+- **Filet de sécurité** : `/api/cron/watchdog` (cron Cloudflare toutes les 5 minutes, aussi appelé par le
+  watchdog paresseux) remet en file les projets bloqués et relance le runner GitHub Actions si besoin.
 - **Blocage anti-robot YouTube** : si yt-dlp reçoit « Sign in to confirm you're not a bot », le worker
   appelle `POST /api/runner/projects/:id/anti-bot`. Le projet est remis en file et relancé sur une
   **sandbox fraîche** (nouveau nom, sans snapshot, bootstrap complet), puis l'ancienne est supprimée.
@@ -113,7 +115,7 @@ Prérequis : Node 22.13+ (recommandé : Node 24, requis par `pdfjs-dist` pour la
 ```bash
 npm install
 cp .env.example .env.local       # compléter les variables (Neon, secrets, etc.)
-npm run build                    # tsc + vite build + api/index.js (bundle Vercel)
+npm run build                    # tsc + vite build + api/index.js (bundle legacy Vercel)
 npm run test:agent               # tests du plan d'agent et du recopy
 npm run test:brain               # cerveau Clipio : streaming, mémoire, marque, tendances, apprentissage
 npm run test:briefs              # extraction des briefs DOCX/.txt/.md et limites des consignes
@@ -122,21 +124,30 @@ npm run test:watchdog            # tests du watchdog (sandbox @vercel/sandbox si
 npm run test:antibot             # détection anti-robot YouTube + relance sandbox fraîche (yt-dlp simulé)
 ```
 
-Pour tester l'API et le studio en local, servez `dist/` et la fonction `api/index.js` avec `vercel dev`
-(Vercel CLI), ou déployez une preview.
+Pour tester l'API et le studio en local : `npm run build` puis `npx wrangler dev` (Cloudflare, mêmes
+secrets dans `.dev.vars`), ou `vercel dev` (legacy).
 
-Le build génère `api/index.js` (emballage esbuild de `server/vercel.ts` + `src/worker/*` + `src/shared/*`,
-dépendances npm externes). Ce fichier est **versionné** : Vercel détecte la fonction `api/index.js` dès
-l'upload et `npm run build` la régénère. Modifiez toujours `server/vercel.ts`, jamais `api/index.js`.
+Le build génère aussi `api/index.js` (emballage esbuild de `server/vercel.ts` + `src/worker/*` + `src/shared/*`,
+dépendances npm externes). Ce fichier est **versionné** pour l'ancien déploiement Vercel et `npm run build`
+le régénère. Modifiez toujours `server/vercel.ts`, jamais `api/index.js`.
 
-## Déploiement Vercel
+## Déploiement Cloudflare Workers
 
 ```bash
-npx vercel link
-npx vercel env add NEON_DATABASE_URL production     # etc. (voir .env.example)
-npm run build
-npx vercel --prod --yes --archive=tgz               # --archive obligatoire (node_modules ignoré)
+npx wrangler login                                   # une seule fois (OAuth)
+npm run deploy                                       # build + npx wrangler deploy
 ```
+
+Les secrets du Worker (jamais dans le dépôt) : `npx wrangler secret put NEON_DATABASE_URL` (etc.), ou
+`npx wrangler secret bulk secrets.json`. Le secret GitHub `RUNNER_SECRET` doit avoir la même valeur que
+celui du Worker (`gh secret set RUNNER_SECRET -R SuccessNFB/clip-and-go`).
+
+- Prod : https://clip-and-go.fagebisson-nollan.workers.dev (Cloudflare, compte `fagebisson-nollan`).
+- Le rendu tourne dans GitHub Actions (`.github/workflows/render-worker.yml`), déclenché par le Worker.
+- Vercel n'est plus utilisé en prod (équipe bloquée) ; `npm run deploy:vercel` reste en secours.
+- Secrets Worker : `NEON_DATABASE_URL`, `STUDIO_PASSWORD`, `STUDIO_FRIEND_PASSWORD` (facultatif),
+  `SESSION_SECRET`, `RUNNER_SECRET`, `CRON_SECRET`, `GITHUB_DISPATCH_TOKEN` (+ variables `APP_URL`,
+  `APP_NAME`, `GITHUB_REPO`, `CHUNK_MB`, `MAX_SOURCE_MIN` dans `wrangler.jsonc`).
 
 Variables d'environnement de production :
 
@@ -160,12 +171,17 @@ Variables d'environnement de production :
 | `SERPER_API_KEY` | Recherche web alternative (Google via Serper) |
 | `CLIPIO_RESEARCH_OFFLINE` | `1` en test : coupe les requêtes web (marque et tendances restent locales/playbook) |
 | `CHUNK_MB`, `MAX_SOURCE_MIN` | Limites d'upload (4 Mo par morceau, 45 min de source ; vidéos sans plafond de taille) |
-| `APP_URL` | URL publique de l'app (défaut : URL de production Vercel) |
-| `VERCEL_OIDC_TOKEN` / `VERCEL_TOKEN` | Fournis par Vercel pour piloter la sandbox |
+| `APP_URL` | URL publique de l'app (défaut : `https://clip-and-go.fagebisson-nollan.workers.dev`) |
+| `VERCEL_OIDC_TOKEN` / `VERCEL_TOKEN` | Legacy : fournis par Vercel pour piloter l'ancienne sandbox |
 
-### Sandbox de rendu `clipio-render`
+### Rendu (GitHub Actions, ex-sandbox `clipio-render`)
 
-La sandbox est créée au premier rendu (`Sandbox.getOrCreate` dans `src/worker/sandboxRunner.ts`) puis
+En production, le Worker dispatche `.github/workflows/render-worker.yml` (ref `main`) ; le workflow
+installe Node/Python/ffmpeg/Chromium/WARP/Whisper puis lance `runner/worker.mjs`. Un run déjà en file ou
+en cours n'est pas remplacé (sinon GitHub annule le run en attente et le rendu ne démarre jamais).
+`.github/workflows` utilise `APP_URL` (Worker) et `secrets.RUNNER_SECRET`.
+
+Repli legacy (uniquement sur Vercel) : la sandbox est créée par `Sandbox.getOrCreate` dans `src/worker/sandboxRunner.ts` puis
 amorcée automatiquement (clone du dépôt, `npm ci`, Chromium HyperFrames / Remotion, environnement Python faster-whisper
 + modèle `small`, `ffmpeg`, `gh`, `yt-dlp` récent avec `yt-dlp-ejs` et provider PO token `bgutil` via
 `scripts/sandbox-ytdlp-setup.sh`, `deno`) avec le marqueur `/home/ubuntu/BOOTSTRAP_OK`.
@@ -185,7 +201,10 @@ Comptez environ 2 à 4 min pour un clip de 20 s en HyperFrames 4K natif.
 | --- | --- |
 | `server/vercel.ts` | Adaptateur Vercel (Node ↔ Web Request), emballé vers `api/index.js` |
 | `src/worker/index.ts` | API Hono (auth, campagnes, projets, agent, runner, cron) |
-| `src/worker/sandboxRunner.ts` | Réveil / lancement / arrêt de la sandbox Vercel |
+| `wrangler.jsonc` | Config Worker Cloudflare (assets `dist/`, crons, alias sandbox indisponible) |
+| `.github/workflows/render-worker.yml` | Runner de rendu cloud (GitHub Actions) |
+| `src/worker/sandboxRunner.ts` | Dispatch GitHub Actions (rendu) + repli legacy sandbox Vercel |
+| `src/worker/vercelSandboxUnavailable.ts` | Stub de `@vercel/sandbox` déployé sur Cloudflare |
 | `src/worker/watchdog.ts` | Requalification des projets bloqués, relance sandbox |
 | `src/worker/agent.ts`, `agentChat.ts`, `brain.ts`, `memory.ts`, `copy.ts` | Plan d'agent déterministe, cerveau LLM en streaming, mémoire persistante, recopy déterministe |
 | `src/worker/research.ts`, `trends.ts`, `learning.ts` | Recherche web + extraction de marque, veille tendances et sons, apprentissage terrain |

@@ -9220,16 +9220,29 @@ function runnerEnv(env, sandboxName) {
 async function dispatchGithubWorkflow(env) {
   const token = env.GITHUB_DISPATCH_TOKEN || "";
   if (!token) return { ok: false, detail: "Jeton GitHub manquant." };
+  const headers = {
+    authorization: `Bearer ${token}`,
+    accept: "application/vnd.github+json",
+    "x-github-api-version": "2022-11-28",
+    "user-agent": "clip-and-go-worker",
+    "content-type": "application/json"
+  };
   try {
+    const activeRes = await fetch(
+      `https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/runs?per_page=10`,
+      { headers }
+    );
+    if (activeRes.ok) {
+      const data = await activeRes.json().catch(() => null);
+      const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+      const active = runs.some(
+        (r) => !r?.conclusion && ["queued", "pending", "in_progress", "waiting", "requested"].includes(String(r?.status || ""))
+      );
+      if (active) return { ok: true, detail: "Rendu cloud d\xE9j\xE0 en file (GitHub Actions)." };
+    }
     const res = await fetch(`https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/dispatches`, {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "clip-and-go-worker",
-        "content-type": "application/json"
-      },
+      headers,
       body: JSON.stringify({ ref: "main" })
     });
     if (res.ok) return { ok: true, detail: "Rendu lanc\xE9 dans le cloud GitHub Actions." };

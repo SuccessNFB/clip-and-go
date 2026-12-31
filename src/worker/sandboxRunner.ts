@@ -150,16 +150,31 @@ function runnerEnv(env: Bindings, sandboxName: string): Record<string, string> {
 async function dispatchGithubWorkflow(env: Bindings): Promise<{ ok: boolean; detail: string }> {
   const token = env.GITHUB_DISPATCH_TOKEN || "";
   if (!token) return { ok: false, detail: "Jeton GitHub manquant." };
+  const headers = {
+    authorization: `Bearer ${token}`,
+    accept: "application/vnd.github+json",
+    "x-github-api-version": "2022-11-28",
+    "user-agent": "clip-and-go-worker",
+    "content-type": "application/json",
+  };
   try {
+    // Un run est déjà en file ou en cours : inutile d'en dispatcher un autre (GitHub remplace
+    // le run en attente par le nouveau, et le rendu ne démarre jamais).
+    const activeRes = await fetch(
+      `https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/runs?per_page=10`,
+      { headers },
+    );
+    if (activeRes.ok) {
+      const data = (await activeRes.json().catch(() => null)) as { workflow_runs?: { status?: string; conclusion?: string | null }[] } | null;
+      const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+      const active = runs.some(
+        (r) => !r?.conclusion && ["queued", "pending", "in_progress", "waiting", "requested"].includes(String(r?.status || "")),
+      );
+      if (active) return { ok: true, detail: "Rendu cloud déjà en file (GitHub Actions)." };
+    }
     const res = await fetch(`https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/dispatches`, {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "x-github-api-version": "2022-11-28",
-        "user-agent": "clip-and-go-worker",
-        "content-type": "application/json",
-      },
+      headers,
       body: JSON.stringify({ ref: "main" }),
     });
     if (res.ok) return { ok: true, detail: "Rendu lancé dans le cloud GitHub Actions." };
