@@ -129,4 +129,9 @@ jobs:
           npx --no-install remotion --version 2>/dev/null | head -1 || true
 
       - name: Run cloud render worker
+        env:
+          # Optionnels : cookies YouTube (format Netscape ou base64) et proxy pour les liens
+          # que YouTube refuse aux IP des runners cloud. Secrets de dépôt à ajouter si besoin.
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+          YT_PROXY: ${{ secrets.YT_PROXY }}
         run: node runner/worker.mjs

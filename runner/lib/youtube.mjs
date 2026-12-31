@@ -10,6 +10,9 @@ export const YOUTUBE_ANTIBOT_FINAL_MESSAGE =
   "YouTube a bloqué le téléchargement (anti-robot) sur plusieurs sandboxes fraîches. Importez le fichier MP4 de la vidéo pour créer les clips.";
 export const YOUTUBE_ANTIBOT_RETRY_FAILED_MESSAGE =
   "YouTube a bloqué le téléchargement (anti-robot) et la relance sur une sandbox fraîche n'a pas pu démarrer. Réessayez dans quelques minutes ou importez le fichier MP4.";
+// GitHub Actions : les IP des runners cloud sont bloquées par YouTube, une relance ne change rien.
+export const YOUTUBE_ANTIBOT_GH_MESSAGE =
+  "YouTube bloque le téléchargement depuis les serveurs cloud (anti-robot). Importez le fichier MP4 de la vidéo dans la médiathèque du projet, ou ajoutez le secret GitHub YT_COOKIES pour que Clipio télécharge les liens YouTube automatiquement.";
 
 export function isYouTubeUrl(url) {
   try {

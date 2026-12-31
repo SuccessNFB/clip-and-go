@@ -343,6 +343,9 @@ export default function CampaignPage() {
                   <button type="button" className="btn btn-primary" onClick={retryGeneration} disabled={retryingGen}>
                     {retryingGen ? <Spinner size={15} /> : <Icon name="refresh" size={15} />} Relancer la création
                   </button>
+                  <Link to={`/studio/campaigns/${id}/media`} className="btn btn-outline">
+                    <Icon name="folderOpen" size={15} /> Ouvrir la médiathèque
+                  </Link>
                 </div>
               </>
             ) : generation.status === "done" ? (

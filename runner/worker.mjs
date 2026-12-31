@@ -5,7 +5,7 @@
 // (2160×3840 : Remotion par défaut, HyperFrames ou FFmpeg/ASS), publie les
 // fichiers en GitHub Release et prévient le Worker.
 
-import { createWriteStream, existsSync } from "node:fs";
+import { createWriteStream, existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -56,6 +56,7 @@ import { fetchDriveDirect, isTemporaryDriveError } from "./lib/drive.mjs";
 import { analyzeReferenceUrl, mergeReferenceProfiles } from "./lib/reference.mjs";
 import {
   YOUTUBE_ANTIBOT_FINAL_MESSAGE,
+  YOUTUBE_ANTIBOT_GH_MESSAGE,
   YOUTUBE_ANTIBOT_MESSAGE,
   YOUTUBE_ANTIBOT_RETRY_FAILED_MESSAGE,
   isYouTubeAntiBotError,
@@ -257,9 +258,35 @@ async function directDownload(url, dir) {
   return null;
 }
 
-/** Options yt-dlp communes : runtime JS (deno) + provider PO token bgutil si installé. */
+// YouTube refuse les IP des runners cloud : cookies (secret GitHub YT_COOKIES, format Netscape
+// ou base64) et proxy optionnel (YT_PROXY) sont transmis à yt-dlp quand ils sont configurés.
+let ytCookiesCache = { raw: "", file: "" };
+function ensureYtCookiesFile() {
+  const raw = String(process.env.YT_COOKIES || "").trim();
+  if (!raw) return "";
+  if (ytCookiesCache.raw === raw && ytCookiesCache.file && existsSync(ytCookiesCache.file)) return ytCookiesCache.file;
+  let text = raw;
+  if (!text.includes("\t")) {
+    try {
+      const decoded = Buffer.from(text, "base64").toString("utf8");
+      if (decoded.includes("\t")) text = decoded;
+    } catch {
+      // pas du base64 : on garde la valeur telle quelle
+    }
+  }
+  const file = path.join(os.tmpdir(), "cg-yt-cookies.txt");
+  writeFileSync(file, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
+  ytCookiesCache = { raw, file };
+  return file;
+}
+
+/** Options yt-dlp communes : runtime JS (deno), cookies/proxy éventuels + provider PO token bgutil. */
 function ytdlpExtraArgs() {
   const args = ["--js-runtimes", "deno"];
+  const cookies = ensureYtCookiesFile();
+  if (cookies) args.push("--cookies", cookies);
+  const proxy = String(process.env.YT_PROXY || "").trim();
+  if (proxy) args.push("--proxy", proxy);
   const bgutilHome =
     process.env.BGUTIL_SERVER_HOME || path.join(os.homedir(), "bgutil-ytdlp-pot-provider", "server");
   if (existsSync(path.join(bgutilHome, "build", "generate_once.js"))) {
@@ -650,9 +677,15 @@ async function requestFreshSandbox(projectId, err) {
 async function handleJobFailure(projectId, e, label) {
   let err = e;
   if (e instanceof YouTubeAntiBotError) {
-    const handoff = await requestFreshSandbox(projectId, e);
-    if (handoff.outcome === "fresh-sandbox" || handoff.outcome === "ignored") return handoff.outcome;
-    err = new YouTubeAntiBotError(handoff.message);
+    if (String(process.env.GITHUB_ACTIONS || "") === "true") {
+      // GitHub Actions : les IP des runners sont bloquées par YouTube, relancer un run ne change rien.
+      // Échec immédiat avec la marche à suivre (MP4 dans la médiathèque ou secret YT_COOKIES).
+      err = new YouTubeAntiBotError(YOUTUBE_ANTIBOT_GH_MESSAGE, e.detail);
+    } else {
+      const handoff = await requestFreshSandbox(projectId, e);
+      if (handoff.outcome === "fresh-sandbox" || handoff.outcome === "ignored") return handoff.outcome;
+      err = new YouTubeAntiBotError(handoff.message);
+    }
   }
   const message = friendlyError(err);
   log(`échec ${label}`, message);

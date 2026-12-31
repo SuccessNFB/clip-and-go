@@ -5,7 +5,7 @@
 // - plafond atteint ou relance impossible → message final clair, sans redémarrage manuel demandé.
 // Lancement : npm run test:antibot
 import http from "node:http";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -30,6 +30,10 @@ await mkdir(binDir, { recursive: true });
 await writeFile(
   fakeYtDlp,
   `#!/bin/sh
+if [ -n "$FAKE_YTDLP_ARGS" ]; then
+  printf '%s ' "$@" >> "$FAKE_YTDLP_ARGS"
+  printf '\\n' >> "$FAKE_YTDLP_ARGS"
+fi
 if [ "$1" = "--list-impersonate-targets" ]; then
   exit 0
 fi
@@ -200,6 +204,42 @@ try {
     assert.equal(anti.length, 1);
     assert.equal(anti[0].body.reason, "youtube-antibot");
     assert.equal(calls.filter((c) => c.path === "/api/runner/projects/p3/fail").length, 0);
+  });
+
+  await check("processJob sur GitHub Actions : blocage YouTube → échec immédiat avec conseil, sans relance inutile", async () => {
+    calls.length = 0;
+    process.env.GITHUB_ACTIONS = "true";
+    try {
+      const outcome = await worker.processJob(baseProject("p6"));
+      assert.equal(outcome, undefined);
+      assert.equal(calls.filter((c) => c.path === "/api/runner/projects/p6/anti-bot").length, 0);
+      const fails = calls.filter((c) => c.path === "/api/runner/projects/p6/fail");
+      assert.equal(fails.length, 1);
+      assert.match(fails[0].body.error, /médiathèque/i);
+      assert.match(fails[0].body.error, /YT_COOKIES/);
+      assert.doesNotMatch(fails[0].body.error, /sandbox/i);
+    } finally {
+      delete process.env.GITHUB_ACTIONS;
+    }
+  });
+
+  await check("downloadUrl : cookies YT_COOKIES et proxy YT_PROXY transmis à yt-dlp", async () => {
+    const work = await mkdtemp(path.join(dir, "dl-args-"));
+    const log = path.join(work, "args.log");
+    process.env.FAKE_YTDLP_ARGS = log;
+    process.env.YT_COOKIES = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n";
+    process.env.YT_PROXY = "http://proxy.test:8080";
+    try {
+      await worker.downloadUrl(YT, work).catch(() => undefined);
+    } finally {
+      delete process.env.FAKE_YTDLP_ARGS;
+      delete process.env.YT_COOKIES;
+      delete process.env.YT_PROXY;
+    }
+    const args = await readFile(log, "utf8").catch(() => "");
+    assert.match(args, /--cookies \S*cg-yt-cookies\.txt/);
+    assert.match(args, /--proxy http:\/\/proxy\.test:8080/);
+    assert.match(args, /--js-runtimes deno/);
   });
 } finally {
   await new Promise((resolve) => server.close(resolve));
