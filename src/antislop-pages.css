@@ -8,7 +8,7 @@
 .studio .home,
 .studio .page,
 .studio .chatspace,
-.modal-backdrop .modal .ce,
+:is(.modal-backdrop .modal .ce, .sess-ce),
 .cp {
   --ap-paper: #f3ecdf;
   --ap-card: #fffaf2;
@@ -31,7 +31,7 @@
 .studio .home :where(a, button, input, select, textarea, [tabindex]):focus-visible,
 .studio .page :where(a, button, input, select, textarea, [tabindex]):focus-visible,
 .studio .chatspace :where(a, button, input, select, textarea, [tabindex]):focus-visible,
-.modal-backdrop .modal .ce :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible,
+:is(.modal-backdrop .modal .ce, .sess-ce) :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible,
 .cp :where(a, button, input, select, textarea, [tabindex]):focus-visible {
   outline: 2px solid #b8491e;
   outline-offset: 2px;
@@ -832,7 +832,7 @@
   box-shadow: 0 30px 80px rgba(20, 12, 8, 0.35);
 }
 
-.modal-backdrop .modal .ce {
+:is(.modal-backdrop .modal .ce, .sess-ce) {
   padding: 22px 24px 26px;
   border-radius: 24px;
   background:
@@ -841,7 +841,7 @@
   color: #231710;
 }
 
-.modal-backdrop .modal .ce .ce-head {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-head {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -852,12 +852,12 @@
   border-bottom: 1.5px solid rgba(35, 23, 16, 0.24);
 }
 
-.modal-backdrop .modal .ce .ce-head-main {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-head-main {
   min-width: 0;
   flex: 1 1 360px;
 }
 
-.modal-backdrop .modal .ce .ce-head .kicker {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-head .kicker {
   display: inline-flex;
   align-items: center;
   min-height: 28px;
@@ -873,7 +873,7 @@
   color: #7a310f;
 }
 
-.modal-backdrop .modal .ce .ce-head-main h2 {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-head-main h2 {
   margin: 10px 0 8px;
   font-family: var(--ap-serif);
   font-size: clamp(24px, 3vw, 36px);
@@ -883,21 +883,21 @@
   color: #231710;
 }
 
-.modal-backdrop .modal .ce .cm-sub {
+:is(.modal-backdrop .modal .ce, .sess-ce) .cm-sub {
   font-family: var(--ap-sans);
   font-size: 13px;
   line-height: 1.5;
   color: #5c4a3f;
 }
 
-.modal-backdrop .modal .ce .ce-head-meta {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-head-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.modal-backdrop .modal .ce .ce-head-meta > * {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-head-meta > * {
   min-height: 32px;
   display: inline-flex;
   align-items: center;
@@ -911,20 +911,20 @@
   font-weight: 600;
 }
 
-.modal-backdrop .modal .ce .ce-layout {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-layout {
   display: grid;
   grid-template-columns: minmax(280px, 330px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
 
-.modal-backdrop .modal .ce .ce-side {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-side {
   position: sticky;
   top: 8px;
   min-width: 0;
 }
 
-.modal-backdrop .modal .ce .ce-stage {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-stage {
   padding: 14px;
   border: 1.5px solid #231710;
   border-radius: 16px 24px 24px 24px;
@@ -932,37 +932,37 @@
   box-shadow: 7px 7px 0 rgba(184, 73, 30, 0.32);
 }
 
-.modal-backdrop .modal .ce .ce-preview {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-preview {
   border-radius: 14px;
   background: #120b08;
 }
 
-.modal-backdrop .modal .ce .ce-stage-bar {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-stage-bar {
   padding: 12px 4px 2px;
   border: 0;
   background: transparent;
   color: #f3e4d5;
 }
 
-.modal-backdrop .modal .ce .cm-player-meta {
+:is(.modal-backdrop .modal .ce, .sess-ce) .cm-player-meta {
   font-family: var(--ap-mono);
   font-size: 11px;
   color: #e9d2bd;
 }
 
-.modal-backdrop .modal .ce .ce-stage-actions .btn-soft {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-stage-actions .btn-soft {
   background: rgba(247, 239, 226, 0.12);
   border-color: rgba(247, 239, 226, 0.35);
   color: #fff6e8;
 }
 
-.modal-backdrop .modal .ce .ce-stage-actions .btn-soft:hover {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-stage-actions .btn-soft:hover {
   background: rgba(247, 239, 226, 0.22);
 }
 
-.modal-backdrop .modal .ce .ce-montage,
-.modal-backdrop .modal .ce .ce-copy,
-.modal-backdrop .modal .ce .ce-details {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-montage,
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-copy,
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-details {
   margin-top: 16px;
   padding: 18px;
   border: 1px solid rgba(35, 23, 16, 0.18);
@@ -970,8 +970,8 @@
   background: #fffaf2;
 }
 
-.modal-backdrop .modal .ce .ce-section-head h3,
-.modal-backdrop .modal .ce .ce-details-title {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-section-head h3,
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-details-title {
   font-family: var(--ap-mono);
   font-size: 11px;
   font-weight: 700;
@@ -980,8 +980,8 @@
   color: #7a310f;
 }
 
-.modal-backdrop .modal .ce .ce-montage-chips .btn,
-.modal-backdrop .modal .ce .ce-montage-chips button {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-montage-chips .btn,
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-montage-chips button {
   min-height: 44px;
   border-radius: 12px;
   border: 1.5px solid rgba(35, 23, 16, 0.24);
@@ -990,14 +990,14 @@
   font-weight: 600;
 }
 
-.modal-backdrop .modal .ce .ce-montage-chips .btn:hover,
-.modal-backdrop .modal .ce .ce-montage-chips button:hover {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-montage-chips .btn:hover,
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-montage-chips button:hover {
   border-color: #b8491e;
   background: #f4ddcf;
 }
 
-.modal-backdrop .modal .ce .ce-fields label,
-.modal-backdrop .modal .ce .ce-fields .field > span {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-fields label,
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-fields .field > span {
   font-family: var(--ap-mono);
   font-size: 10.5px;
   letter-spacing: 0.08em;
@@ -1005,8 +1005,8 @@
   color: #5c4a3f;
 }
 
-.modal-backdrop .modal .ce .ce-fields input,
-.modal-backdrop .modal .ce .ce-fields textarea {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-fields input,
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-fields textarea {
   border: 1.5px solid rgba(35, 23, 16, 0.24);
   border-radius: 12px;
   background: #fffdf8;
@@ -1016,22 +1016,22 @@
   line-height: 1.55;
 }
 
-.modal-backdrop .modal .ce .ce-fields input:focus,
-.modal-backdrop .modal .ce .ce-fields textarea:focus {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-fields input:focus,
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-fields textarea:focus {
   border-color: #b8491e;
   box-shadow: 0 0 0 3px rgba(184, 73, 30, 0.14);
 }
 
-.modal-backdrop .modal .ce .cm-footer .btn {
+:is(.modal-backdrop .modal .ce, .sess-ce) .cm-footer .btn {
   min-height: 44px;
 }
 
-.modal-backdrop .modal .ce .ce-details-body {
+:is(.modal-backdrop .modal .ce, .sess-ce) .ce-details-body {
   font-family: var(--ap-sans);
   color: #231710;
 }
 
-.modal-backdrop .modal .ce .cm-note {
+:is(.modal-backdrop .modal .ce, .sess-ce) .cm-note {
   border-left: 3px solid #b8491e;
   padding-left: 12px;
   color: #5c4a3f;
@@ -1709,7 +1709,7 @@
 
 @media (max-width: 1080px) {
   .studio .chatspace .cs-grid,
-  .modal-backdrop .modal .ce .ce-layout {
+  :is(.modal-backdrop .modal .ce, .sess-ce) .ce-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1781,11 +1781,11 @@
     height: 46px;
   }
 
-  .modal-backdrop .modal .ce {
+  :is(.modal-backdrop .modal .ce, .sess-ce) {
     padding: 16px;
   }
 
-  .modal-backdrop .modal .ce .ce-head-main h2 {
+  :is(.modal-backdrop .modal .ce, .sess-ce) .ce-head-main h2 {
     font-size: 24px;
   }
 

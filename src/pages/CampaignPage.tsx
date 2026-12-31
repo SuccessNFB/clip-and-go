@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import MediaLibrary from "../components/MediaLibrary";
+import { ClipioCompanion } from "../components/ClipioCompanion";
 import type { MediaCategoryId } from "../shared/mediaLibrary";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { campaignEmptyThreshold } from "../lib/campaignState";
@@ -538,6 +539,23 @@ export default function CampaignPage() {
           </p>
         </div>
         <div className="ax-hero-actions">
+          <ClipioCompanion
+            label="Demander à Clipio"
+            size="compact"
+            side="bottom"
+            align="end"
+            title="Clipio veille sur ce projet"
+            description="Ajoute tes vidéos et briefs, je classe les consignes et je prépare les meilleurs clips."
+            tips={[
+              "Dépose vidéos, logos et briefs dans la médiathèque.",
+              "Les captures et notes écrites sont rangées dans Consignes.",
+              "Choisis le style puis lance « Créer les clips ».",
+            ]}
+            actions={[
+              { label: "Voir le brief du projet", hint: "Style, plateformes et consignes", onClick: () => document.getElementById("cf-brief")?.scrollIntoView({ behavior: "smooth", block: "start" }) },
+              { label: "Ouvrir le chat", hint: "Parler à Clipio en direct", href: "/studio/chat" },
+            ]}
+          />
           <button type="button" className="btn btn-danger-ghost" onClick={removeCampaign} disabled={busy === "delete-campaign" || genActive}>
             <Icon name="trash" size={15} /> Supprimer le projet
           </button>
@@ -921,7 +939,7 @@ export default function CampaignPage() {
 
         {/* Brief éditable */}
         <aside className="cf-layout-side">
-          <form className="card card-pad cf-brief" onSubmit={saveBrief}>
+          <form id="cf-brief" className="card card-pad cf-brief" onSubmit={saveBrief}>
             <div className="card-head">
               <span className="step-badge">
                 <Icon name="edit" size={15} />

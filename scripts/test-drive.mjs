@@ -741,6 +741,12 @@ try {
       assert.match(quotaErr.message, /limite temporairement/i);
       assert.equal(isTemporaryDriveError(quotaErr), true, "quota Drive = erreur temporaire à retenter");
       assert.equal(isTemporaryDriveError(new Error("Google Drive a refusé l'accès à ce fichier (non partagé)")), false, "fichier non partagé = erreur définitive");
+      assert.equal(isTemporaryDriveError(new Error("Google Drive a refusé le téléchargement")), false, "page de refus Drive = erreur définitive");
+      assert.equal(isTemporaryDriveError(new Error("Google Drive a refusé le téléchargement (403)")), false, "403 Drive = erreur définitive");
+      assert.equal(isTemporaryDriveError(new Error("Google Drive a refusé le téléchargement (404)")), false, "404 Drive = erreur définitive");
+      assert.equal(isTemporaryDriveError(new Error("Google Drive a refusé le téléchargement (429)")), true, "429 Drive = erreur temporaire");
+      assert.equal(isTemporaryDriveError(new Error("Google Drive a refusé le téléchargement (503)")), true, "503 Drive = erreur temporaire");
+      assert.equal(isTemporaryDriveError(new Error("fichier Drive vide")), false, "fichier vide = définitif");
 
       // Fichier tronqué : jamais laissé dans raw/.
       const shortFetch = async () => new Response("court", { status: 200, headers: { "content-type": "video/mp4" } });

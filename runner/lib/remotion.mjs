@@ -138,6 +138,7 @@ async function renderSinglePass({ serveUrl, base, out, duration, props, fps, log
       inputProps,
       imageFormat: "jpeg",
       jpegQuality: 96,
+      scale,
       crf: 18,
       x264Preset: "veryfast",
       pixelFormat: "yuv420p",

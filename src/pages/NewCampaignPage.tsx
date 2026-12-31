@@ -4,6 +4,7 @@ import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, prepareLogoFile, sanitizeFileName } from "../lib/files";
 import BriefFields, { DEFAULT_BRIEF_FORM, formToBriefInput, type BriefForm } from "../components/BriefFields";
+import { ClipioCompanion } from "../components/ClipioCompanion";
 import { FileText, Film, Image as ImageIcon, X } from "lucide-react";
 
 type PendingKind = "video" | "photo" | "audio" | "brief" | "file";
@@ -169,6 +170,24 @@ export default function NewCampaignPage() {
             réglages se choisissent au moment de créer les clips, puis se changent à volonté.
           </p>
         </div>
+        <ClipioCompanion
+          label="Demander à Clipio"
+          size="compact"
+          side="bottom"
+          align="end"
+          title="Je t'aide à monter ton projet"
+          description="Un nom, tes vidéos, tes briefs : je m'occupe du classement et du montage."
+          tips={[
+            "Donne un nom clair au projet.",
+            "Dépose toutes les vidéos dans « Vidéos ».",
+            "Ajoute logos et briefs dans « Photos et briefs ».",
+            "Choisis la police d'écriture et le style au lancement.",
+          ]}
+          actions={[
+            { label: "Voir mes projets", hint: "Reprendre un projet existant", href: "/studio/campaigns" },
+            { label: "Ouvrir le chat", hint: "Demander une idée de clips", href: "/studio/chat" },
+          ]}
+        />
       </div>
 
       <form onSubmit={submit} className="create-grid">

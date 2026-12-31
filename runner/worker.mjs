@@ -1196,10 +1196,15 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         } else {
           skippedRaw.push({ file: f.name, reason: msg.slice(0, 120) });
           log(`raw/${f.name} indisponible : ${msg.slice(0, 140)}`);
+          treatedSet.add(f.name);
         }
         continue;
       }
-      if (!rawPath) continue;
+      if (!rawPath) {
+        skippedRaw.push({ file: f.name, reason: "fichier introuvable" });
+        treatedSet.add(f.name);
+        continue;
+      }
     }
     let meta;
     try {
@@ -1207,12 +1212,14 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     } catch (e) {
       lastError = new Error(`raw/${cand.name} illisible : ${e.message}`);
       skippedRaw.push({ file: cand.name, reason: "illisible" });
+      treatedSet.add(cand.name);
       continue;
     }
     if (!firstDuration) firstDuration = meta.duration;
     if (meta.duration > MAX_SOURCE_MIN * 60 + 8) {
       lastError = new UserError(`Vidéo raw/${cand.name} trop longue (${fmtDur(meta.duration)}). Limite : ${MAX_SOURCE_MIN} minutes.`);
       skippedRaw.push({ file: cand.name, reason: "trop longue" });
+      treatedSet.add(cand.name);
       continue;
     }
     if (!meta.hasAudio) {
@@ -1221,6 +1228,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       } else {
         skippedRaw.push({ file: cand.name, reason: "sans piste audio" });
       }
+      treatedSet.add(cand.name);
       continue;
     }
     scanned++;
@@ -1233,16 +1241,23 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     } catch (e) {
       lastError = e;
       log(`transcription ${cand.name} en échec : ${e.message}`);
+      skippedRaw.push({ file: cand.name, reason: "transcription en échec" });
+      treatedSet.add(cand.name);
       continue;
     }
     const words = heard.words || [];
     if (words.length < 12) {
       skippedRaw.push({ file: cand.name, reason: "pas assez de parole" });
       inventory.push({ file: cand.name, role: "auto", use: "ignoré (pas assez de parole)", durationSec: round2(meta.duration), width: meta.width, height: meta.height, hasAudio: true });
+      treatedSet.add(cand.name);
       continue;
     }
     const utterances = buildUtterances(words);
-    if (!utterances.length) continue;
+    if (!utterances.length) {
+      skippedRaw.push({ file: cand.name, reason: "transcription vide" });
+      treatedSet.add(cand.name);
+      continue;
+    }
     await progress(id, "analyzing", Math.min(42, 20 + scanned * 5), `Analyse ${scanned} • ${targetClips} meilleurs clips visés`, 1200, meta.duration);
     let analysis;
     try {
@@ -1263,6 +1278,8 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     } catch (e) {
       lastError = e;
       log(`analyse ${cand.name} en échec : ${e.message}`);
+      skippedRaw.push({ file: cand.name, reason: "analyse en échec" });
+      treatedSet.add(cand.name);
       continue;
     }
     const clips = Array.isArray(analysis?.clips) ? analysis.clips : [];
@@ -1274,6 +1291,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       }
       log(`raw/${cand.name} : aucun clip retenu`);
       inventory.push({ file: cand.name, role: "auto", use: "ignoré (aucun clip au-dessus du seuil)", durationSec: round2(meta.duration), width: meta.width, height: meta.height, hasAudio: true, transcript: heard.fallback ? "whisper-local" : "whisperx" });
+      treatedSet.add(cand.name);
       continue;
     }
     const talk = { name: cand.name, path: rawPath, meta, words, linked: Boolean(cand.linked) };
@@ -1321,6 +1339,20 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     const qMin = Number(qualityEmpty?.minScore || project.options?.qualityMin || 0);
     await saveCheckpoint({ published: 0 });
     const remainingTalks = skipClipped ? sets.mains.filter((f) => !treatedSet.has(f.name)) : [];
+    const remainingNames = new Set(remainingTalks.map((f) => f.name));
+    const blockedPending = blockedTalks.filter((b) => remainingNames.has(b.name));
+    const onlyBlocked = remainingTalks.length > 0 && remainingTalks.every((f) => blockedPending.some((b) => b.name === f.name));
+    if (onlyBlocked) {
+      await api(`/api/runner/projects/${id}/yield`, {
+        method: "POST",
+        body: {
+          stage: `${blockedPending.length} fichier(s) Drive bloqué(s) temporairement • nouvelle tentative automatique dans 10 min`,
+          progress: 20,
+        },
+      });
+      log(`tous les talks restants sont bloqués par Drive (${blockedPending.length}) — nouvelle tentative dans 10 min`);
+      return "drive-retry";
+    }
     if (remainingTalks.length > 0 && scanned > 0) {
       await api(`/api/runner/projects/${id}/yield`, {
         method: "POST",
@@ -1336,7 +1368,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       await api(`/api/runner/projects/${id}/yield`, {
         method: "POST",
         body: {
-          stage: `${blockedTalks.length} fichier(s) Drive bloqué(s) temporairement • nouvelle tentative automatique dans 10 min`,
+          stage: `${blockedPending.length || blockedTalks.length} fichier(s) Drive bloqué(s) temporairement • nouvelle tentative automatique dans 10 min`,
           progress: 20,
         },
       });

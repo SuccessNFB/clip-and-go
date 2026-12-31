@@ -725,7 +725,7 @@ export default function SessionPage() {
                 <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en 1080×1920.</p>
               </div>
 
-              <div className="ce-layout">
+              <div className="ce-layout ce sess-ce">
                 <aside className="ce-side" aria-label="Assistant Clipio">
                   {selectedClip && (
                     <ClipioPanel key={selectedClip.id} clip={selectedClip} onUpdated={handleClipUpdated} className="ce-clipio" />

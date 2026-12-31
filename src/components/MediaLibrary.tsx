@@ -66,6 +66,8 @@ export default function MediaLibrary({
   const [ocrTexts, setOcrTexts] = useState<Record<string, string>>({});
   const [previewOcrBusy, setPreviewOcrBusy] = useState(false);
   const inspectedRef = useRef<Set<string>>(new Set());
+  const inspectingRef = useRef<Set<string>>(new Set());
+  const ocrRunsRef = useRef(0);
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const initialized = useRef(false);
@@ -151,29 +153,41 @@ export default function MediaLibrary({
           f.folder === "refs" &&
           shouldInspectImageName({ name: f.name, kind: f.kind }) &&
           !inspectedRef.current.has(f.id) &&
+          !inspectingRef.current.has(f.id) &&
           categorizeFile(f, brief) === "photos",
       )
       .slice(0, 12);
     if (!todo.length) {
-      setOcrBusy(false);
-      setOcrNote("");
+      if (ocrRunsRef.current === 0) {
+        setOcrBusy(false);
+        setOcrNote("");
+      }
       return;
     }
     let cancelled = false;
+    ocrRunsRef.current += 1;
     void (async () => {
       setOcrBusy(true);
       for (let i = 0; i < todo.length; i++) {
+        if (cancelled) break;
         const f = todo[i];
-        if (cancelled) break;
-        inspectedRef.current.add(f.id);
-        setOcrNote(`Lecture OCR ${i + 1}/${todo.length} : ${f.name.slice(0, 14)}…`);
-        const text = await readImageText(f);
-        if (cancelled) break;
-        if (text && classifyImageText(text) === "consignes") {
-          await onSetCategory(f, "consignes");
+        inspectingRef.current.add(f.id);
+        try {
+          setOcrNote(`Lecture OCR ${i + 1}/${todo.length} : ${f.name.slice(0, 14)}…`);
+          const text = await readImageText(f);
+          // Un échec OCR (null) n'est pas marqué : l'image sera retentée au prochain chargement.
+          if (text !== null) {
+            inspectedRef.current.add(f.id);
+            if (text && classifyImageText(text) === "consignes") {
+              await onSetCategory(f, "consignes");
+            }
+          }
+        } finally {
+          inspectingRef.current.delete(f.id);
         }
       }
-      if (!cancelled) {
+      ocrRunsRef.current = Math.max(0, ocrRunsRef.current - 1);
+      if (!cancelled && ocrRunsRef.current === 0) {
         setOcrNote("");
         setOcrBusy(false);
       }

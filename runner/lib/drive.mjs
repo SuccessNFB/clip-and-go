@@ -78,6 +78,9 @@ export function isTemporaryDriveError(e) {
   const m = String(e?.message || e || "").toLowerCase();
   if (!m) return false;
   if (/morceau .* introuvable|introuvable dans le stockage|fichier drive vide|refusé l'accès|non partagé|invalide/.test(m)) return false;
+  // Refus de téléchargement : seuls 429 et 5xx sont temporaires ; 400/403/404 et la page de
+  // refus sans code sont définitifs (ne jamais retenter sans fin un fichier inaccessible).
+  if (/refusé le téléchargement/.test(m)) return /\b(429|500|502|503|504)\b|trop de demandes/.test(m);
   return /google drive|drive :|quota|limite|temporaire|refus|incomplet|fetch failed|network|econn|etimedout|timeout|aborted|socket|trop de|429|50[0234]/.test(
     m,
   );
