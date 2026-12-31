@@ -158,6 +158,20 @@ async function progress(projectId, status, pct, stage, leaseSec = 1500, duration
   }).catch((e) => log("progress update failed", e.message));
 }
 
+/**
+ * Studio live : pousse l'état réel de l'édition (rushs, transcription, moments retenus, copy,
+ * montage en cours) vers la session. Volontairement fire-and-forget : n'attend jamais le réseau
+ * et n'interrompt jamais le rendu — zéro ralentissement de la production.
+ */
+function live(projectId, patch) {
+  if (!projectId || !patch) return;
+  api(`/api/runner/projects/${projectId}/live`, { method: "POST", body: patch, allowFail: true }).catch(() => undefined);
+}
+
+function liveEvent(projectId, agent, kind, label, detail) {
+  live(projectId, { event: { agent, kind, label, ...(detail ? { detail: String(detail).slice(0, 240) } : {}) } });
+}
+
 /** Progression d'une retouche de clip (sans toucher au statut du projet d'origine). */
 async function clipJobProgress(jobId, pct, stage) {
   log(`retouche ${pct}% ${stage}`);
@@ -661,9 +675,12 @@ async function processJob(project) {
     const options = { captions: true, hook: true, ...(project.options || {}), progress: false, watermark: false };
 
     await progress(id, "downloading", 4, "Préparation de la source", 1800);
+    live(id, { source: { title: project.title || "", url: project.sourceUrl || "", platform: project.platform || "", style: project.style || "", engine: project.engine || "" } });
     const sourcePath = await downloadUrl(project.sourceUrl, dir);
+    liveEvent(id, "clipio", "download", "Source téléchargée", path.basename(sourcePath));
 
     const meta = await probe(sourcePath);
+    live(id, { source: { durationSec: round2(meta.duration) } });
     log(`source ${meta.width}x${meta.height}, ${fmtDur(meta.duration)}, audio=${meta.hasAudio}`);
     if (meta.duration > MAX_SOURCE_MIN * 60 + 8) {
       throw new UserError(`Vidéo trop longue (${fmtDur(meta.duration)}). La limite est de ${MAX_SOURCE_MIN} minutes.`);
@@ -681,6 +698,10 @@ async function processJob(project) {
     if (!utterances.length) throw new UserError("Transcription vide : aucun texte exploitable.");
 
     await progress(id, "analyzing", 43, `Analyse de ${utterances.length} phrases • détection des moments forts`, 900);
+    live(id, {
+      transcript: utterances.map((u) => ({ s: round2(u.s), e: round2(u.e), text: u.text })),
+      event: { agent: "clipio", kind: "transcribe", label: `Transcription prête : ${utterances.length} phrases (${fmtDur(meta.duration)})` },
+    });
     const analysis = await api(`/api/runner/projects/${id}/analyze`, {
       method: "POST",
       body: { duration: meta.duration, utterances, words: words.map((w) => ({ w: w.w, s: w.s, e: w.e })) },
@@ -719,6 +740,11 @@ async function processJob(project) {
         `Rendu du clip ${i + 1}/${clips.length} • score ${clip.score}/100 • ${String(clip.title).slice(0, 42)}`,
         1800,
       );
+      live(id, {
+        editing: { clipIdx: clip.idx, title: clip.title || "", hook: clip.hook || "", phase: "Montage 4K • titre, sous-titres, habillage" },
+        clip: { idx: clip.idx, stage: "rendering" },
+        event: { agent: "clipio", kind: "render", label: `Montage du clip ${i + 1}/${clips.length} : ${String(clip.title || "").slice(0, 60)}` },
+      });
       try {
         const res = await renderClip({
           source: sourcePath,
@@ -764,6 +790,17 @@ async function processJob(project) {
         durationSec: r.durationSec,
         sizeBytes: r.sizeBytes,
       };
+    });
+    live(id, {
+      clips: payload.map((c) => ({
+        idx: c.idx,
+        stage: c.videoUrl ? "published" : "error",
+        ...(c.videoUrl ? { videoUrl: c.videoUrl } : {}),
+        ...(c.coverUrl ? { coverUrl: c.coverUrl } : {}),
+        durationSec: c.durationSec,
+      })),
+      editing: { clipIdx: null, phase: "Clips publiés dans la bibliothèque" },
+      event: { agent: "clipio", kind: "publish", label: `${payload.filter((c) => c.videoUrl).length} clip(s) publié(s) dans la bibliothèque` },
     });
     await api(`/api/runner/projects/${id}/complete`, {
       method: "POST",
@@ -987,6 +1024,16 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   if (!campaign?.slug) throw new Error("Campagne introuvable pour ce projet.");
   log(`lot rapide ${campaign.slug} : objectif ${targetClips} clip(s), rendu ×${clipConcurrency}, style=${brief.referenceStyle ? "appris (référence)" : brief.style}`);
   await progress(id, "downloading", 4, `Lot rapide • objectif ${targetClips} meilleurs clips`, 1800);
+  live(id, {
+    source: {
+      title: project.title || campaign.name || "",
+      url: linkedUrl || "",
+      engine: brief.engine || project.engine || "",
+      platform: brief.platform || project.platform || "",
+      style: brief.style || project.style || "",
+      da: brief.da || "",
+    },
+  });
 
   const cpRes = await api(`/api/runner/projects/${id}/checkpoint`, { allowFail: true }).catch(() => null);
   const savedCp = cpRes?.checkpoint && typeof cpRes.checkpoint === "object" ? cpRes.checkpoint : {};
@@ -1279,6 +1326,16 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       continue;
     }
     await progress(id, "analyzing", Math.min(42, 20 + scanned * 5), `Analyse ${scanned} • ${targetClips} meilleurs clips visés`, 1200, talkMeta.duration);
+    live(id, {
+      transcript: utterances.map((u) => ({ s: round2(u.s), e: round2(u.e), text: u.text })),
+      source: { durationSec: round2(talkMeta.duration), filename: String(cand.name || "").slice(0, 120) },
+      event: {
+        agent: "clipio",
+        kind: "transcribe",
+        label: `Transcription prête : ${utterances.length} phrases (${fmtDur(talkMeta.duration)})`,
+        detail: `Whisper local sur ${String(cand.name || "la source").slice(0, 60)}`,
+      },
+    });
     let analysis;
     try {
       analysis = await api(`/api/runner/projects/${id}/analyze`, {
@@ -1304,6 +1361,15 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       continue;
     }
     const clips = Array.isArray(analysis?.clips) ? analysis.clips : [];
+    liveEvent(
+      id,
+      "clipio",
+      "analyze",
+      clips.length
+        ? `Analyse : ${clips.length} moment(s) fort(s) repéré(s)`
+        : "Analyse terminée : aucun moment au-dessus du seuil",
+      clips.length ? `Meilleur score : ${Math.max(...clips.map((c) => Number(c.score) || 0))}/100` : undefined,
+    );
     if (!clips.length) {
       if (analysis?.minScore) {
         const min = Number(analysis.minScore) || 90;
@@ -1362,6 +1428,43 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     }
   }
   log(`sélection globale : ${selected.length}/${targetClips} clip(s) parmi ${pool.length} candidat(s) (${scanned} talk(s) analysé(s))`);
+  live(id, {
+    candidates: [...pool]
+      .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+      .slice(0, 12)
+      .map((c, i) => ({
+        idx: idxOffset + i,
+        title: c.title || "",
+        hook: c.hook || "",
+        score: Number(c.score) || 0,
+        startSec: Number(c.startSec) || 0,
+        endSec: Number(c.endSec) || 0,
+        agent: "copyos",
+        reason: c.reason || "",
+      })),
+    clips: selected.map((c, i) => ({
+      idx: idxOffset + i,
+      title: c.title || "",
+      hook: c.hook || "",
+      caption: c.caption || "",
+      description: c.description || "",
+      hashtags: Array.isArray(c.hashtags) ? c.hashtags : [],
+      score: Number(c.score) || 0,
+      startSec: Number(c.startSec) || 0,
+      endSec: Number(c.endSec) || 0,
+      stage: "copy",
+      copyAgent: "copyos",
+    })),
+    event: {
+      agent: "clipio",
+      kind: "select",
+      label: `${selected.length} meilleur(s) moment(s) retenu(s) pour le montage`,
+      detail: `Parmi ${pool.length} candidat(s) analysés sur ${scanned} talk(s)`,
+    },
+    editing: selected[0]
+      ? { clipIdx: idxOffset, title: selected[0].title || "", hook: selected[0].hook || "", phase: "Préparation du montage" }
+      : undefined,
+  });
   const selectedTalkNames = new Set(selected.map((c) => c.sourceName));
   // Talks analysés sans aucun clip retenu : définitivement traités (pas de nouvelle analyse).
   for (const n of scannedNames) if (!selectedTalkNames.has(n)) treatedSet.add(n);
@@ -1508,6 +1611,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   const rendered = [];
   let renderedCount = 0;
   const renderStart = Date.now();
+  const daExtraBrolls = Number(opuscarInfo(brief.da)?.recipe?.extraBrolls) || 0;
   const usedMusicNames = new Set();
   await mapLimit(selected, clipConcurrency, async (clip, i) => {
     const clipIdx = idxOffset + i;
@@ -1541,6 +1645,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         clipText: clipTextForMusic,
         words: relWords,
         styleProfile,
+        extraBrolls: daExtraBrolls,
       }),
     );
     await progress(
@@ -1550,6 +1655,32 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       `Rendu parallèle ${renderedCount + 1}/${selected.length} • score ${clip.score}/100 • ${String(clip.title || "").slice(0, 36)}`,
       2400,
     ).catch(() => {});
+    live(id, {
+      editing: {
+        clipIdx,
+        title: clip.title || "",
+        hook: clip.hook || "",
+        music: musicForClip?.name || null,
+        cta: ctaForClip?.name || null,
+        brolls: brollWindows.length,
+        brollWindows: brollWindows.map((w) => ({ at: round2(w.at), dur: round2(w.len) })),
+        phase: brief.da ? `Montage 4K • DA ${brief.da}` : "Montage 4K • titre, sous-titres, habillage",
+      },
+      clip: { idx: clipIdx, stage: "rendering" },
+      event: {
+        agent: "clipio",
+        kind: "render",
+        label: `Montage du clip ${clipIdx + 1}/${selected.length} : ${String(clip.title || "").slice(0, 60)}`,
+        detail: [
+          musicForClip ? `musique ${musicForClip.name}` : null,
+          ctaForClip ? `CTA ${ctaForClip.name}` : null,
+          brollWindows.length ? `${brollWindows.length} B-roll(s)` : null,
+          brief.da ? `DA ${brief.da}` : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      },
+    });
     try {
       const audioMix = {
         music: musicForClip ? { path: musicForClip.path, gain: 0.3 } : null,
@@ -1575,8 +1706,26 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         logoDataUrl: null,
         brand: brief.brandKit || null,
         typography: brief.typography || null,
+        da: brief.da || null,
         mix: { broll: brollForRender, cta: ctaForClip },
         log: (m) => log(`clip ${clipIdx + 1}: ${m}`),
+      });
+      live(id, {
+        clip: {
+          idx: clipIdx,
+          stage: "rendered",
+          durationSec: round2(res.durationSec),
+          engine: res.engine,
+          brolls: res.broll,
+          music: musicForClip?.name || null,
+          cta: res.cta && ctaForClip ? ctaForClip.name : null,
+        },
+        event: {
+          agent: "clipio",
+          kind: "render-done",
+          label: `Clip ${clipIdx + 1} monté en 4K (${fmtDur(res.durationSec)})`,
+          detail: `${res.engine}${res.broll ? ` · ${res.broll} B-roll(s)` : ""}${res.cta ? " · CTA" : ""}`,
+        },
       });
       rendered.push({
         ...res,
@@ -1629,6 +1778,21 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   await progress(id, "rendering", 94, `Publication de ${rendered.length} clip(s)`, 1800);
   const urls = await publishAndCleanup(project, rendered, (m) => log(m));
   const payload = buildPublishedClipPayload(rendered, urls, { defaultWidth: 2160, defaultHeight: 3840 });
+  live(id, {
+    clips: payload.map((c) => ({
+      idx: c.idx,
+      stage: c.videoUrl ? "published" : "error",
+      videoUrl: c.videoUrl || undefined,
+      coverUrl: c.coverUrl || undefined,
+      durationSec: c.durationSec,
+    })),
+    editing: { clipIdx: null, phase: "Clips publiés dans la bibliothèque" },
+    event: {
+      agent: "clipio",
+      kind: "publish",
+      label: `${payload.filter((c) => c.videoUrl).length} clip(s) publié(s) dans la bibliothèque`,
+    },
+  });
   clipMetas.push(...buildClipMetaEntries(rendered, { defaultWidth: 2160, defaultHeight: 3840 }));
   idxOffset += rendered.length;
   // Seuls les talks dont au moins un clip est rendu sont marqués comme clippés : les talks scannés
@@ -2217,7 +2381,7 @@ async function processCampaignJob(project) {
             dur,
             clip.idx,
             brollAssets,
-            buildBrollContext({ clipText, words: relWords, styleProfile }),
+            buildBrollContext({ clipText, words: relWords, styleProfile, extraBrolls: Number(opuscarInfo(brief.da)?.recipe?.extraBrolls) || 0 }),
           );
           // Voix-off IA retirée : audio original du rush uniquement (+ musique et SFX du brief).
           const audioMix = {
@@ -2245,8 +2409,9 @@ async function processCampaignJob(project) {
             logoDataUrl,
             brand: brief.brandKit || null,
         typography: brief.typography || null,
-            // Mixage : B-roll en coupes pendant la voix + CTA du pool (rotation) à la fin du clip.
-            mix: { broll: brollAssets, cta: ctaForClip },
+        da: brief.da || null,
+        // Mixage : B-roll en coupes pendant la voix + CTA du pool (rotation) à la fin du clip.
+        mix: { broll: brollAssets, cta: ctaForClip },
             log: (m) => log(`clip ${clip.idx + 1}: ${m}`),
           });
           talkRendered.push({
@@ -2736,6 +2901,7 @@ function renderEditedClip({ project, brief, clipRow, idx, dir, source, meta, wor
     logoDataUrl: null,
     brand: brief.brandKit || null,
         typography: brief.typography || null,
+    da: brief.da || null,
     mix: { broll: media.brollForRender, cta: media.ctaForClip },
     styleProfile: brief.referenceStyle || null,
     brollShift: media.brollShift,

@@ -1,5 +1,6 @@
 import React from "react";
 import { isStrictBrief, type CampaignBrief, type CampaignBriefInput } from "../shared/types";
+import { OPUSCAR_CATEGORIES, OPUSCAR_STYLES } from "../shared/opuscar";
 
 // Formulaire du brief de projet, volontairement court : nom, consignes extraites des
 // fichiers joints et vidéos de référence. Tout le reste est automatique côté studio.
@@ -14,6 +15,8 @@ export interface BriefForm {
   noVoiceover: boolean;
   /** Liens de vidéos de référence (TikTok, YouTube, Instagram, 3 max). */
   referenceUrls: string;
+  /** Direction artistique Lemo-Opuscar (slug du catalogue) — vide = automatique. */
+  da?: string;
 }
 
 export const DEFAULT_BRIEF_FORM: BriefForm = {
@@ -22,6 +25,7 @@ export const DEFAULT_BRIEF_FORM: BriefForm = {
   strict: true,
   noVoiceover: true,
   referenceUrls: "",
+  da: "",
 };
 
 export function splitList(v: string): string[] {
@@ -38,6 +42,7 @@ export function briefToForm(brief: CampaignBrief): BriefForm {
     strict: isStrictBrief(brief),
     noVoiceover: brief.voiceover === false,
     referenceUrls: (brief.referenceUrls || []).join("\n"),
+    da: brief.da || "",
   };
 }
 
@@ -50,6 +55,8 @@ export function formToBriefInput(form: BriefForm): CampaignBriefInput {
     sfx: true,
     cutSilences: true,
     referenceUrls: splitList(form.referenceUrls),
+    // Chaîne vide explicite : permet de revenir à « Automatique » et d'effacer une DA enregistrée.
+    da: form.da || "",
   };
 }
 
@@ -90,6 +97,26 @@ export default function BriefFields({
       <p className="field-hint">
         Clipio ouvre les vidéos de référence et en reprend le rythme et la palette au lancement. Sans référence, le
         montage garde ses règles automatiques : accroche visuelle et sonore, B-rolls pertinents, sous-titres animés.
+      </p>
+      <label className="field">
+        <span>Direction artistique — Lemo-Opuscar (complément du montage)</span>
+        <select value={form.da || ""} onChange={(e) => onChange({ da: e.target.value })}>
+          <option value="">Automatique (selon la marque et le style)</option>
+          {OPUSCAR_CATEGORIES.map((cat) => (
+            <optgroup key={cat} label={cat}>
+              {OPUSCAR_STYLES.filter((s) => s.category === cat).map((s) => (
+                <option key={s.slug} value={s.slug}>
+                  {s.name}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      </label>
+      <p className="field-hint">
+        Lemo-Opuscar ajoute une couche d'habillage (palette, décor, grain, traitement d'image, B-rolls) en complément :
+        les sous-titres, la musique, le CTA et les règles de montage existantes restent intacts. « Automatique » laisse
+        Clipio choisir selon la marque, ou n'ajoute rien si rien ne convient.
       </p>
       <p className="field-hint">
         Le reste est automatique : image de marque détectée depuis le projet, musique choisie clip par clip, coupe des

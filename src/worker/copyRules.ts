@@ -1,15 +1,25 @@
 // Règles de copy anti-slop de Copyos, adaptées du dépôt miqdadbadjuber/anti-slop (MIT) :
-// https://github.com/miqdadbadjuber/anti-slop (antislop.md + skills/antislop-copywriting/SKILL.md).
+// https://github.com/miqdadbadjuber/anti-slop (antislop.md + skills/antislop-copywriting/SKILL.md),
+// complétées par les 26 patterns d'écriture IA de blader/humanizer (MIT, v5.0.2) :
+// https://github.com/blader/humanizer (voir src/worker/humanizer.ts).
 // Filtre : texte humain, précis, sans tics IA, sans fait inventé, sans tiret cadratin,
 // sans hashtags génériques, sans formules de template ni CTA clichés.
+
+import { HUMANIZER_AGENT, HUMANIZE_PROMPT_RULES, humanizeText, humanizerIssues } from "./humanizer";
 
 export const COPYOS_AGENT = {
   id: "copyos",
   name: "Copyos",
-  role: "Agent copywriting anti-slop",
+  role: "Agent copywriting anti-slop + Humanizer",
   rulesSource: "https://github.com/miqdadbadjuber/anti-slop",
   rulesLicense: "MIT",
-  version: "1.0",
+  humanizer: {
+    repo: HUMANIZER_AGENT.repo,
+    license: HUMANIZER_AGENT.license,
+    version: HUMANIZER_AGENT.version,
+    patterns: HUMANIZER_AGENT.patterns,
+  },
+  version: "1.1",
 } as const;
 
 export const ANTI_SLOP_COPY_RULES = `COPYOS COPY RULES (anti-slop, source: github.com/miqdadbadjuber/anti-slop, MIT):
@@ -24,7 +34,9 @@ export const ANTI_SLOP_COPY_RULES = `COPYOS COPY RULES (anti-slop, source: githu
 - description: 1 or 2 complete sentences that add the real context, number or lesson (100 to 220 characters). Never repeat the hook word for word. No CTA.
 - caption: one ready-to-post paragraph: the hook plus the useful context, ending on the clip's payoff. No hashtags inside the paragraph; hashtags are listed separately. Max 220 characters before hashtags.
 - hashtags: 3 to 5 lowercase tags specific to the clip topic, taken from its real words. Never #fyp, #pourtoi, #viral, #tiktok, #reels, #shorts, #explore, #trending, #follow, #like or platform filler.
-- reason: one short concrete sentence explaining why the clip can perform, tied to what happens in the clip.`;
+- reason: one short concrete sentence explaining why the clip can perform, tied to what happens in the clip.
+
+${HUMANIZE_PROMPT_RULES}`;
 
 const AI_TELL_PATTERNS: RegExp[] = [
   /(?:^|\s)[—–](?:\s|$)/g,
@@ -50,7 +62,8 @@ export function stripAiTells(input: string): string {
     .replace(/,\s*([.!?])/g, "$1")
     .replace(/^[\s,;:.\-–—]+/, "")
     .trim();
-  return s;
+  // Couche Humanizer (blader/humanizer) : qualificatifs empilés, annonces, transitions creuses…
+  return humanizeText(s, { chat: false });
 }
 
 /** Répare le texte brut Whisper (apostrophes espacées, élisions courantes, espaces parasites). */
@@ -113,6 +126,7 @@ export function antiSlopIssues(input: string, opts: { hashtags?: string[]; allow
     /\b(?:j'esp[eè]re que|n'h[eé]site pas|fais-moi savoir)\b/i,
   ];
   for (const re of banned) if (re.test(s)) issues.push(`formule IA ou CTA cliché : ${String(re).slice(0, 60)}`);
+  for (const issue of humanizerIssues(s)) issues.push(issue);
   if ((s.match(/!/g) || []).length > (opts.allowExclamation ? 2 : 1)) issues.push("trop de points d'exclamation");
   const CAPS_OK = new Set([
     "ROAS", "CPM", "CPC", "CTR", "CPA", "AOV", "LTV", "SEO", "SEA", "SMM", "UGC", "KPI", "ROI", "TVA", "HT", "TTC", "EUR", "USD", "GBP", "USD", "HTML", "JSON", "IA", "API", "SaaS", "B2B", "B2C", "PME", "SAAS",

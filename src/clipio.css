@@ -264,43 +264,10 @@
   flex: none;
 }
 
-.home-clipio-bubble {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px 12px 14px;
-  border-radius: 20px 20px 6px 20px;
-  background: var(--h-paper);
-  border: 1px solid var(--h-line);
-  box-shadow: 0 14px 34px rgba(42, 26, 18, 0.08);
-  max-width: 320px;
-  transform-origin: bottom right;
-  animation: home-bubble-pop var(--motion-open) var(--motion-ease-out) both;
-}
 
-.home-clipio-bubble > div {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.35;
-}
 
-.home-clipio-bubble b {
-  font-size: 13.5px;
-}
 
-.home-clipio-bubble span {
-  font-size: 12px;
-  color: var(--h-muted);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
 
-.home-clipio-bubble[data-busy="true"] {
-  border-color: rgba(216, 103, 58, 0.34);
-}
 
 @keyframes home-bubble-pop {
   from {
@@ -2719,9 +2686,6 @@
     flex-wrap: wrap;
   }
 
-  .home-clipio-bubble {
-    border-radius: 20px;
-  }
 
   .sess-stepper {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2770,9 +2734,6 @@
     padding-bottom: 84px;
   }
 
-  .home-clipio-bubble {
-    display: none;
-  }
 
   /* Le compagnon Clipio devient un bouton flottant (FAB) qui ouvre une feuille du bas. */
   .home-hero-side {
@@ -3014,7 +2975,6 @@
 @media (prefers-reduced-motion: reduce) {
   .spin,
   .home-chat-typing i,
-  .home-clipio-bubble,
   .home-file,
   .home-chat-msg,
   .home-chat-bubble.is-streaming p::after,

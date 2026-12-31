@@ -7,7 +7,6 @@ import { findDriveUrl, importDriveIntoCampaign, nonDriveUrl } from "../lib/drive
 import type { AgentChatResponse, AgentConversationState, AgentMemoryProfile, AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
 import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
 import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
-import { ClipioMascot } from "../components/ClipioMascot";
 import { ClipioCompanion } from "../components/ClipioCompanion";
 import { PrepDialog, type PrepState } from "../components/PrepDialog";
 import { Brain, FileText, Film, Image as ImageIcon, Plus, Sparkles, X } from "lucide-react";
@@ -712,34 +711,6 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="home-hero-side">
-          <div className="home-clipio-bubble" data-busy={prep || chatBusy ? "true" : "false"}>
-            <ClipioMascot
-              awake={clipioOpen || Boolean(prep) || chatBusy}
-              talking={clipioOpen || chatBusy}
-              mood={prep ? "working" : chatBusy ? "thinking" : plan ? "happy" : "idle"}
-            />
-            <div>
-              <b>
-                {prep
-                  ? "Je travaille…"
-                  : chatBusy && !liveAssistant
-                    ? "Je réfléchis…"
-                    : chatBusy
-                      ? "Clipio parle…"
-                      : lastAssistant
-                        ? "Clipio"
-                        : "Salut, moi c'est Clipio"}
-              </b>
-              <span>
-                {prep
-                  ? prep.message
-                  : liveAssistant ||
-                    (chatBusy
-                      ? "Un instant…"
-                      : lastAssistant || "Ton agent de clipping. Parle-moi comme à un collègue.")}
-              </span>
-            </div>
-          </div>
           <ClipioCompanion
             label="Demander à Clipio"
             size="compact"
@@ -747,8 +718,23 @@ export default function DashboardPage() {
             align="end"
             open={clipioOpen}
             onOpenChange={setClipioOpen}
-            title="Salut, moi c'est Clipio 👋"
-            description="Ton agent de clipping : je parle en direct, je lis le brief et je monte les clips."
+            mood={prep ? "working" : chatBusy ? "thinking" : plan ? "happy" : "idle"}
+            talking={clipioOpen || chatBusy}
+            title={
+              prep
+                ? "Je travaille…"
+                : chatBusy && !liveAssistant
+                  ? "Je réfléchis…"
+                  : chatBusy
+                    ? "Clipio parle…"
+                    : "Salut, moi c'est Clipio 👋"
+            }
+            description={
+              prep
+                ? prep.message
+                : liveAssistant ||
+                  (chatBusy ? "Un instant…" : lastAssistant || "Ton agent de clipping : je parle en direct, je lis le brief et je monte les clips.")
+            }
             tips={[
               "Dépose vidéos, photos et briefs.",
               "Je retiens tes goûts d'une fois sur l'autre.",

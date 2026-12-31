@@ -15,6 +15,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { run } from "./render.mjs";
+import { opuscarInfo } from "./opuscar.mjs";
 
 export const VIDEO_EXT_RE = /\.(mp4|mov|m4v|mkv|webm|avi)$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|m4a|aac|ogg|flac)$/i;
@@ -183,6 +184,8 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     ...(["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(b.typography))
       ? { typography: String(b.typography) }
       : {}),
+    // Direction artistique Lemo-Opuscar (complément du montage) : slug du catalogue sinon rien.
+    ...(opuscarInfo(b.da) ? { da: String(b.da) } : {}),
   };
 }
 

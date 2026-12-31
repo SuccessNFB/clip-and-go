@@ -26,6 +26,7 @@ export default function CampaignPage() {
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [retryingGen, setRetryingGen] = useState(false);
   const [pausing, setPausing] = useState(false);
   const [busy, setBusy] = useState("");
   const [autoActive, setAutoActive] = useState(false);
@@ -176,6 +177,21 @@ export default function CampaignPage() {
     setGenerating(false);
   }
 
+  // Relance la génération en erreur (même projet, même source) sans repasser par la médiathèque.
+  async function retryGeneration() {
+    if (!generation || retryingGen) return;
+    setRetryingGen(true);
+    try {
+      await api.projects.retry(generation.id);
+      toast("Création relancée par Clipio.", "success");
+      await load();
+    } catch (err) {
+      toast(err instanceof ApiError ? err.message : "Relance impossible.", "error");
+    } finally {
+      setRetryingGen(false);
+    }
+  }
+
   async function removeCampaign() {
     if (!detail) return;
     if (
@@ -319,9 +335,16 @@ export default function CampaignPage() {
         {generation && !paused && (
           <div className="cf-gen-state">
             {generation.status === "error" ? (
-              <p className="proj-error">
-                <Icon name="alert" size={15} /> {generation.error || "La création a échoué."}
-              </p>
+              <>
+                <p className="proj-error">
+                  <Icon name="alert" size={15} /> {generation.error || "La création a échoué."}
+                </p>
+                <div className="cf-gen-actions">
+                  <button type="button" className="btn btn-primary" onClick={retryGeneration} disabled={retryingGen}>
+                    {retryingGen ? <Spinner size={15} /> : <Icon name="refresh" size={15} />} Relancer la création
+                  </button>
+                </div>
+              </>
             ) : generation.status === "done" ? (
               generationEmpty ? (
                 <p className="proj-threshold">

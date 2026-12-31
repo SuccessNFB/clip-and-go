@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link, NavLink, Outlet } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
 import { Icon, Logo } from "../lib/ui";
 import type { StatusInfo } from "../shared/types";
@@ -13,7 +13,17 @@ const NAV = [
 ];
 
 export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
+  const { pathname } = useLocation();
   const [status, setStatus] = useState<StatusInfo | null>(null);
+  // Une seule entrée Clipio par page : ces pages ont déjà leur propre bulle ou espace de chat.
+  const hasOwnClipio =
+    pathname === "/studio" ||
+    pathname === "/studio/" ||
+    pathname.startsWith("/studio/chat") ||
+    pathname.startsWith("/studio/session") ||
+    pathname.startsWith("/studio/projects/") ||
+    pathname === "/studio/campaigns/new" ||
+    /^\/studio\/campaigns\/[^/]+\/?$/.test(pathname);
 
   useEffect(() => {
     let alive = true;
@@ -52,14 +62,16 @@ export default function StudioLayout({ onLogout }: { onLogout: () => void }) {
         </nav>
 
         <div className="side-foot ax-side-foot">
-          <Link to="/studio/chat" className="side-clipio ax-clipio-card" aria-label="Ouvrir le chat avec Clipio">
-            <ClipioMascot size="default" awake={cloudOnline} mood={cloudOnline ? "working" : "idle"} talking={cloudOnline} />
-            <span className="side-clipio-text">
-              <b>Parler à Clipio</b>
-              <small>Tendances, sons et idées</small>
-            </span>
-            <Icon name="arrow" size={16} />
-          </Link>
+          {!hasOwnClipio && (
+            <Link to="/studio/chat" className="side-clipio ax-clipio-card" aria-label="Ouvrir le chat avec Clipio">
+              <ClipioMascot size="default" awake={cloudOnline} mood={cloudOnline ? "working" : "idle"} talking={cloudOnline} />
+              <span className="side-clipio-text">
+                <b>Parler à Clipio</b>
+                <small>Tendances, sons et idées</small>
+              </span>
+              <Icon name="arrow" size={16} />
+            </Link>
+          )}
 
           <button className="side-logout ax-logout" onClick={onLogout}>
             <Icon name="logout" size={17} /> Déconnexion

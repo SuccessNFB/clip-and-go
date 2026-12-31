@@ -22,6 +22,9 @@ import type {
 } from "../shared/types";
 import { PLATFORMS, STYLES } from "../shared/types";
 import { buildAgentConversation, extractExplicitPreferences, learnFromMessage } from "./agent";
+import { opuscarInfo, pickOpuscarDa } from "./opuscar";
+import { createConversation, getConversation, saveConversationTurn } from "./conversations";
+import { humanizeText } from "./humanizer";
 import { driveCountsLine, driveTextForBrain, isDriveFolderUrl, scanDriveFolderCached, summarizeDriveScan } from "./drive";
 import {
   brainConfig,
@@ -147,6 +150,33 @@ export async function runAgentStream(
   const localDelay = args.localStreamDelayMs ?? LOCAL_STREAM_DELAY_MS;
   const message = String(body.message ?? "").trim().slice(0, 2000);
 
+  // Conversation persistante : on recharge l'état et l'historique enregistrés pour reprendre
+  // exactement où l'utilisateur s'était arrêté, même après un changement d'appareil.
+  let convId: string | null = String(body.conversationId ?? "").trim() || null;
+  const inputWithConv: AgentChatInput = { ...body };
+  if (convId) {
+    const stored = await getConversation(env, convId, { maxMessages: 60 });
+    if (stored) {
+      if (!inputWithConv.state && stored.conversation.state) inputWithConv.state = stored.conversation.state;
+      if (!(inputWithConv.history && inputWithConv.history.length)) {
+        inputWithConv.history = stored.messages
+          .filter((m) => m.text.trim())
+          .slice(-12)
+          .map((m) => ({ role: m.role, text: m.text }));
+      }
+    } else {
+      convId = null;
+    }
+  }
+  if (!convId && message) {
+    try {
+      const created = await createConversation(env, {});
+      convId = created.id;
+    } catch {
+      convId = null;
+    }
+  }
+
   let memory: AgentMemoryProfile = emptyMemory();
   try {
     memory = await getAgentMemory(env);
@@ -156,7 +186,7 @@ export async function runAgentStream(
   const initialMemory = memory;
 
   const base = buildAgentConversation(
-    { ...body, message, remembered: initialMemory.preferences || {} } as AgentChatInput,
+    { ...inputWithConv, message, remembered: initialMemory.preferences || {} } as AgentChatInput,
     campaigns,
   );
   const cfg = brainConfig(env);
@@ -167,6 +197,7 @@ export async function runAgentStream(
     state: base.state,
     choices: base.choices,
     brain: cfg ? "live" : "local",
+    ...(convId ? { conversationId: convId } : {}),
   });
 
   const activity = (
@@ -383,6 +414,14 @@ export async function runAgentStream(
   const proposalTitle = targetCampaign?.name || plan.createName || plan.create?.name || "Nouveau projet";
   const styleMeta = STYLES.find((s) => s.id === plan.style);
   const platformMeta = PLATFORMS.find((p) => p.id === plan.platform);
+  // Direction artistique Lemo-Opuscar en complément : choisie selon la marque, le style et la demande.
+  const daMeta = opuscarInfo(
+    pickOpuscarDa(
+      [plan.style, brand?.name, brand?.categoryLabel, brand?.category, brand?.visualStyle, state.request, message]
+        .filter(Boolean)
+        .join(" "),
+    ),
+  );
   const proposal: AgentProposal = {
     id: `prop-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     mode: plan.action === "existing" ? "existing" : "create",
@@ -395,6 +434,9 @@ export async function runAgentStream(
     style: plan.style,
     styleName: plan.styleName || styleMeta?.name || plan.style,
     styleReason: plan.styleReason,
+    da: daMeta?.slug,
+    daName: daMeta?.name,
+    daCategory: daMeta?.category,
     minDur: plan.minDur,
     maxDur: plan.maxDur,
     durationLabel: plan.durationLabel || `${plan.minDur} – ${plan.maxDur} s`,
@@ -421,7 +463,7 @@ export async function runAgentStream(
     "step",
     ready ? "Proposition prête à lancer" : "Proposition préparée",
     "complete",
-    `${proposal.platformLabel} · ${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brandStyleApplied ? " · palette marque" : ""}${ready ? "" : " · source manquante"}`,
+    `${proposal.platformLabel} · ${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brandStyleApplied ? " · palette marque" : ""}${daMeta ? ` · DA ${daMeta.name}` : ""}${ready ? "" : " · source manquante"}`,
   );
 
   // Mise à jour du plan pour l'interface (marque, style, tendances).
@@ -435,6 +477,7 @@ export async function runAgentStream(
     drive: driveSummary,
     brand: brand || undefined,
     trends: trends || undefined,
+    ...(convId ? { conversationId: convId } : {}),
   });
 
   // --- 7. Réponse rédigée par le vrai modèle en streaming ---
@@ -449,7 +492,7 @@ export async function runAgentStream(
         memory: initialMemory,
         campaigns,
         message,
-        history: body.history,
+        history: inputWithConv.history,
         hasFiles: body.hasFiles,
         brandText: brandSummary(brand),
         trendsText: trendBriefText(trends),
@@ -511,6 +554,11 @@ export async function runAgentStream(
     }
   }
 
+  // Couche Humanizer (blader/humanizer) : les réponses de Clipio sont nettoyées des tics IA
+  // détectables (résidus de chatbot, transitions creuses, tirets cadratins…). La réponse finale
+  // remplace le flux déjà affiché côté client ; chiffres et faits sont intacts.
+  reply = humanizeText(reply, { chat: true });
+
   const response: AgentChatResponse = {
     ...base,
     reply,
@@ -523,8 +571,32 @@ export async function runAgentStream(
     ...(trends ? { trends } : {}),
     proposal,
     ...(insights ? { insights } : {}),
+    ...(convId ? { conversationId: convId } : {}),
   };
   emit({ type: "done", response });
+
+  // Persistance de la conversation APRÈS `done` : l'interface est déjà débloquée, on n'ajoute
+  // aucune latence à la production. Un échec de base ne casse jamais le chat.
+  if (convId && message) {
+    try {
+      await saveConversationTurn(env, {
+        conversationId: convId,
+        userText: message,
+        replyText: reply,
+        state,
+        campaignId: proposal.mode === "existing" ? proposal.campaignId : undefined,
+        assistantData: {
+          proposal,
+          ...(brand ? { brand } : {}),
+          ...(trends ? { trends } : {}),
+          ...(base.choices && base.choices.length ? { choices: base.choices } : {}),
+          brain: usedBrain ? "live" : "local",
+        },
+      });
+    } catch {
+      // Conversation non enregistrée : le chat reste utilisable.
+    }
+  }
 
   let finalMemory = memory;
   if (pendingExtraction) {

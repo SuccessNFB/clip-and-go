@@ -84,3 +84,19 @@ couche pleine image pendant la voix (l'audio du rush continue), le CTA est conca
 - `video-use` n'étant pas exécuté, seules les idées de coupe ont été réécrites ; l'attribution MIT et la
   référence au dépôt restent dans le README, la licence et le manifeste. La méthode adaptée est déterministe et
   sans IA.
+
+## 6. Outils open-source ajoutés (attribution MIT)
+
+- **Humanizer** — [github.com/blader/humanizer](https://github.com/blader/humanizer) (MIT, v5.0.2, 26 patterns
+  d'écriture IA, issus de Wikipedia « Signs of AI writing »). Les patterns sont distillés dans
+  `src/worker/humanizer.ts` (aucun clone requis au runtime ; `scripts/install-tools.sh` clone le dépôt dans
+  `vendor/` pour lecture/veille). Utilisé par **Copyos** (`stripAiTells`, `antiSlopIssues`, prompt système) et
+  par **Clipio** (règles du prompt système + nettoyage des réponses). Conservateur : chiffres, noms, dates,
+  citations et nuances sont protégés ; seuls les tics détectables sont retirés.
+- **Lemo-Opuscar** — [github.com/lemomo-ai/lemo-opuscar](https://github.com/lemomo-ai/lemo-opuscar) (MIT, 99
+  directions artistiques, 15 catégories). Catalogue embarqué dans `src/shared/opuscar.ts` et
+  `runner/lib/opuscar-data.mjs` (généré par `scripts/generate-opuscar.mjs`), recettes d'habillage dans
+  `runner/lib/opuscar.mjs`. C'est une **couche complémentaire** injectée dans la composition HyperFrames
+  (`daLayer`) : elle n'enlève ni ne remplace les tokens, sous-titres, décor, B-rolls, CTA, musique ou polices
+  existants. `scripts/install-tools.sh` clone le dépôt dans `vendor/`.
+- **Lemo-Opuscar / Humanizer** ne sont pas des services IA : aucun appel réseau n'est fait vers ces dépôts.

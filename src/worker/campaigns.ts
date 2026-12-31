@@ -4,6 +4,7 @@
 
 import type { Hono } from "hono";
 import { MEDIA_CATEGORY_IDS, type MediaCategoryId } from "../shared/mediaLibrary";
+import { opuscarBySlug } from "../shared/opuscar";
 import type { Bindings, D1Prepared, Row } from "./env";
 import type {
   BrandKit,
@@ -432,6 +433,9 @@ function normalizeBriefInput(
   const prev = meta.existing;
   const has = (k: string) => input[k] !== undefined;
   const pick = <T>(k: string, fallback: T): T => (has(k) ? (input[k] as T) : fallback);
+  // Direction artistique Lemo-Opuscar : slug valide du catalogue, sinon absente (auto).
+  const rawDa = has("da") ? input.da : prev?.da;
+  const da = rawDa && opuscarBySlug(String(rawDa)) ? String(rawDa) : null;
 
   // Campagne stricte : zéro IA ajoutée. Défaut vrai pour une nouvelle campagne ; un ancien brief
   // « Sans voix-off » (sans champ strict) est considéré comme strict.
@@ -619,6 +623,7 @@ function normalizeBriefInput(
     favorites,
     paused,
     ...(typography ? { typography } : {}),
+    ...(da ? { da } : {}),
   };
 }
 

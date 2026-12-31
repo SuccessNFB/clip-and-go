@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
   Brain,
@@ -8,13 +8,16 @@ import {
   Film,
   Image as ImageIcon,
   Loader2,
+  MessageSquare,
   Music2,
   Palette,
+  Pencil,
   Plus,
   Search,
   Sparkles,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
   TrendingUp,
   X,
 } from "lucide-react";
@@ -25,6 +28,7 @@ import { driveCountsLabel, findDriveUrl, importDriveIntoCampaign, nonDriveUrl } 
 import type {
   AgentActivityItem,
   AgentChatResponse,
+  AgentConversation,
   AgentConversationState,
   AgentFeedbackRating,
   AgentInsightSummary,
@@ -98,6 +102,23 @@ function errMessage(e: unknown): string {
   return e instanceof ApiError ? e.message : (e as Error)?.message || "Une erreur est survenue.";
 }
 
+function relativeTime(ms: number): string {
+  const diff = Math.max(0, Date.now() - (Number(ms) || 0));
+  const min = Math.floor(diff / 60000);
+  if (min < 1) return "à l'instant";
+  if (min < 60) return `il y a ${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `il y a ${h} h`;
+  const d = Math.floor(h / 24);
+  if (d === 1) return "hier";
+  if (d < 7) return `il y a ${d} jours`;
+  try {
+    return new Date(ms).toLocaleDateString("fr-FR", { day: "numeric", month: "short" });
+  } catch {
+    return "";
+  }
+}
+
 function brandNote(brand: BrandKit | null | undefined): string {
   if (!brand) return "";
   return [
@@ -136,7 +157,13 @@ const SUGGESTIONS = [
 export default function ChatPage() {
   const navigate = useNavigate();
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
+  const [conversations, setConversations] = useState<AgentConversation[]>([]);
+  const [conversationId, setConversationId] = useState("");
+  const [convLoading, setConvLoading] = useState(false);
+  const conversationIdRef = useRef(conversationId);
+  conversationIdRef.current = conversationId;
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [logoId, setLogoId] = useState<string | null>(null);
@@ -163,10 +190,24 @@ export default function ChatPage() {
     api.campaigns.list().then((r) => alive && setCampaigns(r.campaigns)).catch(() => undefined);
     api.agent.memory().then((r) => alive && setMemory(r.memory)).catch(() => undefined);
     api.agent.insights().then((r) => alive && setInsights(r.insights)).catch(() => undefined);
+    api.agent.conversations.list().then((r) => alive && setConversations(r.conversations)).catch(() => undefined);
     return () => {
       alive = false;
     };
   }, []);
+
+  // Ouvre la conversation demandée dans l'URL (?c=…) : reprise exacte après un retour ou un partage.
+  useEffect(() => {
+    const cParam = searchParams.get("c") || "";
+    if (cParam && cParam !== conversationIdRef.current) {
+      void openConversation(cParam);
+    } else if (!cParam && conversationIdRef.current) {
+      conversationIdRef.current = "";
+      setConversationId("");
+      setChat([]);
+      setChatState(null);
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     return () => {
@@ -281,6 +322,72 @@ export default function ChatPage() {
     });
   }
 
+  // --- Conversations persistantes ---
+  function refreshConversations() {
+    api.agent.conversations
+      .list()
+      .then((r) => setConversations(r.conversations))
+      .catch(() => undefined);
+  }
+
+  async function openConversation(cid: string) {
+    if (!cid) return;
+    setConvLoading(true);
+    try {
+      const res = await api.agent.conversations.get(cid);
+      const turns: ChatTurn[] = res.messages.map((m) =>
+        m.role === "user"
+          ? { id: m.id, role: "user" as const, text: m.text }
+          : {
+              id: m.id,
+              role: "assistant" as const,
+              text: m.text,
+              choices: m.data?.choices,
+              proposal: m.data?.proposal,
+              brand: m.data?.brand,
+              trends: m.data?.trends,
+              brain: m.data?.brain,
+              activityStatus: "complete" as const,
+            },
+      );
+      setChat(turns);
+      setChatState(res.conversation.state || null);
+      setConversationId(res.conversation.id);
+      conversationIdRef.current = res.conversation.id;
+      setError("");
+      setSearchParams({ c: res.conversation.id }, { replace: true });
+    } catch (e) {
+      toast(errMessage(e), "error");
+    } finally {
+      setConvLoading(false);
+    }
+  }
+
+  async function renameConversation(conv: AgentConversation) {
+    const next = window.prompt("Nom de la conversation", conv.title);
+    if (next == null) return;
+    const title = next.trim().slice(0, 90);
+    if (!title || title === conv.title) return;
+    try {
+      await api.agent.conversations.patch(conv.id, { title });
+      refreshConversations();
+    } catch (e) {
+      toast(errMessage(e), "error");
+    }
+  }
+
+  async function removeConversation(conv: AgentConversation) {
+    if (!window.confirm(`Supprimer la conversation « ${conv.title} » ? Les projets déjà lancés ne sont pas touchés.`)) return;
+    try {
+      await api.agent.conversations.remove(conv.id);
+      if (conv.id === conversationIdRef.current) resetChat();
+      refreshConversations();
+      toast("Conversation supprimée.", "success");
+    } catch (e) {
+      toast(errMessage(e), "error");
+    }
+  }
+
   // --- Conversation ---
   async function handleSubmit(text: string): Promise<boolean> {
     if (prep || chatBusy) return false;
@@ -330,9 +437,15 @@ export default function ChatPage() {
           auto: true,
           hasFiles: hasVideoFiles,
           fileNames: files.slice(0, 8).map((a) => a.file.name),
+          conversationId: conversationIdRef.current || undefined,
         },
         {
           onMeta: (meta) => {
+            if (meta.conversationId && meta.conversationId !== conversationIdRef.current) {
+              conversationIdRef.current = meta.conversationId;
+              setConversationId(meta.conversationId);
+              setSearchParams({ c: meta.conversationId }, { replace: true });
+            }
             if (meta.brand) metaBrand = meta.brand;
             if (meta.trends) metaTrends = meta.trends;
             if (metaBrand || metaTrends) {
@@ -393,6 +506,13 @@ export default function ChatPage() {
     }));
     if (res.memory) setMemory(res.memory);
     if (res.insights) setInsights(res.insights);
+    if (res.conversationId && res.conversationId !== conversationIdRef.current) {
+      conversationIdRef.current = res.conversationId;
+      setConversationId(res.conversationId);
+      setSearchParams({ c: res.conversationId }, { replace: true });
+    }
+    // La conversation est enregistrée juste après `done` côté serveur : on rafraîchit la liste.
+    window.setTimeout(refreshConversations, 900);
 
     if (res.action === "reset") {
       setChatState(null);
@@ -415,11 +535,15 @@ export default function ChatPage() {
     void handleSubmit(value);
   }
 
+  // Nouvelle conversation : la précédente reste dans la liste, on peut y revenir à tout moment.
   function resetChat() {
     if (busy) return;
     setChat([]);
     setChatState(null);
     setError("");
+    conversationIdRef.current = "";
+    setConversationId("");
+    setSearchParams({}, { replace: true });
     setFocusKey((k) => k + 1);
   }
 
@@ -522,6 +646,7 @@ export default function ChatPage() {
           maxDur: proposal.maxDur,
           language: proposal.language,
           brandKit: savedBrand,
+          ...(proposal.da ? { da: proposal.da } : {}),
         });
       } else {
         const name = (proposal.launch?.createName || proposal.title || "Nouveau projet").trim().slice(0, 90);
@@ -543,6 +668,7 @@ export default function ChatPage() {
           cutSilences: true,
           sfx: true,
           brandKit: savedBrand,
+          ...(proposal.da ? { da: proposal.da } : {}),
         });
         campaignId = created.campaign.id;
         campaignName = created.campaign.name;
@@ -622,6 +748,7 @@ export default function ChatPage() {
           brandName: proposal.brand?.name,
           brandCategory: savedBrand?.categoryLabel || savedBrand?.category,
           sound: proposal.sounds?.[0]?.title,
+          conversationId: conversationIdRef.current || null,
         })
         .catch(() => undefined);
       void refreshInsights();
@@ -899,6 +1026,52 @@ export default function ChatPage() {
         </section>
 
         <aside className="cs-side" aria-label="Contexte et apprentissages de Clipio">
+          <section className="cs-side-card cs-convs" aria-label="Conversations avec Clipio">
+            <div className="cs-convs-head">
+              <h3>
+                <MessageSquare size={15} /> Conversations
+              </h3>
+              {(conversations.length > 0 || chat.length > 0 || conversationId) && (
+                <button type="button" className="cs-convs-new" onClick={resetChat} disabled={busy}>
+                  <Plus size={13} /> Nouvelle
+                </button>
+              )}
+            </div>
+            {conversations.length === 0 ? (
+              <p className="cs-convs-empty">
+                Tes conversations avec Clipio sont enregistrées ici. Tu peux les reprendre à tout moment, même après avoir
+                fermé la page.
+              </p>
+            ) : (
+              <ul className="cs-convs-list">
+                {conversations.map((c) => (
+                  <li key={c.id} className={`cs-conv${c.id === conversationId ? " on" : ""}`}>
+                    <button
+                      type="button"
+                      className="cs-conv-open"
+                      onClick={() => void openConversation(c.id)}
+                      disabled={busy || convLoading}
+                      title={c.lastMessage || c.title}
+                    >
+                      <b>{c.title}</b>
+                      <small>
+                        {c.messageCount ? `${c.messageCount} message${c.messageCount > 1 ? "s" : ""} · ` : ""}
+                        {relativeTime(c.updatedAt)}
+                      </small>
+                    </button>
+                    <span className="cs-conv-actions">
+                      <button type="button" aria-label="Renommer la conversation" title="Renommer" onClick={() => void renameConversation(c)}>
+                        <Pencil size={12} />
+                      </button>
+                      <button type="button" aria-label="Supprimer la conversation" title="Supprimer" onClick={() => void removeConversation(c)}>
+                        <Trash2 size={12} />
+                      </button>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
           {latestBrand ? (
             <BrandCard brand={latestBrand} />
           ) : (
@@ -1001,6 +1174,15 @@ function ProposalCard({
           <span>Montage</span>
           <b>{brand ? "Style appris sur tes références · palette de marque" : "Style appris sur tes vidéos de référence"}</b>
         </div>
+        {proposal.da && (
+          <div className="cs-prop-row">
+            <span>Direction artistique</span>
+            <b>
+              {proposal.daName || proposal.da}
+              {proposal.daCategory ? ` · ${proposal.daCategory}` : ""} — Lemo-Opuscar, en complément du montage
+            </b>
+          </div>
+        )}
         <div className="cs-prop-row">
           <span>Durée</span>
           <b>

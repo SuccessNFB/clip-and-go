@@ -440,7 +440,7 @@ export function copyosExtractCopy(input: CopyosClipInput): CopyosOutput {
 
 /** Prompt système de Copyos pour les modèles configurés. */
 export function copyosSystemPrompt(project: CopyosClipInput["project"]): string {
-  return `You are Copyos, the anti-slop copywriting agent of CLIP & GO.
+  return `You are Copyos, the anti-slop + Humanizer copywriting agent of CLIP & GO (Humanizer: blader/humanizer, MIT, 26 patterns).
 ${ANTI_SLOP_COPY_RULES}
 
 Output language: ${project.language && project.language !== "auto" ? project.language : "the language of the transcript"}.

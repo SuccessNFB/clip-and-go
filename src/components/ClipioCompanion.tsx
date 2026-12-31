@@ -1,10 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { ArrowUpRight, Check, Copy, X } from "lucide-react";
 import { ClipioMascot, type ClipioMood, type MascotGaze } from "./ClipioMascot";
 import "./clipio-mascot.css";
@@ -117,6 +120,44 @@ function ActionItem({
   );
 }
 
+export interface ClipioPopoverPlacement {
+  rect: { left: number; top: number; right: number; bottom: number; width: number; height: number };
+  width: number;
+  height: number;
+  side: "top" | "bottom" | "left" | "right";
+  align: "start" | "center" | "end";
+  vw: number;
+  vh: number;
+}
+
+/** Position fixe du popover Clipio : suit le bouton, reste dans la fenêtre, bascule si besoin. */
+export function placeClipioPopover({ rect, width, height, side, align, vw, vh }: ClipioPopoverPlacement) {
+  const margin = 12;
+  const gap = 16;
+  const w = Math.min(width, Math.max(0, vw - margin * 2));
+  const h = Math.min(height, Math.max(0, vh - margin * 2));
+  const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+  const maxLeft = Math.max(margin, vw - w - margin);
+  const maxTop = Math.max(margin, vh - h - margin);
+  if (side === "top" || side === "bottom") {
+    const left = align === "start" ? rect.left : align === "center" ? rect.left + rect.width / 2 - w / 2 : rect.right - w;
+    let top = side === "bottom" ? rect.bottom + gap : rect.top - gap - h;
+    if (side === "bottom" && top > maxTop) {
+      const above = rect.top - gap - h;
+      top = above >= margin ? above : maxTop;
+    } else if (side === "top" && top < margin) {
+      const below = rect.bottom + gap;
+      top = below <= maxTop ? below : maxTop;
+    }
+    return { left: clamp(left, margin, maxLeft), top: clamp(top, margin, maxTop) };
+  }
+  const top = align === "start" ? rect.top : align === "center" ? rect.top + rect.height / 2 - h / 2 : rect.bottom - h;
+  let left = side === "right" ? rect.right + gap : rect.left - gap - w;
+  if (side === "right" && left > maxLeft) left = rect.left - gap - w;
+  if (side === "left" && left < margin) left = rect.right + gap;
+  return { left: clamp(left, margin, maxLeft), top: clamp(top, margin, maxTop) };
+}
+
 export function ClipioCompanion({
   title = "Clipio, votre copilote de clipping",
   description = "Importez vos vidéos, je transcris, je repère les meilleurs moments et je monte vos clips verticaux.",
@@ -145,6 +186,10 @@ export function ClipioCompanion({
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [fallbackPrompt, setFallbackPrompt] = useState(false);
+  // Position du popover desktop (portail dans document.body) : il n'est jamais rogné par un
+  // ancêtre `overflow: hidden` (héros de projet, en-têtes…) ni passé sous le contenu suivant.
+  const [coords, setCoords] = useState<{ left: number; top: number } | null>(null);
+  const dialogId = useId();
   const resetTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tooltipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -224,12 +269,50 @@ export function ClipioCompanion({
     return () => cancelAnimationFrame(raf);
   }, [isOpen, rendered]);
 
+  // Popover desktop : position fixe recalculée depuis le bouton (ouverture, scroll, resize,
+  // changement de taille du contenu). Le contenu reste dans la fenêtre, au-dessus de tout.
+  useLayoutEffect(() => {
+    if (!rendered || isMobileSheet) {
+      setCoords(null);
+      return;
+    }
+    const dialog = dialogRef.current;
+    const update = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const next = placeClipioPopover({
+        rect: trigger.getBoundingClientRect(),
+        width: dialog?.offsetWidth || 340,
+        height: dialog?.offsetHeight || 300,
+        side,
+        align,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+      });
+      setCoords((prev) => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    const observer = dialog && typeof ResizeObserver !== "undefined" ? new ResizeObserver(update) : null;
+    if (observer && dialog) observer.observe(dialog);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+      observer?.disconnect();
+    };
+  }, [rendered, isMobileSheet, side, align]);
+
   // Fermeture au clic extérieur, avec Échap, et piège de focus sur la feuille mobile.
   useEffect(() => {
     if (!isOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const root = rootRef.current;
-      if (root && !root.contains(event.target as Node)) changeOpen(false);
+      const dialog = dialogRef.current;
+      const target = event.target as Node;
+      // Le popover desktop vit dans un portail (hors de rootRef) : on teste aussi le dialogue.
+      const inside = Boolean((root && root.contains(target)) || (dialog && dialog.contains(target)));
+      if (!inside) changeOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -306,6 +389,7 @@ export function ClipioCompanion({
         aria-label={blobOnly ? tooltipText || label : label}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
+        aria-controls={isOpen ? dialogId : undefined}
         onClick={() => changeOpen(!isOpen)}
         onMouseEnter={showTooltip}
         onMouseLeave={hideTooltip}
@@ -330,22 +414,37 @@ export function ClipioCompanion({
         </span>
       ) : null}
 
-      {rendered ? (
-        <>
-          <div
-            className={`clipio-ask-backdrop${closing ? " is-closing" : ""}`}
-            aria-hidden="true"
-            onClick={closeAndRestore}
-          />
-          <div
-            ref={dialogRef}
-            className={`clipio-ask-popover${closing ? " is-closing" : ""}`}
-            data-side={side}
-            data-align={align}
-            role="dialog"
-            aria-modal={isMobileSheet ? "true" : undefined}
-            aria-label={title}
-          >
+      {rendered && typeof document !== "undefined"
+        ? createPortal(
+            <>
+              <div
+                className={`clipio-ask-backdrop${closing ? " is-closing" : ""}`}
+                aria-hidden="true"
+                onClick={closeAndRestore}
+              />
+              <div
+                ref={dialogRef}
+                id={dialogId}
+                className={`clipio-ask-popover is-portal${closing ? " is-closing" : ""}`}
+                data-side={side}
+                data-align={align}
+                role="dialog"
+                aria-modal={isMobileSheet ? "true" : undefined}
+                aria-label={title}
+                style={
+                  isMobileSheet
+                    ? undefined
+                    : {
+                        position: "fixed",
+                        left: coords ? coords.left : -9999,
+                        top: coords ? coords.top : -9999,
+                        right: "auto",
+                        bottom: "auto",
+                        transform: "none",
+                        zIndex: 1300,
+                      }
+                }
+              >
             <div className="clipio-ask-card">
               <button
                 ref={closeButtonRef}
@@ -406,8 +505,10 @@ export function ClipioCompanion({
               ) : null}
             </div>
           </div>
-        </>
-      ) : null}
+            </>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

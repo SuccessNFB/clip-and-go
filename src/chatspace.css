@@ -1522,3 +1522,125 @@
     transition-duration: 1ms;
   }
 }
+
+/* --- Conversations persistantes avec Clipio --- */
+.cs-convs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cs-convs-new {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 4px 9px;
+  border: 1px solid var(--cs-line);
+  border-radius: 99px;
+  background: #fffdf9;
+  color: var(--cs-ink);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cs-convs-new:hover:not(:disabled) {
+  border-color: var(--cs-terra);
+  color: var(--cs-terra);
+}
+
+.cs-convs-new:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cs-convs-empty {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--cs-ink2);
+}
+
+.cs-convs-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 264px;
+  overflow: auto;
+}
+
+.cs-conv {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 2px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+}
+
+.cs-conv.on {
+  background: rgba(216, 103, 58, 0.09);
+  border-color: rgba(216, 103, 58, 0.28);
+}
+
+.cs-conv-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cs-conv-open b {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--cs-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cs-conv-open small {
+  font-size: 11px;
+  color: var(--cs-ink2);
+}
+
+.cs-conv-open:hover:not(:disabled) b {
+  color: var(--cs-terra);
+}
+
+.cs-conv-open:disabled {
+  cursor: default;
+}
+
+.cs-conv-actions {
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+
+.cs-conv-actions button {
+  display: inline-flex;
+  padding: 5px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--cs-ink2);
+  cursor: pointer;
+}
+
+.cs-conv-actions button:hover {
+  background: rgba(42, 26, 18, 0.07);
+  color: var(--cs-terra);
+}

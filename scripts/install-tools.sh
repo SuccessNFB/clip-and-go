@@ -26,12 +26,16 @@ clone_or_update https://github.com/zhouxiaoka/autoclip.git autoclip
 clone_or_update https://github.com/heygen-com/hyperframes.git hyperframes
 clone_or_update https://github.com/remotion-dev/remotion.git remotion
 clone_or_update https://github.com/heygen-com/hyperframes-cloudflare-template.git hyperframes-cloudflare-template
+# Copyos + agent : 26 patterns d'écriture IA (distillés dans src/worker/humanizer.ts, attributions MIT).
+clone_or_update https://github.com/blader/humanizer.git humanizer
+# Clipio : 99 directions artistiques (catalogue dans src/shared/opuscar.ts, couche dans runner/lib/opuscar.mjs).
+clone_or_update https://github.com/lemomo-ai/lemo-opuscar.git lemo-opuscar
 
 echo
 echo "Outils installés dans ./vendor :"
-for d in autoclip hyperframes remotion hyperframes-cloudflare-template; do
+for d in autoclip hyperframes remotion hyperframes-cloudflare-template humanizer lemo-opuscar; do
   printf '  %-34s %s\n' "$d" "$(git -C "vendor/$d" log -1 --format='%h %cd' --date=short 2>/dev/null || echo '?')"
 done
 echo
-echo "Rappel : le rendu tourne dans la sandbox Vercel clipio-render ; les clips sont publiés dans les releases GitHub."
+echo "Rappel : le rendu tourne sur GitHub Actions (runner/worker.mjs) avec la sandbox Vercel en repli ; les clips sont publiés dans les releases GitHub."
 echo "Le moteur de rendu utilise les paquets npm de runner/ (dont remotion, @remotion/bundler et @remotion/renderer)."

@@ -10,6 +10,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { run } from "./proc.mjs";
 import { outputSize, remotionScale, renderOverlayWithRemotion } from "./remotion.mjs";
+import { buildOpuscarLayer } from "./opuscar.mjs";
 
 export { run };
 
@@ -886,7 +887,7 @@ export function rankBrollFiles(clipText, files) {
  * Le style appris fournit la longueur des plans, la cadence des coupes, la 1re coupe et la
  * densité de texte ; sans style, on retombe sur les réglages par défaut.
  */
-export function buildBrollContext({ clipText = "", words = [], styleProfile = null, maxBrollLen = null } = {}) {
+export function buildBrollContext({ clipText = "", words = [], styleProfile = null, maxBrollLen = null, extraBrolls = 0 } = {}) {
   const pacing = referencePacing(styleProfile);
   const shotLen = Number(styleProfile?.shotLengthSec);
   // B-rolls longs et lisibles : 2,4 à 6 s (4,2 s par défaut). Un plan court ne sert plus de B-roll.
@@ -904,7 +905,8 @@ export function buildBrollContext({ clipText = "", words = [], styleProfile = nu
     cutIntervalSec: pacing.cutIntervalSec,
     firstCutSec: pacing.firstCutSec,
     textDensity: pacing.textDensity,
-    maxBrolls: pacing.maxBrolls,
+    // DA Lemo-Opuscar : quelques plans B-roll supplémentaires quand le pool pertinent existe.
+    maxBrolls: Math.max(1, Math.min(4, (Number(pacing.maxBrolls) || 1) + Math.max(0, Number(extraBrolls) || 0))),
   };
 }
 
@@ -1401,10 +1403,12 @@ export function buildTitleHtml(hook) {
 // Composition HyperFrames
 // ---------------------------------------------------------------------------
 
-export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout, logoDataUrl = null, tokens = null }) {
+export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout, logoDataUrl = null, tokens = null, daLayer = null }) {
   const sid = styleId in STYLE_TOKENS ? styleId : "neon";
   const tok = tokens || STYLE_TOKENS[sid];
   const deco = STYLE_DECOR[sid] || null;
+  // Couche complémentaire Lemo-Opuscar (direction artistique) : s'ajoute sans remplacer le décor.
+  const da = daLayer && typeof daLayer === "object" ? daLayer : null;
   const D = Number(duration.toFixed(3));
   const title = buildTitleHtml(hook || "");
   const showTitle = options.hook !== false && Boolean(hook);
@@ -1501,6 +1505,7 @@ ${barCss}
 #capBox .w.on{background:${tok.activeBg};color:${tok.activeText};-webkit-text-stroke:0px transparent;text-shadow:none;box-shadow:${tok.capActiveShadow === "none" ? "none" : (tok.capActiveShadow ?? "0 10px 0 rgba(0,0,0,.3)")};padding:4px 18px 8px;}
 #safe{display:none;}
 ${deco ? deco.css : ""}
+${da ? da.css : ""}
 </style>
 </head>
 <body>
@@ -1510,6 +1515,7 @@ ${deco ? deco.css : ""}
   <div id="hookFlash"></div>
   <div id="ui" class="clip" data-start="0" data-duration="${D}" data-track-index="2">
     ${deco ? deco.html : ""}
+    ${da ? da.html : ""}
     ${showTitle ? `<div id="titleWrap"><div id="titleCard"><div id="titleInner">${title.html}</div><div id="titleBar"></div></div></div>` : ""}
     ${showCaptions ? `<div id="capWrap"><div id="capBox"></div></div>` : ""}
   </div>
@@ -1790,7 +1796,7 @@ export const SPEECH_TAIL_SEC = 0.55;
 // Orchestration d'un clip
 // ---------------------------------------------------------------------------
 
-export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0, styleProfile = null, typography = null }) {
+export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0, styleProfile = null, typography = null, da = null }) {
   // Plus de style préfait : le montage est toujours sobre ("ref"), teinté par la vidéo de référence,
   // la palette de marque et la typographie choisie (Anton, Bebas, Playfair, DM Serif, Caveat, Inter).
   const effectiveStyle = "ref";
@@ -1800,6 +1806,9 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   const explicitType = typography || brand?.typography || null;
   let tok = resolveReferenceTokens(styleProfile, brand, explicitType);
   if (!explicitType) tok = applyVariedTypography(tok, typeSeed, clip);
+  // Direction artistique Lemo-Opuscar (complément) : couche visuelle + étalonnage, tokens intacts.
+  const daLayer = da ? buildOpuscarLayer(da, { brandAccent: brand?.colors?.accent || "" }) : null;
+  if (daLayer) log(`direction artistique Lemo-Opuscar : ${daLayer.name} (${daLayer.slug})`);
   const timed = clipSpeechEnd(clip, meta?.duration || 0);
   const start = timed.start;
   const end = timed.end;
@@ -1823,7 +1832,12 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   // Coupes B-roll : uniquement des médias dont le nom correspond au contenu du clip, coupes courtes
   // alignées sur les mots, fondu alpha. La timeline ne bouge pas (sous-titres synchronisés).
   const brollPool = mix?.broll || [];
-  const brollContext = buildBrollContext({ clipText, words: clipWords, styleProfile });
+  const brollContext = buildBrollContext({
+    clipText,
+    words: clipWords,
+    styleProfile,
+    extraBrolls: daLayer && Number(daLayer.extraBrolls) > 0 ? Number(daLayer.extraBrolls) : 0,
+  });
   const brollWindows = buildBrollWindows(
     speechDuration,
     idx + Math.trunc(Number(brollShift) || 0),
@@ -1923,6 +1937,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         layout,
         logoDataUrl: logoDataUrl || null,
         tokens: tok,
+        daLayer,
       });
       await writeFile(path.join(compDir, "index.html"), html, "utf8");
       const hfRaw = path.join(workDir, `hf-${idx}.mp4`);
@@ -2006,6 +2021,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
     height: finalMeta.height || baseH,
     sizeBytes: stat.size,
     broll: brollWindows.length,
+    da: daLayer ? daLayer.slug : null,
     brollWindows: brollWindows.map((w) => ({ name: w.name, at: w.at, len: w.len })),
     cta: ctaApplied,
     ctaDuration,

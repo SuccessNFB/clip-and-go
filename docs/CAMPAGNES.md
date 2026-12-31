@@ -174,6 +174,7 @@ Exemple de fichier pré-rempli :
 | `mediaRoles` | Rôles des vidéos importées du Drive : `{ "fichier.mp4": "cta" \| "broll" \| "auto" \| "logo" \| "music" }`. |
 | `driveFiles` | Identifiants Drive des fichiers importés (`{ "fichier.mp4": "<id Drive>" }`), renseigné par l'import. |
 | `proofJ3` | Preuve à J+3 : `dueDate` (date attendue, pré-remplie à +3 jours), `done` (fournie), `note`. Les captures se déposent dans `proofs/`. |
+| `da` | Direction artistique **Lemo-Opuscar** (slug du catalogue de 99 styles, ex. `swiss-motion`, `dark-keynote`, `pixel-rpg`) appliquée **en complément** du montage : filtre d'image, palette, décor, grain, B-rolls supplémentaires. Les tokens, sous-titres, musique, CTA et règles existantes restent intacts. Vide = automatique selon la marque/le style (Clipio choisit à la proposition), slug inconnu ignoré. |
 | `platform`, `style`, `engine`, `language`, `minDur`, `maxDur` | Réglages de rendu (TikTok/Reels/Shorts, 10 styles, `hyperframes` par défaut, `remotion` ou `ffmpeg`, langue, durées). Passés aussi au lancement des clips (sans modifier le brief). `clipCount` reste accepté pour les anciens briefs mais il est ignoré (0 = auto, tous les passages viraux). |
 | `cutSilences` | `true` : coupe les passages vides (silences ≥ 0,55 s + mots parasites) avant l'analyse. |
 | `sfx` | `true` : ajoute des effets sonores (whoosh à l'arrivée du titre, pop sur l'accroche). |

@@ -97,8 +97,81 @@ export interface ClipScores {
 }
 
 /** Explication de la file d'attente d'un projet (affichée dans la session). */
+/** Activité réelle d'un agent (Clipio pour le montage, Copyos pour le copy) pendant l'édition. */
+export interface LiveActivity {
+  id: string;
+  agent: "clipio" | "copyos";
+  kind: string;
+  label: string;
+  detail?: string;
+  at: number;
+}
+
+/** État réel d'un clip pendant l'édition (copie, montage, rendu, publication). */
+export interface LiveClipState {
+  idx?: number;
+  title?: string;
+  hook?: string;
+  caption?: string;
+  description?: string;
+  hashtags?: string[];
+  score?: number;
+  startSec?: number;
+  endSec?: number;
+  durationSec?: number;
+  stage?: "candidate" | "copy" | "rendering" | "rendered" | "published" | "error";
+  videoUrl?: string;
+  coverUrl?: string;
+  music?: string;
+  cta?: string;
+  brolls?: number;
+  reason?: string;
+  engine?: string;
+  copyAgent?: "copyos";
+}
+
+/** Studio live d'un projet : données réelles émises par le moteur de rendu et Copyos. */
+export interface ProjectLive {
+  v?: number;
+  updatedAt: number;
+  source?: {
+    title?: string;
+    url?: string;
+    durationSec?: number;
+    engine?: string;
+    platform?: string;
+    style?: string;
+    da?: string;
+    filename?: string;
+  };
+  transcript?: Utterance[];
+  candidates?: {
+    idx: number;
+    title: string;
+    hook: string;
+    score: number;
+    startSec: number;
+    endSec: number;
+    agent: "clipio" | "copyos";
+    reason?: string;
+  }[];
+  selectionDone?: boolean;
+  clips?: LiveClipState[];
+  editing?: {
+    clipIdx?: number;
+    title?: string;
+    hook?: string;
+    music?: string;
+    cta?: string;
+    phase?: string;
+    brolls?: number;
+    brollWindows?: { at: number; dur: number }[];
+  };
+  activity?: LiveActivity[];
+}
+
 export interface ProjectQueueInfo {
-  reason: "quota" | "engine" | "starting" | "busy";
+  reason: "quota" | "engine" | "starting" | "busy" | "relaunch";
   message: string;
   /** Date de réinitialisation du quota moteur (ms), si connue. */
   retryAt?: number | null;
@@ -131,6 +204,8 @@ export interface Project {
   clipsCount?: number;
   /** Renseigné seulement quand le projet est en file d'attente (GET /api/projects/:id). */
   queue?: ProjectQueueInfo | null;
+  /** Conversation Clipio d'origine du projet (bouton « Continuer avec Clipio »). */
+  conversationId?: string | null;
 }
 
 export interface Utterance {
@@ -445,6 +520,8 @@ export interface CampaignBrief {
   brandKit?: BrandKit | null;
   /** Police d'écriture du titre et des sous-titres (auto si absent : polices variées par mots-clés). */
   typography?: TypographyId;
+  /** Direction artistique Lemo-Opuscar (slug du catalogue) appliquée en complément du montage. */
+  da?: string;
   /** Campagne en pause : aucune nouvelle génération, l'agent auto l'ignore. */
   paused?: boolean;
   /** Fichiers marqués favoris (étoile) dans la médiathèque. */
@@ -521,6 +598,8 @@ export interface CampaignBriefInput {
   options?: Partial<BriefOverlayOptions>;
   brandKit?: BrandKit | null;
   typography?: TypographyId;
+  /** Direction artistique Lemo-Opuscar (slug du catalogue, vide = automatique). */
+  da?: string;
   favorites?: string[];
 }
 
@@ -1039,6 +1118,10 @@ export interface AgentProposal {
   style: StyleId;
   styleName: string;
   styleReason?: string;
+  /** Direction artistique Lemo-Opuscar choisie par Clipio (slug du catalogue) — complément au montage. */
+  da?: string;
+  daName?: string;
+  daCategory?: string;
   minDur: number;
   maxDur: number;
   durationLabel: string;
@@ -1070,6 +1153,8 @@ export interface AgentChatInput extends AgentPlanInput {
   remembered?: AgentRememberedPrefs | null;
   /** Noms des fichiers joints (pour identifier une marque ou un créateur dans le nom du fichier). */
   fileNames?: string[];
+  /** Conversation persistante à reprendre (créée si absente). */
+  conversationId?: string | null;
 }
 
 export interface AgentChatChoice {
@@ -1098,6 +1183,36 @@ export interface AgentChatResponse {
   proposal?: AgentProposal;
   /** Apprentissages terrain (lancements + retours) utilisés pour ce tour. */
   insights?: AgentInsightSummary;
+  /** Conversation persistante liée à ce tour. */
+  conversationId?: string;
+}
+
+/** Conversation persistante avec Clipio (reprise à tout moment). */
+export interface AgentConversation {
+  id: string;
+  title: string;
+  projectId?: string | null;
+  campaignId?: string | null;
+  state?: AgentConversationState | null;
+  createdAt: number;
+  updatedAt: number;
+  messageCount?: number;
+  lastMessage?: string;
+}
+
+export interface AgentConversationMessage {
+  id: string;
+  conversationId: string;
+  role: "user" | "assistant";
+  text: string;
+  data?: {
+    proposal?: AgentProposal;
+    brand?: BrandKit;
+    trends?: AgentTrendBrief;
+    choices?: AgentChatChoice[];
+    brain?: "live" | "local";
+  } | null;
+  createdAt: number;
 }
 
 /** Événements envoyés en NDJSON par POST /api/agent/chat/stream. */
@@ -1112,6 +1227,7 @@ export type AgentStreamEvent =
       brand?: BrandKit;
       trends?: AgentTrendBrief;
       drive?: DriveSummary | null;
+      conversationId?: string;
     }
   | { type: "delta"; text: string }
   /** Étape de l'activité de l'agent (créée ou mise à jour par son id). */

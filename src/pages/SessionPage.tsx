@@ -2,10 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Spinner, usePresence, useToast } from "../lib/ui";
-import type { CampaignDetail, Clip, Project, ProjectAssembly, StyleId } from "../shared/types";
+import type { CampaignDetail, Clip, Project, ProjectAssembly, ProjectLive, StyleId } from "../shared/types";
 import { ACTIVE_CLIP_STATUSES, PLATFORMS, STYLES, engineShort } from "../shared/types";
 import { VideoPlayer } from "../components/ui/video-player";
 import { ClipioMascot } from "../components/ClipioMascot";
+import LiveStudio from "../components/LiveStudio";
 import { ClipioCompanion } from "../components/ClipioCompanion";
 import AgentWorkflow from "../components/AgentWorkflow";
 import ClipioPanel from "../components/ClipioPanel";
@@ -20,61 +21,13 @@ import {
   Download,
   Hourglass,
   Loader2,
+  MessageSquare,
   Palette,
   RefreshCw,
   Send,
   Sparkles,
   Timer,
 } from "lucide-react";
-
-// ---------------------------------------------------------------------------
-// Étapes & messages de Clipio
-// ---------------------------------------------------------------------------
-
-const STAGES = [
-  { key: "prep", label: "Brief & préparation", hint: "Clipio lit le brief et inspecte les rushs." },
-  { key: "transcribe", label: "Transcription", hint: "Chaque parole est transcrite et calée sur la table de montage." },
-  { key: "select", label: "Meilleurs moments", hint: "Clipio repère les accroches et les passages les plus forts." },
-  { key: "render", label: "Montage 4K", hint: "Habillage, sous-titres et rendu 4K (2160×3840)." },
-];
-
-const CLIPIO_MSGS: Record<number, string[]> = {
-  0: [
-    "Je lis le brief et je prépare ta vidéo…",
-    "J'inspecte les rushs et les consignes du projet.",
-    "Je mets tout en place sur la table de montage.",
-  ],
-  1: [
-    "Je transcris chaque parole, mot à mot…",
-    "Whisper écoute la vidéo et cale les sous-titres.",
-    "Chaque phrase est posée au centième de seconde près.",
-  ],
-  2: [
-    "Je repère les accroches, les chiffres et les punchlines…",
-    "Je compare les moments forts et je garde les meilleurs.",
-    "Les meilleurs moments partent au montage.",
-  ],
-  3: [
-    "J'habille tes clips en 4K 2160×3840…",
-    "Titres animés, sous-titres et montage : c'est parti.",
-    "Chaque image est rendue puis publiée dans ta bibliothèque.",
-  ],
-};
-
-function stageFromProject(p: Project | null): number {
-  if (!p) return 0;
-  if (p.status === "transcribing") return 1;
-  if (p.status === "analyzing") return 2;
-  if (p.status === "rendering") return 3;
-  if (p.status === "done") return 4;
-  if (p.status === "error") {
-    if (p.progress >= 55) return 3;
-    if (p.progress >= 38) return 2;
-    if (p.progress >= 12) return 1;
-    return 0;
-  }
-  return 0;
-}
 
 function formatDur(sec: number): string {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -101,213 +54,6 @@ function errMessage(e: unknown): string {
 }
 
 // ---------------------------------------------------------------------------
-// Animations des étapes
-// ---------------------------------------------------------------------------
-
-function StageBriefAnim({ project }: { project: Project }) {
-  return (
-    <div className="sess-anim sess-anim-brief">
-      <div className="sess-brief-files">
-        {[0, 1, 2].map((i) => (
-          <div key={i} className={`sess-brief-file sess-brief-file-${i}`}>
-            <span className="sess-brief-file-icon">{i === 0 ? <Clapperboard size={18} /> : <Sparkles size={16} />}</span>
-            <span>
-              <b>{i === 0 ? project.title : i === 1 ? "Brief du projet" : "Consignes Clipio"}</b>
-              <small>{i === 0 ? "Lecture des rushs…" : i === 1 ? "Analyse des consignes…" : "Préparation du plan"}</small>
-            </span>
-          </div>
-        ))}
-      </div>
-      <div className="sess-brief-wave" aria-hidden="true">
-        {Array.from({ length: 40 }).map((_, i) => (
-          <i key={i} style={{ animationDelay: `${(i % 10) * 0.09}s`, height: `${10 + ((i * 13) % 38)}px` }} />
-        ))}
-      </div>
-      <div className="sess-anim-caption">
-        <span className="sess-live-dot" /> {project.stage || "Préparation de la source"}
-      </div>
-    </div>
-  );
-}
-
-function StageTranscribeAnim({ project }: { project: Project }) {
-  const transcriptLines = (project.transcript || [])
-    .map((u) => String(u.text || "").trim())
-    .filter(Boolean)
-    .slice(0, 6);
-  return (
-    <div className="sess-anim sess-anim-transcribe">
-      <div className="sess-table">
-        <div className="sess-ruler" aria-hidden="true">
-          {Array.from({ length: 12 }).map((_, i) => (
-            <span key={i}>{i * 5}s</span>
-          ))}
-        </div>
-        <div className="sess-tracks">
-          <div className="sess-track">
-            <span className="sess-track-label">Vidéo</span>
-            <div className="sess-video-blocks">
-              <i style={{ flex: 2 }} />
-              <i style={{ flex: 1, opacity: 0.65 }} />
-              <i style={{ flex: 1.4 }} />
-              <i style={{ flex: 0.8, opacity: 0.65 }} />
-              <i style={{ flex: 1.6 }} />
-            </div>
-          </div>
-          <div className="sess-track">
-            <span className="sess-track-label">Audio</span>
-            <div className="sess-wave">
-              {Array.from({ length: 56 }).map((_, i) => (
-                <i key={i} style={{ animationDelay: `${(i % 9) * 0.08}s`, height: `${14 + ((i * 7) % 28)}px` }} />
-              ))}
-            </div>
-          </div>
-          <div className="sess-track sess-track-subs">
-            <span className="sess-track-label">Sous-titres</span>
-            <div className="sess-subs">
-              {transcriptLines.length > 0
-                ? transcriptLines.map((line, i) => (
-                    <span key={`${i}-${line.slice(0, 16)}`} style={{ animationDelay: `${i * 1.15}s` }}>
-                      {line.length > 48 ? `${line.slice(0, 47)}…` : line}
-                    </span>
-                  ))
-                : [0, 1, 2].map((i) => (
-                    <span
-                      key={`skeleton-${i}`}
-                      className="sess-sub-skeleton"
-                      style={{ animationDelay: `${i * 1.15}s`, width: `${34 + i * 8}%` }}
-                      aria-hidden="true"
-                    />
-                  ))}
-            </div>
-          </div>
-          <div className="sess-playhead" aria-hidden="true">
-            <i />
-          </div>
-        </div>
-      </div>
-      <div className="sess-anim-caption">
-        <span className="sess-live-dot" /> Whisper local · {project.stage || "transcription en cours"} · {Math.round(project.progress)} %
-      </div>
-    </div>
-  );
-}
-
-function StageSelectAnim({ project, clips }: { project: Project; clips: Clip[] }) {
-  const ranked = useMemo(
-    () =>
-      [...clips]
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 5)
-        .map((c, i) => ({
-          key: c.id,
-          rank: i + 1,
-          title: c.title || `Moment fort #${i + 1}`,
-          hook: c.hook || c.title || "Moment repéré dans la transcription.",
-          score: Math.round(c.score || 0),
-          dur: (c.endSec || 0) - (c.startSec || 0),
-        })),
-    [clips],
-  );
-
-  return (
-    <div className="sess-anim sess-anim-select">
-      <div className="sess-cands">
-        {ranked.length > 0
-          ? ranked.map((c, i) => (
-              <div key={c.key} className={`sess-cand ${i === 0 ? "top" : ""}`} style={{ animationDelay: `${i * 0.16}s` }}>
-                <span className="sess-cand-rank">#{c.rank}</span>
-                <div className="sess-cand-body">
-                  <b>{c.title}</b>
-                  <p>{c.hook.length > 86 ? `${c.hook.slice(0, 86)}…` : c.hook}</p>
-                  <small>{formatDur(c.dur)} · score {c.score}</small>
-                </div>
-                <div className="sess-cand-score" aria-hidden="true">
-                  <svg viewBox="0 0 36 36">
-                    <circle cx="18" cy="18" r="15" className="sess-ring-bg" />
-                    <circle cx="18" cy="18" r="15" className="sess-ring-fg" style={{ strokeDasharray: `${(c.score / 100) * 94} 94` }} />
-                  </svg>
-                  <span>{c.score}</span>
-                </div>
-                {i === 0 && <span className="sess-cand-badge">Meilleur moment</span>}
-              </div>
-            ))
-          : [0, 1, 2].map((i) => (
-              <div
-                key={`placeholder-${i}`}
-                className="sess-cand sess-cand-skeleton"
-                style={{ animationDelay: `${i * 0.16}s` }}
-                aria-hidden="true"
-              >
-                <div className="sess-cand-body">
-                  <i className="sess-skel-line" style={{ width: i === 0 ? "56%" : "42%" }} />
-                  <i className="sess-skel-line" style={{ width: i === 0 ? "90%" : "72%" }} />
-                </div>
-              </div>
-            ))}
-      </div>
-      <div className="sess-anim-caption">
-        <span className="sess-live-dot" /> {project.stage || "Repérage des meilleurs moments"} · {Math.round(project.progress)} %
-      </div>
-    </div>
-  );
-}
-
-function StageRenderAnim({ project, clips }: { project: Project; clips: Clip[] }) {
-  const top = useMemo(() => [...clips].sort((a, b) => b.score - a.score)[0] || null, [clips]);
-  const styleMeta = STYLES.find((s) => s.id === project.style) || STYLES[0];
-  return (
-    <div className="sess-anim sess-anim-render">
-      <div className="sess-mock-wrap">
-        <div className="sess-mock" style={{ background: `linear-gradient(160deg, ${styleMeta.bg} 0%, ${styleMeta.bg} 55%, ${styleMeta.accent}22 100%)` }}>
-          <div className="sess-mock-scan" aria-hidden="true" />
-          <div className="sess-mock-top">
-            <span className="sess-mock-pill">9:16</span>
-            <span className="sess-mock-pill">2160×3840</span>
-          </div>
-          <div className="sess-mock-title" style={{ color: styleMeta.ink }}>
-            <span style={{ background: styleMeta.accent }}>{styleMeta.preview}</span>
-            <b>{top?.title ? (top.title.length > 46 ? `${top.title.slice(0, 46)}…` : top.title) : project.title}</b>
-          </div>
-          <div className="sess-mock-caption" style={{ color: styleMeta.ink }}>
-            {(top?.hook || top?.title || "Montage en cours : titre animé, sous-titres et habillage…").slice(0, 64)}
-          </div>
-          <div className="sess-mock-progress">
-            <i style={{ width: `${Math.max(4, Math.min(100, project.progress))}%`, background: styleMeta.accent }} />
-          </div>
-          <div className="sess-mock-layers" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </div>
-        </div>
-        <div className="sess-mock-side">
-          <div className="sess-mock-stat">
-            <small>Moteur</small>
-            <b>{engineShort(project.engine)}</b>
-          </div>
-          <div className="sess-mock-stat">
-            <small>Sortie</small>
-            <b>2160×3840</b>
-          </div>
-          <div className="sess-mock-stat">
-            <small>Clips</small>
-            <b>Auto</b>
-          </div>
-          <div className="sess-mock-stat">
-            <small>Avancement</small>
-            <b>{Math.round(project.progress)} %</b>
-          </div>
-        </div>
-      </div>
-      <div className="sess-anim-caption">
-        <span className="sess-live-dot" /> {project.stage || "Rendu 4K en cours"} · {Math.round(project.progress)} %
-      </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Page Session
 // ---------------------------------------------------------------------------
 
@@ -318,6 +64,8 @@ export default function SessionPage() {
 
   const [project, setProject] = useState<Project | null>(null);
   const [clips, setClips] = useState<Clip[]>([]);
+  const [live, setLive] = useState<ProjectLive | null>(null);
+  const [previewIdx, setPreviewIdx] = useState<number | null>(null);
   const [campaign, setCampaign] = useState<CampaignDetail | null>(null);
   const [assembly, setAssembly] = useState<ProjectAssembly | null>(null);
   const [assemblyStatus, setAssemblyStatus] = useState<"idle" | "loading" | "ready">("idle");
@@ -325,7 +73,6 @@ export default function SessionPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [selectedId, setSelectedId] = useState("");
-  const [msgIdx, setMsgIdx] = useState(0);
   const [retrying, setRetrying] = useState(false);
   const [showStyles, setShowStyles] = useState(false);
   const { mounted: stylesMounted, closing: stylesClosing, endExit: stylesEndExit } = usePresence(showStyles, 150);
@@ -342,6 +89,7 @@ export default function SessionPage() {
       const res = await api.projects.get(id);
       setProject(res.project);
       setClips(res.clips);
+      setLive(res.live || null);
       setLoadError("");
       // Assemblage du projet (workflow Clipio) : chargé dès le début, puis rafraîchi une fois le rendu terminé.
       const finished = res.project.status === "done" || res.clips.some((c) => c.videoUrl);
@@ -378,6 +126,8 @@ export default function SessionPage() {
   useEffect(() => {
     setProject(null);
     setClips([]);
+    setLive(null);
+    setPreviewIdx(null);
     setCampaign(null);
     setAssembly(null);
     setAssemblyStatus("idle");
@@ -385,7 +135,6 @@ export default function SessionPage() {
     setSelectedId("");
     setLoadError("");
     setLoading(true);
-    setMsgIdx(0);
     setRetrying(false);
     setShowStyles(false);
     setRestyling(null);
@@ -403,16 +152,8 @@ export default function SessionPage() {
     return () => window.clearInterval(t);
   }, [refresh, terminal]);
 
-  const stage = stageFromProject(project);
   const busy = Boolean(project && ACTIVE_CLIP_STATUSES.includes(project.status));
   const done = project?.status === "done";
-
-  // Message de Clipio qui tourne pendant les étapes.
-  useEffect(() => {
-    if (done || project?.status === "error") return;
-    const t = window.setInterval(() => setMsgIdx((i) => i + 1), 4200);
-    return () => window.clearInterval(t);
-  }, [done, project?.status, stage]);
 
   useEffect(() => {
     if (done && clips.length) {
@@ -465,8 +206,6 @@ export default function SessionPage() {
   const currentStyleId = (project?.style || campaign?.campaign.brief.style || "neon") as StyleId;
   const platformLabel = PLATFORMS.find((p) => p.id === project?.platform)?.label || "TikTok";
   const styleName = STYLES.find((s) => s.id === currentStyleId)?.name || currentStyleId;
-  const msgs = CLIPIO_MSGS[Math.min(3, Math.max(0, stage))] || CLIPIO_MSGS[0];
-  const narratorMsg = msgs[msgIdx % msgs.length];
 
   async function copyText(text: string, label: string) {
     try {
@@ -589,7 +328,7 @@ export default function SessionPage() {
                 ? "Le rendu s'est arrêté. Clipio peut le relancer."
                 : queued
                   ? "Le projet attend le moteur de rendu : la session démarre dès qu'il est disponible."
-                  : "Clipio lit le brief, regarde les vidéos et fabrique tes clips en 4K (2160×3840)."}
+                  : "Studio live : Clipio et Copyos travaillent en direct, tu vois la vraie transcription, le vrai copy et les vrais clips au moment où ils sortent."}
           </p>
         </div>
         <div className="sess-head-side">
@@ -609,6 +348,14 @@ export default function SessionPage() {
             )}
             <span className="sess-pill sess-pill-strong">4K 2160×3840</span>
           </div>
+          {project.conversationId && (
+            <Link
+              to={`/studio/chat?c=${encodeURIComponent(project.conversationId)}`}
+              className="btn btn-outline btn-sm sess-continue"
+            >
+              <MessageSquare size={15} /> Continuer avec Clipio
+            </Link>
+          )}
           <ClipioCompanion
             label="Clipio"
             size="compact"
@@ -941,9 +688,7 @@ export default function SessionPage() {
           )}
         </section>
       ) : (
-        <section className="sess-flow" aria-label="Session en cours">
-          <AgentWorkflow project={project} clips={clips} assembly={assembly} fileCount={campaign?.files?.length || 0} />
-
+        <section className="sess-flow sess-live" aria-label="Studio live">
           {project.status === "queued" && (
             <div className="sess-queue" role="status">
               <span className="sess-queue-ico">
@@ -962,17 +707,6 @@ export default function SessionPage() {
             </div>
           )}
 
-          <div className="sess-stage-card">
-            <div className="sess-stage-head">
-              <span className="sess-stage-kicker">Étape {Math.min(4, stage + 1)} / 4</span>
-              <h2>{STAGES[Math.min(3, stage)].label}</h2>
-            </div>
-            {stage === 0 && <StageBriefAnim project={project} />}
-            {stage === 1 && <StageTranscribeAnim project={project} />}
-            {stage === 2 && <StageSelectAnim project={project} clips={clips} />}
-            {stage === 3 && <StageRenderAnim project={project} clips={clips} />}
-          </div>
-
           <div className="sess-progress">
             <div className="sess-progress-bar" aria-hidden="true">
               <i style={{ width: `${Math.max(3, Math.min(100, project.progress))}%` }} />
@@ -983,13 +717,24 @@ export default function SessionPage() {
             </div>
           </div>
 
-          <div className="sess-narrator">
-            <ClipioMascot awake talking mood={stage >= 3 ? "working" : "thinking"} />
-            <div className="sess-narrator-bubble">
-              <b>Clipio</b>
-              <p>{narratorMsg}</p>
+          <LiveStudio
+            project={project}
+            live={live}
+            previewIdx={previewIdx}
+            onPick={(idx) => setPreviewIdx((cur) => (cur === idx ? null : idx))}
+          />
+
+          <details className="ce-details">
+            <summary>
+              <span className="ce-details-title">
+                <Sparkles size={15} /> Workflow complet
+              </span>
+              <small>Étapes du projet, assemblage et fichiers</small>
+            </summary>
+            <div className="ce-details-body">
+              <AgentWorkflow project={project} clips={clips} assembly={assembly} fileCount={campaign?.files?.length || 0} compact />
             </div>
-          </div>
+          </details>
         </section>
       )}
     </div>

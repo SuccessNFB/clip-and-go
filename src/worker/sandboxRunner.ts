@@ -21,6 +21,8 @@ const SANDBOX_TIMEOUT_MS = 40 * 60 * 1000;
 const TRIGGER_COOLDOWN_MS = 15_000;
 /** Délai max de bootstrap complet d'une sandbox fraîche (workerLaunchScript attend 20 min). */
 export const BOOTSTRAP_GRACE_MS = 22 * 60 * 1000;
+/** Grâce après un dispatch GitHub Actions de relance : le temps que le run neuf démarre et pinge. */
+export const GITHUB_DISPATCH_GRACE_MS = 5 * 60 * 1000;
 
 export interface TriggerResult {
   ok: boolean;
@@ -31,6 +33,8 @@ export interface TriggerResult {
   sandboxName?: string;
   /** Vrai si la sandbox vient d'être créée de zéro (sans snapshot). */
   fresh?: boolean;
+  /** Vrai si le rendu a été dispatché sur GitHub Actions (aucune sandbox Vercel créée). */
+  github?: boolean;
 }
 
 const ROOT = "/home/ubuntu";
@@ -181,15 +185,17 @@ export async function triggerRunner(env: Bindings, opts: { force?: boolean; fres
     // GitHub Actions d'abord : pas de quota Vercel Sandbox.
     const dispatched = await dispatchGithubWorkflow(env);
     if (dispatched.ok) {
-      const ghName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
+      // Le run GitHub Actions est neuf à chaque dispatch : inutile de faire tourner le nom de
+      // sandbox Vercel (il ne sert qu'au repli). Le produit n'utilise qu'un seul moteur à la fois.
+      const ghName = activeSandboxName(env, settings);
       await setSetting(env, "sandbox_last_trigger", String(now)).catch(() => undefined);
-      await setSetting(env, "sandbox_name", ghName).catch(() => undefined);
       return {
         ok: true,
         mode: "cloud",
-        detail: opts.fresh ? "Nouveau rendu cloud demandé." : dispatched.detail,
+        detail: opts.fresh ? "Nouveau run cloud demandé (GitHub Actions)." : dispatched.detail,
         sandboxName: ghName,
         fresh: Boolean(opts.fresh),
+        github: true,
       };
     }
     const targetName = opts.fresh ? freshSandboxName(activeSandboxName(env, settings)) : activeSandboxName(env, settings);
@@ -277,9 +283,19 @@ export async function restartInFreshSandbox(env: Bindings): Promise<FreshSandbox
     previousName = activeSandboxName(env, settings);
     const res = await triggerRunner(env, { force: true, fresh: true });
     if (!res.ok) return { ...res, previousName };
-    // Le bootstrap complet dure plusieurs minutes : le watchdog attend au lieu de relancer/arrêter la sandbox.
+    if (res.github) {
+      // GitHub Actions : le run précédent s'arrête de lui-même (handoff), un run neuf démarre
+      // avec une IP et un cache propres. Aucune sandbox Vercel à créer, supprimer ou attendre
+      // 22 minutes : simple grâce anti-double-dispatch pour le watchdog.
+      await setSetting(env, "cloud_runner_last_seen", "0").catch(() => undefined);
+      await setSetting(env, "sandbox_boot_until", String(nowMs() + GITHUB_DISPATCH_GRACE_MS)).catch(() => undefined);
+      await setSetting(env, "fresh_mode", "github").catch(() => undefined);
+      return { ...res, previousName, deletedOld: false };
+    }
+    // Repli Vercel Sandbox : bootstrap complet, le watchdog attend au lieu de relancer/arrêter.
     await setSetting(env, "cloud_runner_last_seen", "0").catch(() => undefined);
     await setSetting(env, "sandbox_boot_until", String(nowMs() + BOOTSTRAP_GRACE_MS)).catch(() => undefined);
+    await setSetting(env, "fresh_mode", "vercel").catch(() => undefined);
     let deletedOld = false;
     if (previousName && previousName !== res.sandboxName) {
       deletedOld = await deleteSandbox(env, previousName);

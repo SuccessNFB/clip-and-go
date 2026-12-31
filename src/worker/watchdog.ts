@@ -166,13 +166,21 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
   } else if (freshBooting && activeLive === 0) {
     // Le worker de la sandbox fraîche démarre après le bootstrap complet : il réclamera la file.
     detail = "sandbox fraîche en cours de démarrage";
+  } else if (bootExpired && !runnerOnline && activeLive === 0 && settings.fresh_mode === "github") {
+    // Relance GitHub Actions : passé le délai de grâce, le run neuf n'a jamais pingé.
+    // Aucun projet n'est mis en échec : on redemande simplement un run cloud.
+    await setSetting(env, "sandbox_boot_until", "0").catch(() => undefined);
+    await setSetting(env, "fresh_mode", "").catch(() => undefined);
+    const retry = await triggerRunner(env, { force: true });
+    dispatched = retry.ok;
+    detail = retry.ok ? "run cloud (GitHub Actions) relancé après relance anti-robot" : retry.detail || "échec du déclenchement";
   } else if (bootExpired && !runnerOnline && activeLive === 0) {
     // Le bootstrap de la sandbox fraîche n'a jamais abouti : échec explicite des relances bloquées
     // et remise à zéro de la sandbox active pour que les projets suivants repartent proprement.
     const stuckRes = await env.DB.prepare(
       "SELECT id, campaign_id FROM projects WHERE status='queued' AND stage LIKE ?",
     )
-      .bind("Relance automatique sur une sandbox fraîche%")
+      .bind("Relance automatique%")
       .all<{ id: string; campaign_id?: string | null }>();
     const stuckRows = stuckRes.results || [];
     const stmts: D1Prepared[] = [];
@@ -199,6 +207,7 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
     await deleteSandbox(env, failedActive).catch(() => false);
     await setSetting(env, "sandbox_name", sandboxBaseName(env)).catch(() => undefined);
     await setSetting(env, "sandbox_boot_until", "0").catch(() => undefined);
+    await setSetting(env, "fresh_mode", "").catch(() => undefined);
     await setSetting(env, "cloud_runner_last_seen", "0").catch(() => undefined);
     const remainingRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first<{
       n: number;
@@ -269,8 +278,19 @@ export async function maybeWatchdog(env: Bindings, minIntervalMs = WATCHDOG_THRO
 }
 
 /** Explication de la file d'attente d'un projet (affichée dans la session). */
-export async function queuedProjectInfo(env: Bindings, now = Date.now()): Promise<ProjectQueueInfo> {
+export async function queuedProjectInfo(env: Bindings, now = Date.now(), stage = ""): Promise<ProjectQueueInfo> {
   const settings = await getSettings(env);
+  // Relance automatique après blocage anti-robot YouTube : le projet n'est pas « bloqué »,
+  // un run neuf se prépare pour retenter le téléchargement.
+  const relaunch = String(stage || "").match(/Relance automatique[^(]*\(anti-robot YouTube (\d+)\/(\d+)\)/i);
+  if (/Relance automatique/i.test(String(stage || ""))) {
+    return {
+      reason: "relaunch",
+      message: relaunch
+        ? `YouTube a demandé une vérification anti-robot : Clipio relance automatiquement le téléchargement sur un moteur neuf (relance ${relaunch[1]}/${relaunch[2]}). Aucune action nécessaire.`
+        : "YouTube a demandé une vérification anti-robot : Clipio relance automatiquement le téléchargement sur un moteur neuf. Aucune action nécessaire.",
+    };
+  }
   if (engineState(settings, now).runnerOnline) {
     return {
       reason: "busy",

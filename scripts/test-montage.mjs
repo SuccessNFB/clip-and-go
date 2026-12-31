@@ -33,6 +33,7 @@ import {
   applyAudioMix,
 } from "../runner/lib/render.mjs";
 import { SFX_KINDS, buildSfxBank, sfxCuesForClip } from "../runner/lib/sfx.mjs";
+import { OPUSCAR_STYLES, buildOpuscarLayer, pickOpuscarDa } from "../runner/lib/opuscar.mjs";
 import { normalizeReferenceUrl, platformFromReference, mergeReferenceProfiles } from "../runner/lib/reference.mjs";
 import { remotionScale, outputSize } from "../runner/lib/remotion.mjs";
 import {
@@ -66,6 +67,8 @@ await build({
     copy: path.resolve("src/worker/copy.ts"),
     copyos: path.resolve("src/worker/copyos.ts"),
     copyRules: path.resolve("src/worker/copyRules.ts"),
+    humanizer: path.resolve("src/worker/humanizer.ts"),
+    opuscar: path.resolve("src/worker/opuscar.ts"),
     viral: path.resolve("src/shared/viralEvidence.ts"),
     campaigns: path.resolve("src/worker/campaigns.ts"),
   },
@@ -81,6 +84,8 @@ const AI = await mod("ai");
 const COPY = await mod("copy");
 const COPYOS = await mod("copyos");
 const RULES = await mod("copyRules");
+const HUM = await mod("humanizer");
+const OPUS = await mod("opuscar");
 const VIRAL = await mod("viral");
 const CAMP = await mod("campaigns");
 
@@ -820,6 +825,62 @@ await check("repli sandbox : HyperFrames 4K et navigateur préparés aussi hors 
   assert.ok(src.includes('REMOTION_SCALE: "2"'), "4K actif dans la sandbox");
   assert.ok(src.includes('HYPERFRAMES_QUALITY: "delivery"'), "qualité livraison dans la sandbox");
   assert.ok(src.includes("hyperframes browser ensure"), "navigateur HyperFrames préparé");
+});
+
+await check("Humanizer (blader/humanizer) : 26 patterns, détecte les tics IA et nettoie sans casser les faits", () => {
+  assert.equal(HUM.HUMANIZER_PATTERNS.length, 26);
+  assert.equal(HUM.HUMANIZER_AGENT.patterns, 26);
+  assert.equal(HUM.HUMANIZER_AGENT.license, "MIT");
+  assert.ok(HUM.HUMANIZER_PATTERNS.every((p) => p.id >= 1 && p.id <= 26 && p.title && p.key));
+  assert.ok(HUM.humanizerIssues("Ce n'est pas juste un outil, c'est une révolution.").some((x) => /contraste binaire/.test(x)));
+  assert.ok(HUM.humanizerIssues("Excellente question ! Voici ce qu'il faut savoir : le CPM monte.").length >= 2);
+  assert.ok(HUM.humanizerIssues("L'IA est la monnaie du futur.").some((x) => /métaphore/.test(x)));
+  assert.equal(HUM.humanizerIssues("Le CPM monte à 40 dollars sur ce marché.").length, 0);
+  assert.equal(
+    HUM.humanizeText("Excellente question ! Le CPM monte à 40 dollars sur ce marché. J'espère que ça t'aide."),
+    "Le CPM monte à 40 dollars sur ce marché.",
+  );
+  const clean = HUM.humanizeText("Il pourrait potentiellement changer la donne, mais voici ce qu'il faut savoir : le CPM monte à 40 dollars.");
+  assert.ok(!/potentiellement|voici ce qu'il faut savoir/i.test(clean), clean);
+  assert.ok(clean.includes("40 dollars"), "les chiffres sont intacts");
+  assert.ok(RULES.COPYOS_AGENT.version === "1.1" && RULES.COPYOS_AGENT.humanizer, "Copyos déclare Humanizer");
+  assert.ok(RULES.ANTI_SLOP_COPY_RULES.includes("HUMANIZER"), "règles Humanizer dans le prompt Copyos");
+  assert.ok(RULES.antiSlopIssues("L'IA est la monnaie du futur.").some((x) => /humanizer/.test(x)), "anti-slop Copyos = anti-slop + Humanizer");
+});
+
+await check("Lemo-Opuscar : 99 DA, 15 catégories, sélection par marque et couche injectée en complément", () => {
+  assert.equal(OPUSCAR_STYLES.length, 99);
+  assert.equal(new Set(OPUSCAR_STYLES.map((s) => s.category)).size, 15);
+  assert.equal(pickOpuscarDa("Yomi Denzel — finance / business"), "swiss-motion");
+  assert.equal(pickOpuscarDa("streaming gaming pixel"), "pixel-rpg");
+  assert.equal(OPUS.pickOpuscarDa("marque de luxe premium"), "art-deco");
+  assert.equal(OPUS.resolveOpuscarDa("swiss-motion"), "swiss-motion");
+  assert.equal(OPUS.resolveOpuscarDa("style-inconnu-xyz"), null);
+  assert.equal(normalizeBrief({ da: "swiss-motion" }).da, "swiss-motion", "le brief campagne conserve la DA");
+  assert.equal(normalizeBrief({ da: "style-inconnu-xyz" }).da, undefined, "un slug inconnu est ignoré");
+  const layer = buildOpuscarLayer("swiss-motion", { brandAccent: "#ff5a00" });
+  assert.ok(layer && layer.slug === "swiss-motion", "couche DA construite");
+  assert.ok(layer.css.includes(".da-root") && layer.html.includes("da-root"), "CSS + HTML de la couche");
+  const tok = resolveReferenceTokens({ cutsPerMin: 36, firstCutSec: 0.8, textDensity: "high", accentHex: "#ffe066" });
+  const base = {
+    duration: 20,
+    hook: "Titre test",
+    groups: [{ start: 0, end: 1, words: [{ t: "Titre", s: 0, e: 1 }] }],
+    options: { hook: true, captions: true },
+    styleId: "neon",
+    layout: "cover",
+    tokens: tok,
+  };
+  const without = buildCompositionHtml(base);
+  const withDa = buildCompositionHtml({ ...base, daLayer: layer });
+  assert.ok(!without.includes("da-root"), "aucune couche DA sans slug");
+  assert.ok(withDa.includes("da-root"), "couche DA Lemo-Opuscar dans la composition");
+  // Complément, pas remplacement : les tokens et réglages existants (titre, sous-titres, décor) restent identiques.
+  assert.ok(withDa.includes('"titleIn":0.3'));
+  assert.ok(withDa.includes('"textDensity":"high"'));
+  assert.ok(withDa.includes('"decorFactor":'));
+  for (const marker of ["hookIn", "captions", "title"]) assert.ok(without.includes(marker) === withDa.includes(marker), `réglage ${marker} inchangé`);
+  assert.ok(withDa.length > without.length + 800, "la DA enrichit la composition sans l'amputer");
 });
 
 await rm(dir, { recursive: true, force: true }).catch(() => {});

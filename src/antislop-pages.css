@@ -167,66 +167,9 @@
   min-width: 0;
 }
 
-.studio .home-clipio-bubble {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 16px;
-  border-radius: 20px 20px 20px 6px;
-  border: 1.5px solid var(--ap-ink);
-  background: linear-gradient(155deg, #35201a 0%, #24150f 100%);
-  color: var(--ap-cream);
-  box-shadow: 5px 5px 0 rgba(184, 73, 30, 0.55);
+.studio .home-hero-side > .clipio-ask {
+  align-self: flex-end;
 }
-
-.studio .home-clipio-bubble::after {
-  content: "";
-  position: absolute;
-  left: 24px;
-  bottom: -9px;
-  width: 16px;
-  height: 16px;
-  background: #24150f;
-  border-right: 1.5px solid var(--ap-ink);
-  border-bottom: 1.5px solid var(--ap-ink);
-  transform: rotate(45deg);
-}
-
-.studio .home-clipio-bubble .clipio-mascot {
-  width: 62px;
-  height: 62px;
-  flex: none;
-  border-radius: 16px;
-  background: rgba(247, 239, 226, 0.1);
-  padding: 4px;
-}
-
-.studio .home-clipio-bubble b {
-  display: block;
-  font-family: var(--ap-serif);
-  font-size: 19px;
-  font-weight: 600;
-  letter-spacing: 0.005em;
-  color: #fff6e8;
-  margin-bottom: 3px;
-}
-
-.studio .home-clipio-bubble span {
-  display: block;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: #e9d8c6;
-}
-
-.studio .home-clipio-bubble[data-busy="true"] {
-  border-color: #f0a071;
-}
-
-.studio .home-clipio-bubble[data-busy="true"] .clipio-mascot {
-  background: rgba(184, 73, 30, 0.35);
-}
-
 .studio .home-composer {
   padding: 20px;
   border: 1.5px solid var(--ap-line2);
@@ -1730,11 +1673,6 @@
     flex-wrap: wrap;
     align-items: stretch;
   }
-
-  .studio .home-clipio-bubble {
-    flex: 1 1 280px;
-  }
-
   .studio .create-grid {
     grid-template-columns: minmax(0, 1fr);
   }

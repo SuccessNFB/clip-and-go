@@ -929,3 +929,17 @@
     transition: none !important;
   }
 }
+
+/* Popover desktop dans un portail (document.body) : jamais rogné par un parent overflow:hidden. */
+@media (min-width: 641px) {
+  .clipio-ask-popover.is-portal {
+    position: fixed;
+    max-height: calc(100vh - 24px);
+  }
+
+  .clipio-ask-popover.is-portal .clipio-ask-card {
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

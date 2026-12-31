@@ -2,6 +2,8 @@ import type {
   AgentActivityItem,
   AgentChatInput,
   AgentChatResponse,
+  AgentConversation,
+  AgentConversationMessage,
   AgentFeedbackRating,
   AgentInsightSummary,
   AgentLaunchRecord,
@@ -27,6 +29,7 @@ import type {
   DriveScan,
   Project,
   ProjectAssembly,
+  ProjectLive,
   ProjectOptions,
   StatusInfo,
 } from "../shared/types";
@@ -97,6 +100,8 @@ export interface CreateProjectResponse {
 export interface ProjectDetail {
   project: Project;
   clips: Clip[];
+  /** Studio live : faits réels de l'édition en cours (rushs, transcription, copy, montage). */
+  live?: ProjectLive | null;
 }
 
 export type { Campaign, CampaignDetail, CampaignFile };
@@ -137,6 +142,22 @@ export const api = {
   agent: {
     plan: (input: AgentPlanInput) => request<{ plan: AgentPlan }>("/api/agent/plan", { method: "POST", json: input }),
     chat: (input: AgentChatInput) => request<AgentChatResponse>("/api/agent/chat", { method: "POST", json: input }),
+    conversations: {
+      list: () => request<{ conversations: AgentConversation[] }>("/api/agent/conversations"),
+      create: (body: { title?: string; projectId?: string; campaignId?: string } = {}) =>
+        request<{ conversation: AgentConversation }>("/api/agent/conversations", { method: "POST", json: body }),
+      get: (id: string) =>
+        request<{ conversation: AgentConversation; messages: AgentConversationMessage[] }>(
+          `/api/agent/conversations/${encodeURIComponent(id)}`,
+        ),
+      patch: (id: string, body: { title?: string; projectId?: string | null; campaignId?: string | null }) =>
+        request<{ conversation: AgentConversation }>(`/api/agent/conversations/${encodeURIComponent(id)}`, {
+          method: "PATCH",
+          json: body,
+        }),
+      remove: (id: string) =>
+        request<{ ok: boolean }>(`/api/agent/conversations/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    },
     memory: () => request<{ memory: AgentMemoryProfile }>("/api/agent/memory"),
     forget: () => request<{ ok: boolean; memory: AgentMemoryProfile }>("/api/agent/memory", { method: "DELETE" }),
     insights: () => request<{ insights: AgentInsightSummary }>("/api/agent/insights"),
@@ -152,6 +173,7 @@ export const api = {
       brandName?: string;
       brandCategory?: string;
       sound?: string;
+      conversationId?: string | null;
     }) => request<{ ok: boolean; launch: AgentLaunchRecord }>("/api/agent/launches", { method: "POST", json: input }),
     feedback: (input: {
       launchId?: string;

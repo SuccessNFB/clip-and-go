@@ -4,6 +4,7 @@
 import { Hono } from "hono";
 import type {
   AgentChatInput,
+  AgentConversationState,
   AgentPlanInput,
   Campaign,
   CampaignBrief,
@@ -71,6 +72,8 @@ import {
   sanitizeCheckpoint,
 } from "./checkpoint";
 import { MAX_AUTO_ATTEMPTS, maybeWatchdog, queuedProjectInfo, requeueStaleProjects, runWatchdog } from "./watchdog";
+import { applyProjectLive, readProjectLive, recordProjectLiveEvent, type LivePatchInput } from "./live";
+import { createConversation, deleteConversation, getConversation, listConversations, updateConversation } from "./conversations";
 export type { Bindings } from "./env";
 import {
   checkPassword,
@@ -361,8 +364,17 @@ app.get("/api/projects/:id", async (c) => {
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
   const clips = await withClipEdits(c.env, (results || []).map((r) => mapClip(r, c.env)));
   const project = mapProject(row, true);
-  if (project.status === "queued") project.queue = await queuedProjectInfo(c.env);
-  return json({ project, clips });
+  if (project.status === "queued") project.queue = await queuedProjectInfo(c.env, Date.now(), project.stage);
+  // Conversation Clipio à l'origine du projet (bouton « Continuer avec Clipio » dans la session).
+  try {
+    const conv = await c.env.DB.prepare("SELECT id FROM agent_conversations WHERE project_id = ? ORDER BY updated_at DESC LIMIT 1")
+      .bind(id)
+      .first<{ id?: string }>();
+    if (conv?.id) project.conversationId = String(conv.id);
+  } catch {
+    // Table pas encore créée : aucun lien de conversation, la session reste intacte.
+  }
+  return json({ project, clips, live: await readProjectLive(c.env, id) });
 });
 
 // Montage d'un projet : découpage réel de chaque clip (rush, titre, B-rolls, CTA, musique).
@@ -480,6 +492,43 @@ app.delete("/api/agent/memory", async (c) => json({ ok: true, memory: await clea
 // Apprentissage terrain de Clipio : lancements enregistrés et retours de performance.
 app.get("/api/agent/insights", async (c) => json({ insights: await getAgentInsights(c.env) }));
 
+// --- Conversations persistantes avec Clipio (reprises à tout moment) ---
+app.get("/api/agent/conversations", async (c) => json({ conversations: await listConversations(c.env) }));
+
+app.post("/api/agent/conversations", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const conversation = await createConversation(c.env, {
+    ...(typeof body.title === "string" && body.title.trim() ? { title: body.title } : {}),
+    ...(typeof body.projectId === "string" ? { projectId: body.projectId } : {}),
+    ...(typeof body.campaignId === "string" ? { campaignId: body.campaignId } : {}),
+  });
+  return json({ conversation }, 201);
+});
+
+app.get("/api/agent/conversations/:cid", async (c) => {
+  const data = await getConversation(c.env, c.req.param("cid"));
+  if (!data) return error("Conversation introuvable.", 404);
+  return json(data);
+});
+
+app.patch("/api/agent/conversations/:cid", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+  const conversation = await updateConversation(c.env, c.req.param("cid"), {
+    ...(typeof body.title === "string" ? { title: body.title } : {}),
+    ...(body.projectId === null || typeof body.projectId === "string" ? { projectId: body.projectId as string | null } : {}),
+    ...(body.campaignId === null || typeof body.campaignId === "string" ? { campaignId: body.campaignId as string | null } : {}),
+    ...(body.state !== undefined ? { state: (body.state as AgentConversationState | null) ?? null } : {}),
+  });
+  if (!conversation) return error("Conversation introuvable.", 404);
+  return json({ conversation });
+});
+
+app.delete("/api/agent/conversations/:cid", async (c) => {
+  const ok = await deleteConversation(c.env, c.req.param("cid"));
+  if (!ok) return error("Conversation introuvable.", 404);
+  return json({ ok: true });
+});
+
 app.post("/api/agent/launches", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const launch = await recordAgentLaunch(c.env, {
@@ -495,6 +544,19 @@ app.post("/api/agent/launches", async (c) => {
     brandCategory: typeof body.brandCategory === "string" ? body.brandCategory : undefined,
     sound: typeof body.sound === "string" ? body.sound : undefined,
   });
+  // Lie le projet et la campagne à la conversation d'origine (reprise + bouton dans la session).
+  const launchConvId = typeof body.conversationId === "string" ? body.conversationId.trim() : "";
+  if (launchConvId) {
+    try {
+      await updateConversation(c.env, launchConvId, {
+        ...(launch.projectId ? { projectId: launch.projectId } : {}),
+        ...(launch.campaignId ? { campaignId: launch.campaignId } : {}),
+        touch: false,
+      });
+    } catch {
+      // Lien facultatif : le lancement reste valide.
+    }
+  }
   return json({ ok: true, launch }, 201);
 });
 
@@ -1079,6 +1141,17 @@ app.post("/api/runner/projects/:id/progress", async (c) => {
   return json({ ok: true });
 });
 
+// Studio live : le moteur pousse ici les faits réels de l'édition (rushs, transcription,
+// moments retenus, copy, montage en cours). Écriture légère, jamais bloquante côté runner.
+app.post("/api/runner/projects/:id/live", async (c) => {
+  const id = c.req.param("id");
+  const row = await runnerProject(c.env, id);
+  if (!row) return error("Projet introuvable.", 404);
+  const body = (await c.req.json().catch(() => ({}))) as LivePatchInput;
+  await applyProjectLive(c.env, id, body);
+  return json({ ok: true });
+});
+
 // Blocage anti-robot YouTube dans la sandbox : le projet est remis en file et relancé
 // automatiquement sur une sandbox fraîche (nouveau nom, sans snapshot), dans la limite
 // de MAX_AUTO_ATTEMPTS tentatives au total (1er essai + 2 relances).
@@ -1092,7 +1165,7 @@ app.post("/api/runner/projects/:id/anti-bot", async (c) => {
   const stage = String(row.stage ?? "");
   const maxRelaunches = Math.max(0, MAX_AUTO_ATTEMPTS - 1);
   const settings = await getSettings(env);
-  const relaunchStageRe = /Relance automatique sur une sandbox fraîche/i;
+  const relaunchStageRe = /Relance automatique/i;
   const acceptAlreadyQueued = (rowNow: Row | null = row, sandbox: string = activeSandboxName(env, settings)) =>
     json({
       ok: true,
@@ -1151,11 +1224,25 @@ app.post("/api/runner/projects/:id/anti-bot", async (c) => {
     });
   }
   const queuedAt = nowMs();
+  // GitHub Actions : le run neuf n'a pas de « sandbox » à attendre, l'étape le dit clairement.
+  const github = Boolean(fresh.github);
+  const finalStage = github
+    ? `Relance automatique (anti-robot YouTube ${relaunch}/${maxRelaunches}) — nouveau run cloud`
+    : nextStage;
   const stmts: D1Prepared[] = [
     env.DB.prepare(
-      "UPDATE projects SET status='queued', progress=0, stage=?, error=NULL, lease_until=NULL, updated_at=? WHERE id=? AND status='claimed'",
-    ).bind(nextStage, queuedAt, id),
+      github
+        ? "UPDATE projects SET status='queued', progress=8, stage=?, error=NULL, lease_until=NULL, updated_at=? WHERE id=? AND status='claimed'"
+        : "UPDATE projects SET status='queued', progress=0, stage=?, error=NULL, lease_until=NULL, updated_at=? WHERE id=? AND status='claimed'",
+    ).bind(finalStage, queuedAt, id),
   ];
+  await recordProjectLiveEvent(env, id, {
+    agent: "clipio",
+    kind: "antibot",
+    label: github
+      ? `YouTube a demandé une vérification anti-robot : relance automatique sur un run neuf (${relaunch}/${maxRelaunches})`
+      : `YouTube a demandé une vérification anti-robot : relance sur une sandbox fraîche (${relaunch}/${maxRelaunches})`,
+  }).catch(() => undefined);
   if (row.source_type === "campaign" && row.campaign_id) {
     stmts.push(
       env.DB.prepare("UPDATE campaigns SET status='generating', error=NULL, updated_at=? WHERE id=?").bind(
@@ -1294,6 +1381,44 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       const previewClips: Clip[] = clips.map((cl, i) =>
         clipRowToClip(`dry_${i}`, id, idxOffset + i, cl, created + i),
       );
+      // Studio live : transcription réelle + copy réel écrit par Copyos pour les moments du
+      // premier talk. Fire-and-forget : n'ajoute AUCUNE latence à la réponse attendue par le
+      // runner. Les talks suivants (idxOffset > 0) ont déjà leurs clips sélectionnés : on
+      // n'écrase rien avec un aperçu.
+      if (idxOffset === 0) void applyProjectLive(env, id, {
+        transcript: clean,
+        candidates: previewClips.slice(0, 12).map((cl) => ({
+          idx: cl.idx,
+          title: cl.title,
+          hook: cl.hook,
+          score: cl.score,
+          startSec: cl.startSec,
+          endSec: cl.endSec,
+          agent: "copyos",
+          reason: cl.reason,
+        })),
+        clips: previewClips.slice(0, 14).map((cl) => ({
+          idx: cl.idx,
+          title: cl.title,
+          hook: cl.hook,
+          caption: cl.caption,
+          description: cl.description,
+          hashtags: cl.hashtags,
+          score: cl.score,
+          startSec: cl.startSec,
+          endSec: cl.endSec,
+          stage: "copy",
+          copyAgent: "copyos",
+        })),
+        event: previewClips.length
+          ? {
+              agent: "copyos",
+              kind: "copy",
+              label: `Copyos a écrit ${previewClips.length} titre(s), accroche(s) et légende(s)`,
+              detail: previewClips[0]?.hook || undefined,
+            }
+          : undefined,
+      }).catch(() => undefined);
       return json({ clips: previewClips, source, strict: strictApplied, count: previewClips.length, minScore, dryRun: true });
     }
     // Reprise multi-session : les clips déjà publiés (video_url renseignée) sont conservés ;
@@ -1318,6 +1443,40 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       outClips.push(clipRowToClip(clipId, id, idx, cl, created + idx));
     });
     await env.DB.batch(stmts);
+    // Studio live : transcription + copy réellement écrits pour les clips retenus.
+    // Fire-and-forget : la réponse au runner (et donc le rendu) n'attend pas l'écriture live.
+    void applyProjectLive(env, id, {
+      transcript: clean,
+      candidates: outClips.slice(0, 12).map((cl) => ({
+        idx: cl.idx,
+        title: cl.title,
+        hook: cl.hook,
+        score: cl.score,
+        startSec: cl.startSec,
+        endSec: cl.endSec,
+        agent: "copyos",
+        reason: cl.reason,
+      })),
+      clips: outClips.slice(0, 20).map((cl) => ({
+        idx: cl.idx,
+        title: cl.title,
+        hook: cl.hook,
+        caption: cl.caption,
+        description: cl.description,
+        hashtags: cl.hashtags,
+        score: cl.score,
+        startSec: cl.startSec,
+        endSec: cl.endSec,
+        stage: "copy",
+        copyAgent: "copyos",
+      })),
+      event: {
+        agent: "copyos",
+        kind: "copy",
+        label: `Copyos a écrit le copy de ${outClips.length} clip(s)`,
+        detail: outClips[0]?.hook || undefined,
+      },
+    }).catch(() => undefined);
     return json({ clips: outClips, source, strict: strictApplied, count: outClips.length, minScore });
   } catch (e) {
     return error((e as Error).message || "Analyse impossible", 502);
@@ -1625,6 +1784,21 @@ app.post("/api/runner/projects/:id/checkpoint", async (c) => {
     batch.push(env.DB.prepare(settingUpsert).bind(campaignClippedKey(cid), JSON.stringify(clipped.slice(-2000)), now));
   }
   await env.DB.batch(batch);
+  if (rendered.length) {
+    // Studio live : clips réellement publiés (URL vidéo + couverture) visibles dans la session.
+    // Fire-and-forget : le checkpoint répond immédiatement au runner.
+    void applyProjectLive(env, id, {
+      clips: rendered.map((cl) => ({
+        idx: Number(cl.idx ?? 0),
+        ...(cl.videoUrl ? { stage: "published" as const, videoUrl: cl.videoUrl } : {}),
+        ...(cl.coverUrl ? { coverUrl: cl.coverUrl } : {}),
+        ...(cl.durationSec != null ? { durationSec: Number(cl.durationSec) } : {}),
+        ...(cl.title ? { title: cl.title } : {}),
+        ...(cl.hook ? { hook: cl.hook } : {}),
+      })),
+      event: { agent: "clipio", kind: "publish", label: `${rendered.filter((cl) => cl.videoUrl).length} clip(s) publié(s) dans la bibliothèque` },
+    }).catch(() => undefined);
+  }
   return json({ ok: true, clips: count, checkpoint: merged });
 });
 
@@ -1670,7 +1844,7 @@ app.post("/api/runner/projects/:id/fail", async (c) => {
   }
   // Projet déjà relancé, en cours de relance ou terminé : l'échec tardif est ignoré.
   if (row.status === "queued" || row.status === "done") return json({ ok: true, ignored: true });
-  if (row.status === "claimed" && /Relance automatique sur une sandbox fraîche/i.test(String(row.stage ?? ""))) {
+  if (row.status === "claimed" && /Relance automatique/i.test(String(row.stage ?? ""))) {
     return json({ ok: true, ignored: true, reason: "relaunch-in-progress" });
   }
   const message = str(body.error, "Le rendu a échoué.").slice(0, 600);
