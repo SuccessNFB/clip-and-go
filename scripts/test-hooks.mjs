@@ -180,6 +180,41 @@ try {
     assert.equal(S.formatSentence("il va t 'encourager, va te dire « vas -y »"), "Il va t'encourager, va te dire « vas-y ».");
   });
 
+  await check("accroche travaillée : « {créateur} explique comment {bénéfice} », jamais coupée ni réduite aux premiers mots", async () => {
+    const rows = [
+      [0, 4, "La plupart des gens pensent que pour augmenter son ROAS il faut dépenser plus en publicité."],
+      [4, 9, "En réalité, tu dois d abord améliorer ton offre et ton taux de conversion."],
+      [9, 14, "Si tu fais ça, ton ROAS double sans dépenser un euro de plus."],
+      [14, 20, "Regarde tes chiffres chaque semaine et coupe ce qui ne marche pas."],
+      [20, 27, "Tu peux réussir à tripler ton chiffre d affaires avec cette méthode simple."],
+    ];
+    const utterances = uttsOf(rows);
+    const words = S.utterancesToWords(utterances);
+    const res = await analyzeClips({}, {
+      utterances,
+      words,
+      duration: 27,
+      minDur: 10,
+      maxDur: 35,
+      platform: "tiktok",
+      language: "fr",
+      videoTitle: "Test",
+      strict: true,
+      minScore: 70,
+      campaign: { name: "Test", strict: true, brandName: "Yomi Denzel", brandCategory: "Finance / business" },
+    });
+    assert.ok(res.clips.length >= 1, "au moins un clip au seuil 70");
+    const c = res.clips[0];
+    assert.equal(c.hook, "Yomi Denzel explique comment augmenter son ROAS.", "bénéfice expliqué avec le créateur, sans virgule ni bouts de phrase");
+    assert.equal(c.title, "Comment augmenter son ROAS");
+    assert.ok(!c.hook.includes("…") && !c.hook.includes("il faut"), "accroche complète");
+    assert.ok(c.score >= 70, `score ≥ 70 (reçu ${c.score})`);
+    // Sans nom de créateur : l'accroche reste la phrase complète du talk (pas les premiers mots).
+    const plain = await analyzeTalk(rows);
+    assert.ok(plain.res.clips.length >= 1);
+    assert.ok(plain.res.clips.every((x) => !x.hook.includes("…") && /^[A-ZÀ-Ý]/.test(x.hook)));
+  });
+
   await check("talk A : le fragment « la permettait… » est ignoré, le clip démarre sur la phrase complète", async () => {
     const { res, sentences } = await analyzeTalk(TALK_A);
     assert.ok(res.clips.length >= 1, "au moins un clip");

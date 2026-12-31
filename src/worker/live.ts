@@ -201,7 +201,22 @@ async function applyProjectLiveNow(env: Bindings, projectId: string, input: Live
       ...(s.filename !== undefined ? { filename: clampText(s.filename, 120) } : {}),
     };
   }
-  if (input.transcript !== undefined) live.transcript = cleanTranscript(input.transcript);
+  if (input.transcript !== undefined) {
+    const nextTranscript = cleanTranscript(input.transcript);
+    const grew = nextTranscript.length > (live.transcript?.length || 0);
+    live.transcript = nextTranscript;
+    // La transcription complète (tous les talks) est aussi conservée sur le projet : la session,
+    // le recopy et Copyos lisent le texte intégral, même en lot rapide (analyse dryRun).
+    if (grew && nextTranscript.length > 0) {
+      try {
+        await env.DB.prepare("UPDATE projects SET transcript = ? WHERE id = ?")
+          .bind(JSON.stringify(nextTranscript.slice(0, 3000)), projectId)
+          .run();
+      } catch {
+        // Persistance facultative : le studio live reste la source de secours.
+      }
+    }
+  }
   if (input.candidates !== undefined) {
     const list = Array.isArray(input.candidates) ? input.candidates : [];
     live.candidates = list.slice(0, MAX_CANDIDATES).map((c, i) => cleanCandidate(c, i));

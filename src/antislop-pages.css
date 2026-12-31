@@ -203,9 +203,7 @@
 
 /* Barre de prompt du studio : entièrement noire, y compris texte, puces et aide. */
 .studio .home-composer .mpb,
-.studio .chatspace .cs-composer .mpb,
-.studio .home-composer .mpb .mpb-textarea,
-.studio .chatspace .cs-composer .mpb .mpb-textarea {
+.studio .chatspace .cs-composer .mpb {
   background-color: #171717;
 }
 

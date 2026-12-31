@@ -747,7 +747,7 @@ export async function createCampaignGeneration(
     return { ok: false, status: 409, error: "Campagne en pause : reprenez-la avant de lancer une génération." };
   }
 
-  const sourceUrl = overrides.sourceUrl || "";
+  let sourceUrl = overrides.sourceUrl || "";
   if (!sourceUrl) {
     const rawMedia = await env.DB.prepare(
       "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1",
@@ -755,7 +755,20 @@ export async function createCampaignGeneration(
       .bind(id)
       .first<Row>();
     if (!rawMedia) {
-      return { ok: false, status: 400, error: "Ce projet ne contient aucune vidéo. Ajoutez au moins une vidéo avant de créer les clips." };
+      // Campagne alimentée par un lien (aucun fichier) : on réutilise le lien réel de la
+      // dernière génération, sinon celui collé dans les notes du brief.
+      const prev = await env.DB.prepare(
+        "SELECT source_url FROM projects WHERE campaign_id = ? AND source_url IS NOT NULL AND source_url <> '' ORDER BY created_at DESC LIMIT 1",
+      )
+        .bind(id)
+        .first<Row>();
+      const isLink = (u: string) => /^https?:\/\//i.test(u) && !/drive\.google\.com/i.test(u);
+      const prevUrl = prev?.source_url && isLink(String(prev.source_url)) ? String(prev.source_url) : "";
+      const noteUrl = ((String(brief.notes || "").match(/https?:\/\/[^\s<>"']+/) || [])[0] || "").replace(/[),.;!?]+$/, "");
+      sourceUrl = prevUrl || (isLink(noteUrl) ? noteUrl : "");
+      if (!sourceUrl) {
+        return { ok: false, status: 400, error: "Ce projet ne contient aucune vidéo. Ajoutez au moins une vidéo avant de créer les clips." };
+      }
     }
   }
 

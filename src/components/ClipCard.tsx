@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import type { ClipWithProject } from "../shared/types";
-import { Icon, PlatformTag, formatDuration } from "../lib/ui";
+import { Icon, formatDuration } from "../lib/ui";
 
 export default function ClipCard({
   clip,
@@ -60,7 +60,6 @@ export default function ClipCard({
           <span className={`ax-clip-score ${clip.score >= 85 ? "is-hot" : clip.score >= 70 ? "is-good" : ""}`}>
             <Icon name="bolt" size={12} /> {clip.score}
           </span>
-          <PlatformTag platform={clip.projectPlatform || "tiktok"} />
         </span>
         <span className="ax-clip-play" aria-hidden="true">
           <Icon name="play" size={22} />

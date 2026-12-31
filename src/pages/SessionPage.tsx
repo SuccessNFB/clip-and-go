@@ -216,7 +216,12 @@ export default function SessionPage() {
   // qui change après un « Changer de style »).
   const currentStyleId = (project?.style || campaign?.campaign.brief.style || "neon") as StyleId;
   const styleName = STYLES.find((s) => s.id === currentStyleId)?.name || currentStyleId;
-  const transcript = Array.isArray(project?.transcript) ? project.transcript : [];
+  // Transcription complète : celle du projet, ou à défaut celle du studio live (tous les talks).
+  const transcript = Array.isArray(project?.transcript) && project.transcript.length
+    ? project.transcript
+    : Array.isArray(live?.transcript)
+      ? live.transcript
+      : [];
 
   async function copyText(text: string, label: string) {
     try {

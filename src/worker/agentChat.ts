@@ -352,14 +352,21 @@ export async function runAgentStream(
     activity("trends", "search", "Tendances : playbook clipping", "complete", "Veille indisponible pour ce tour");
   }
 
-  // --- 4. Direction visuelle fidèle à la marque (sauf style explicite / préféré) ---
+  // Tour de correction : l'utilisateur critique la direction proposée (ex. « le style est pas bon vu que c'est un jeu »).
+  // Le style corrigé par agent.ts est prioritaire : la marque ne doit pas le réécraser au tour suivant.
+  const prevState = inputWithConv.state;
+  const feedbackTurn = isFeedbackMessage(message);
+  const rejectedBefore = Array.isArray(prevState?.rejectedStyles) ? prevState.rejectedStyles : [];
+
+  // --- 4. Direction visuelle fidèle à la marque (sauf style explicite / préféré / rejeté) ---
   activity("style", "step", "Je choisis une direction visuelle fidèle à la marque", "active");
   const manualStyle = body.auto === false && STYLES.some((s) => s.id === body.style) ? body.style : null;
   const explicitStyle =
     extractExplicitPreferences(base.state.request || "").style || manualStyle || initialMemory.preferences?.style || null;
   let brandStyleApplied = false;
   const oldStyleName = plan.styleName || STYLES.find((s) => s.id === plan.style)?.name || plan.style;
-  if (brand && !explicitStyle) {
+  const brandStyleRejected = Boolean(brand && (feedbackTurn || rejectedBefore.includes(brand.baseStyle)));
+  if (brand && !explicitStyle && !brandStyleRejected) {
     const nextStyle = brand.baseStyle;
     const nextName = STYLES.find((s) => s.id === nextStyle)?.name || nextStyle;
     state = { ...state, style: nextStyle };
@@ -384,12 +391,23 @@ export async function runAgentStream(
     plan = {
       ...plan,
       brand,
-      styleReason: explicitStyle ? "Style demandé ou préféré par l'utilisateur, conservé." : "Style par défaut.",
+      styleReason: brandStyleRejected
+        ? "Style corrigé après ton retour : la marque ne l'écrase pas."
+        : explicitStyle
+          ? "Style demandé ou préféré par l'utilisateur, conservé."
+          : "Style par défaut.",
     };
-    activity("style", "step", `Direction visuelle : ${plan.styleName || plan.style}`, "complete", "Style demandé ou préféré conservé");
+    activity(
+      "style",
+      "step",
+      `Direction visuelle : ${plan.styleName || plan.style}`,
+      "complete",
+      brandStyleRejected ? "Style corrigé après ton retour, conservé" : "Style demandé ou préféré conservé",
+    );
   } else {
     activity("style", "step", `Direction visuelle : ${plan.styleName || plan.style}`, "complete", "Aucune marque à appliquer");
   }
+  const styleChanged = Boolean(prevState?.started && prevState.style && state.style && prevState.style !== state.style);
 
   // --- 5. Apprentissages terrain ---
   activity("learn", "trace", "Je relis ce qui a marché (ou pas) pour toi", "active");
@@ -422,10 +440,6 @@ export async function runAgentStream(
   const needsProjectChoice = plan.action === "choose";
   const generating = targetCampaign?.status === "generating";
   const ready = sourceReady && !needsProjectChoice && !generating;
-  // Tour de correction : l'utilisateur critique la direction proposée (ex. « le style est pas bon vu que c'est un jeu »).
-  const prevState = inputWithConv.state;
-  const feedbackTurn = isFeedbackMessage(message);
-  const styleChanged = Boolean(prevState?.started && prevState.style && state.style && prevState.style !== state.style);
   const missing = generating
     ? "Ce projet a déjà un rendu en cours. Attends la fin ou choisis un autre projet."
     : needsProjectChoice

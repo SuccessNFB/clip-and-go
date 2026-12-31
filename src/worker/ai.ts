@@ -789,6 +789,9 @@ const PURPOSE_CUT_WORDS = new Set([
   "quand", "lorsque", "si", "parce", "car", "mais", "donc", "afin", "pour", "avec", "sans", "dans", "sur",
   "qui", "que", "qu", "où", "ou", "et", "comme", "surtout", "vraiment", "meme", "même", "depuis", "avant", "après",
   "apres", "pendant", "tandis", "alors", "chez", "vers", "par", "entre", "contre", "selon", "malgré", "malgre",
+  // Sujet ou verbe d'une nouvelle proposition : « augmenter son ROAS, il faut… » → on coupe avant.
+  "il", "elle", "on", "ils", "elles", "je", "j", "tu", "nous", "vous", "faut", "fallait", "faudra", "qu'il", "qu'elle",
+  "qu'on", "c'est", "ca", "ça", "cela",
 ]);
 const PURPOSE_TAIL_WORDS = new Set([
   "et", "mais", "donc", "alors", "parce", "car", "qui", "que", "qu", "pour", "afin", "avec", "sans", "dans", "sur",
@@ -808,10 +811,14 @@ function cleanPurpose(raw: string, maxLen: number): string {
   const all = body.split(/\s+/).filter(Boolean);
   const words: string[] = [];
   for (let i = 0; i < all.length; i++) {
-    const plain = all[i].toLowerCase().replace(/[’']/g, "");
+    const rawTok = all[i];
+    const plain = rawTok.toLowerCase().replace(/[’']/g, "").replace(/^[«"']+|[»"']+$/g, "");
     if (i >= 2 && PURPOSE_CUT_WORDS.has(plain)) break;
-    words.push(all[i]);
-    if (words.length >= 7) break;
+    // Virgule, point-virgule ou deux-points : la proposition suivante n'appartient pas au bénéfice.
+    const boundary = /[,;:]$/.test(rawTok);
+    const cleanTok = rawTok.replace(/[,;:]+$/g, "");
+    if (cleanTok) words.push(cleanTok);
+    if (boundary || words.length >= 7) break;
   }
   while (words.length > 2 && PURPOSE_TAIL_WORDS.has(words[words.length - 1].toLowerCase())) words.pop();
   let out = "";

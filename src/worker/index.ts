@@ -1352,9 +1352,8 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const strict = isStrictBrief(dbBrief) || briefRaw?.strict === true;
   // Le brief en base complète celui du runner (nom de marque, catégorie… absents du brief moteur).
   const briefSrc: Record<string, unknown> | null = briefRaw || dbBrief || null;
-  const brandKitRaw = ((briefRaw?.brandKit ?? dbBrief?.brandKit) && typeof (briefRaw?.brandKit ?? dbBrief?.brandKit) === "object"
-    ? (briefRaw?.brandKit ?? dbBrief?.brandKit)
-    : null) as Record<string, unknown> | null;
+  const rawBrandKit = briefRaw?.brandKit ?? dbBrief?.brandKit;
+  const brandKitRaw = rawBrandKit && typeof rawBrandKit === "object" ? (rawBrandKit as Record<string, unknown>) : null;
   const campaign = briefSrc
     ? {
         strict,
@@ -1381,10 +1380,20 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   if (!clean.length) return error("Transcription vide.", 400);
   const now = nowMs();
   if (!dryRun) {
+    // Transcription complète : en mode append (talk suivant), on ajoute au lieu d'écraser.
+    let transcriptPayload = clean;
+    if (append) {
+      try {
+        const prevTr = typeof row.transcript === "string" ? JSON.parse(row.transcript) : null;
+        if (Array.isArray(prevTr) && prevTr.length) transcriptPayload = [...prevTr, ...clean];
+      } catch {
+        transcriptPayload = clean;
+      }
+    }
     await env.DB.prepare(
       "UPDATE projects SET status='analyzing', duration_sec=?, transcript=?, lease_until=?, updated_at=? WHERE id=?",
     )
-      .bind(duration || null, JSON.stringify(clean.slice(0, 1500)), now + 15 * 60 * 1000, now, id)
+      .bind(duration || null, JSON.stringify(transcriptPayload.slice(0, 3000)), now + 15 * 60 * 1000, now, id)
       .run();
   }
   // Seuil qualité du projet (campagnes : 70 par défaut) : seuls les clips au-dessus sont retenus.

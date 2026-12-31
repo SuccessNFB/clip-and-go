@@ -33,7 +33,7 @@ export const ANTI_SLOP_COPY_RULES = `COPYOS COPY RULES (anti-slop, source: githu
 - title: the strongest concrete idea or question answered by the clip, 60 characters max, no final period, no quotes, no hashtags, and not a copy of the hook. Use a precise word or number from the clip.
 - description: 1 or 2 complete sentences that add the real context, number or lesson (100 to 220 characters). Never repeat the hook word for word. No CTA.
 - caption: one ready-to-post paragraph: the hook plus the useful context, ending on the clip's payoff. No hashtags inside the paragraph; hashtags are listed separately. Max 220 characters before hashtags.
-- hashtags: 3 to 5 lowercase tags specific to the clip topic, taken from its real words. Never #fyp, #pourtoi, #viral, #tiktok, #reels, #shorts, #explore, #trending, #follow, #like or platform filler.
+- hashtags: 3 to 5 lowercase tags specific to the clip topic, taken from its real words. Never #fyp, #pourtoi, #viral, #explore, #trending, #follow, #like or other generic filler.
 - reason: one short concrete sentence explaining why the clip can perform, tied to what happens in the clip.
 
 ${HUMANIZE_PROMPT_RULES}`;

@@ -444,7 +444,7 @@ export function copyosSystemPrompt(project: CopyosClipInput["project"]): string 
 ${ANTI_SLOP_COPY_RULES}
 
 Output language: ${project.language && project.language !== "auto" ? project.language : "the language of the transcript"}.
-Target platform: ${project.platform}. You write the hook, title, description, caption and hashtags for one short clip.
+You write the hook, title, description, caption and hashtags for one vertical short clip that must work on any platform.
 Return ONLY one valid JSON object with exactly these keys: title, hook, description, caption, hashtags, reason.
 hashtags is an array of 3 to 5 lowercase hashtags starting with #, specific to the clip topic, never generic.
 Use only facts present in the transcript excerpt. If a number is not in the excerpt, do not write it.

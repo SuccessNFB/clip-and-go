@@ -216,8 +216,8 @@ function buildLessons(
   const flop = rated.filter((r) => r.rating === "flop");
   if (rated.length) {
     lessons.push(`${top.length} retour(s) « ça marche » sur ${rated.length} retour(s) de performance.`);
+    // Apprentissage par style uniquement : aucune distinction de plateforme.
     const byStyle = new Map<string, { top: number; total: number }>();
-    const byPlatform = new Map<string, { top: number; total: number }>();
     for (const r of rated) {
       const l = r.launch;
       if (!l) continue;
@@ -225,10 +225,6 @@ function buildLessons(
       s.total++;
       if (r.rating === "top") s.top++;
       byStyle.set(l.style, s);
-      const p = byPlatform.get(l.platform) || { top: 0, total: 0 };
-      p.total++;
-      if (r.rating === "top") p.top++;
-      byPlatform.set(l.platform, p);
     }
     const styleLines = [...byStyle.entries()]
       .sort((a, b) => b[1].top / b[1].total - a[1].top / a[1].total || b[1].total - a[1].total)
@@ -238,8 +234,6 @@ function buildLessons(
         return `${name} (${s.top}/${s.total} positifs)`;
       });
     if (styleLines.length) lessons.push(`Styles qui marchent le mieux pour cet utilisateur : ${styleLines.join(", ")}.`);
-    // Pas de classement par plateforme : seul le style, la durée et le son comptent.
-    void byPlatform;
     const topSounds = top.map((r) => r.sound || r.launch?.sound || "").filter(Boolean);
     if (topSounds.length) lessons.push(`Sons associés aux retours positifs : ${Array.from(new Set(topSounds)).slice(0, 4).join(", ")}.`);
     // Durée : compare les formats des retours positifs et négatifs.

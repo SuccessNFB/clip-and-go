@@ -949,7 +949,7 @@ var ANTI_SLOP_COPY_RULES = `COPYOS COPY RULES (anti-slop, source: github.com/miq
 - title: the strongest concrete idea or question answered by the clip, 60 characters max, no final period, no quotes, no hashtags, and not a copy of the hook. Use a precise word or number from the clip.
 - description: 1 or 2 complete sentences that add the real context, number or lesson (100 to 220 characters). Never repeat the hook word for word. No CTA.
 - caption: one ready-to-post paragraph: the hook plus the useful context, ending on the clip's payoff. No hashtags inside the paragraph; hashtags are listed separately. Max 220 characters before hashtags.
-- hashtags: 3 to 5 lowercase tags specific to the clip topic, taken from its real words. Never #fyp, #pourtoi, #viral, #tiktok, #reels, #shorts, #explore, #trending, #follow, #like or platform filler.
+- hashtags: 3 to 5 lowercase tags specific to the clip topic, taken from its real words. Never #fyp, #pourtoi, #viral, #explore, #trending, #follow, #like or other generic filler.
 - reason: one short concrete sentence explaining why the clip can perform, tied to what happens in the clip.
 
 ${HUMANIZE_PROMPT_RULES}`;
@@ -1752,7 +1752,7 @@ function copyosSystemPrompt(project) {
 ${ANTI_SLOP_COPY_RULES}
 
 Output language: ${project.language && project.language !== "auto" ? project.language : "the language of the transcript"}.
-Target platform: ${project.platform}. You write the hook, title, description, caption and hashtags for one short clip.
+You write the hook, title, description, caption and hashtags for one vertical short clip that must work on any platform.
 Return ONLY one valid JSON object with exactly these keys: title, hook, description, caption, hashtags, reason.
 hashtags is an array of 3 to 5 lowercase hashtags starting with #, specific to the clip topic, never generic.
 Use only facts present in the transcript excerpt. If a number is not in the excerpt, do not write it.
@@ -2431,7 +2431,28 @@ var PURPOSE_CUT_WORDS = /* @__PURE__ */ new Set([
   "contre",
   "selon",
   "malgr\xE9",
-  "malgre"
+  "malgre",
+  // Sujet ou verbe d'une nouvelle proposition : « augmenter son ROAS, il faut… » → on coupe avant.
+  "il",
+  "elle",
+  "on",
+  "ils",
+  "elles",
+  "je",
+  "j",
+  "tu",
+  "nous",
+  "vous",
+  "faut",
+  "fallait",
+  "faudra",
+  "qu'il",
+  "qu'elle",
+  "qu'on",
+  "c'est",
+  "ca",
+  "\xE7a",
+  "cela"
 ]);
 var PURPOSE_TAIL_WORDS = /* @__PURE__ */ new Set([
   "et",
@@ -2499,10 +2520,13 @@ function cleanPurpose(raw, maxLen) {
   const all = body.split(/\s+/).filter(Boolean);
   const words = [];
   for (let i = 0; i < all.length; i++) {
-    const plain = all[i].toLowerCase().replace(/[’']/g, "");
+    const rawTok = all[i];
+    const plain = rawTok.toLowerCase().replace(/[’']/g, "").replace(/^[«"']+|[»"']+$/g, "");
     if (i >= 2 && PURPOSE_CUT_WORDS.has(plain)) break;
-    words.push(all[i]);
-    if (words.length >= 7) break;
+    const boundary = /[,;:]$/.test(rawTok);
+    const cleanTok = rawTok.replace(/[,;:]+$/g, "");
+    if (cleanTok) words.push(cleanTok);
+    if (boundary || words.length >= 7) break;
   }
   while (words.length > 2 && PURPOSE_TAIL_WORDS.has(words[words.length - 1].toLowerCase())) words.pop();
   let out = "";
@@ -7563,7 +7587,7 @@ Limites : 5 tendances, 6 sons, 8 hashtags. Si aucun son n'est cit\xE9 dans les s
 async function getTrendBrief(env, cfg, args, onProgress) {
   const platform = PLATFORMS.some((p) => p.id === args.platform) ? args.platform : "tiktok";
   const region = platformRegion(platform, args.language);
-  const detected = args.brand && args.brand.category !== "autre" ? args.brand.category : detectCategory(args.message || "").key;
+  const detected = args.category || (args.brand && args.brand.category !== "autre" ? args.brand.category : detectCategory(args.message || "").key);
   const preset = categoryPreset(detected);
   const categoryKey = preset.key !== "autre" ? preset.key : "general";
   const cacheKey = `trend:${platform}:${region}:${categoryKey}`;
@@ -7645,11 +7669,33 @@ async function getTrendBrief(env, cfg, args, onProgress) {
   return brief;
 }
 async function refreshDailyTrendBrief(env, cfg) {
+  const categories = [];
   try {
-    return await getTrendBrief(env, cfg, { platform: "tiktok", force: true, message: "clips viraux du moment" });
+    const rows = await env.DB.prepare("SELECT brief FROM campaigns").all();
+    for (const r of rows.results || []) {
+      try {
+        const brief = JSON.parse(String(r.brief || "{}"));
+        const cat = String(brief?.brandKit?.category || "");
+        if (cat && cat !== "autre" && !categories.includes(cat)) categories.push(cat);
+      } catch {
+      }
+    }
   } catch {
-    return null;
   }
+  let first = null;
+  for (const category of [void 0, ...categories.slice(0, 3)]) {
+    try {
+      const brief = await getTrendBrief(env, cfg, {
+        platform: "tiktok",
+        force: true,
+        message: "clips viraux du moment",
+        ...category ? { category } : {}
+      });
+      if (!first || brief.live && !first.live) first = brief;
+    } catch {
+    }
+  }
+  return first;
 }
 function trendBriefText(trends) {
   if (!trends) return "Aucune veille pour ce tour.";
@@ -7833,7 +7879,6 @@ function buildLessons(launches, rated) {
   if (rated.length) {
     lessons.push(`${top.length} retour(s) \xAB \xE7a marche \xBB sur ${rated.length} retour(s) de performance.`);
     const byStyle = /* @__PURE__ */ new Map();
-    const byPlatform = /* @__PURE__ */ new Map();
     for (const r of rated) {
       const l = r.launch;
       if (!l) continue;
@@ -7841,17 +7886,12 @@ function buildLessons(launches, rated) {
       s.total++;
       if (r.rating === "top") s.top++;
       byStyle.set(l.style, s);
-      const p = byPlatform.get(l.platform) || { top: 0, total: 0 };
-      p.total++;
-      if (r.rating === "top") p.top++;
-      byPlatform.set(l.platform, p);
     }
     const styleLines = [...byStyle.entries()].sort((a, b) => b[1].top / b[1].total - a[1].top / a[1].total || b[1].total - a[1].total).slice(0, 3).map(([id, s]) => {
       const name = STYLES.find((x) => x.id === id)?.name || id;
       return `${name} (${s.top}/${s.total} positifs)`;
     });
     if (styleLines.length) lessons.push(`Styles qui marchent le mieux pour cet utilisateur : ${styleLines.join(", ")}.`);
-    void byPlatform;
     const topSounds = top.map((r) => r.sound || r.launch?.sound || "").filter(Boolean);
     if (topSounds.length) lessons.push(`Sons associ\xE9s aux retours positifs : ${Array.from(new Set(topSounds)).slice(0, 4).join(", ")}.`);
     const avg = (list2, field) => {
@@ -8208,12 +8248,16 @@ async function runAgentStream(args) {
   } else {
     activity("trends", "search", "Tendances : playbook clipping", "complete", "Veille indisponible pour ce tour");
   }
+  const prevState = inputWithConv.state;
+  const feedbackTurn = isFeedbackMessage(message);
+  const rejectedBefore = Array.isArray(prevState?.rejectedStyles) ? prevState.rejectedStyles : [];
   activity("style", "step", "Je choisis une direction visuelle fid\xE8le \xE0 la marque", "active");
   const manualStyle = body.auto === false && STYLES.some((s) => s.id === body.style) ? body.style : null;
   const explicitStyle = extractExplicitPreferences(base.state.request || "").style || manualStyle || initialMemory.preferences?.style || null;
   let brandStyleApplied = false;
   const oldStyleName = plan.styleName || STYLES.find((s) => s.id === plan.style)?.name || plan.style;
-  if (brand && !explicitStyle) {
+  const brandStyleRejected = Boolean(brand && (feedbackTurn || rejectedBefore.includes(brand.baseStyle)));
+  if (brand && !explicitStyle && !brandStyleRejected) {
     const nextStyle = brand.baseStyle;
     const nextName = STYLES.find((s) => s.id === nextStyle)?.name || nextStyle;
     state = { ...state, style: nextStyle };
@@ -8238,12 +8282,19 @@ async function runAgentStream(args) {
     plan = {
       ...plan,
       brand,
-      styleReason: explicitStyle ? "Style demand\xE9 ou pr\xE9f\xE9r\xE9 par l'utilisateur, conserv\xE9." : "Style par d\xE9faut."
+      styleReason: brandStyleRejected ? "Style corrig\xE9 apr\xE8s ton retour : la marque ne l'\xE9crase pas." : explicitStyle ? "Style demand\xE9 ou pr\xE9f\xE9r\xE9 par l'utilisateur, conserv\xE9." : "Style par d\xE9faut."
     };
-    activity("style", "step", `Direction visuelle : ${plan.styleName || plan.style}`, "complete", "Style demand\xE9 ou pr\xE9f\xE9r\xE9 conserv\xE9");
+    activity(
+      "style",
+      "step",
+      `Direction visuelle : ${plan.styleName || plan.style}`,
+      "complete",
+      brandStyleRejected ? "Style corrig\xE9 apr\xE8s ton retour, conserv\xE9" : "Style demand\xE9 ou pr\xE9f\xE9r\xE9 conserv\xE9"
+    );
   } else {
     activity("style", "step", `Direction visuelle : ${plan.styleName || plan.style}`, "complete", "Aucune marque \xE0 appliquer");
   }
+  const styleChanged = Boolean(prevState?.started && prevState.style && state.style && prevState.style !== state.style);
   activity("learn", "trace", "Je relis ce qui a march\xE9 (ou pas) pour toi", "active");
   let insights = await getAgentInsights(env).catch(() => null);
   activity(
@@ -8264,9 +8315,6 @@ async function runAgentStream(args) {
   const needsProjectChoice = plan.action === "choose";
   const generating = targetCampaign?.status === "generating";
   const ready = sourceReady && !needsProjectChoice && !generating;
-  const prevState = inputWithConv.state;
-  const feedbackTurn = isFeedbackMessage(message);
-  const styleChanged = Boolean(prevState?.started && prevState.style && state.style && prevState.style !== state.style);
   const missing = generating ? "Ce projet a d\xE9j\xE0 un rendu en cours. Attends la fin ou choisis un autre projet." : needsProjectChoice ? "Choisis un projet existant ci-dessous ou dis \xAB nouveau projet \xBB pour lancer." : sourceReady ? void 0 : driveError && state.driveUrl ? driveError : "Ajoute une vid\xE9o (trombone), colle le lien d'une vid\xE9o, ou donne le lien d'un dossier Google Drive partag\xE9, puis relance ou clique sur Lancer.";
   const proposalTitle = targetCampaign?.name || plan.createName || plan.create?.name || "Nouveau projet";
   const styleMeta = STYLES.find((s) => s.id === plan.style);
@@ -10531,13 +10579,22 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   if (brief.paused === true) {
     return { ok: false, status: 409, error: "Campagne en pause : reprenez-la avant de lancer une g\xE9n\xE9ration." };
   }
-  const sourceUrl = overrides.sourceUrl || "";
+  let sourceUrl = overrides.sourceUrl || "";
   if (!sourceUrl) {
     const rawMedia = await env.DB.prepare(
       "SELECT id FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' LIMIT 1"
     ).bind(id).first();
     if (!rawMedia) {
-      return { ok: false, status: 400, error: "Ce projet ne contient aucune vid\xE9o. Ajoutez au moins une vid\xE9o avant de cr\xE9er les clips." };
+      const prev = await env.DB.prepare(
+        "SELECT source_url FROM projects WHERE campaign_id = ? AND source_url IS NOT NULL AND source_url <> '' ORDER BY created_at DESC LIMIT 1"
+      ).bind(id).first();
+      const isLink = (u) => /^https?:\/\//i.test(u) && !/drive\.google\.com/i.test(u);
+      const prevUrl = prev?.source_url && isLink(String(prev.source_url)) ? String(prev.source_url) : "";
+      const noteUrl = ((String(brief.notes || "").match(/https?:\/\/[^\s<>"']+/) || [])[0] || "").replace(/[),.;!?]+$/, "");
+      sourceUrl = prevUrl || (isLink(noteUrl) ? noteUrl : "");
+      if (!sourceUrl) {
+        return { ok: false, status: 400, error: "Ce projet ne contient aucune vid\xE9o. Ajoutez au moins une vid\xE9o avant de cr\xE9er les clips." };
+      }
     }
   }
   const active = await env.DB.prepare(
@@ -12292,7 +12349,17 @@ async function applyProjectLiveNow(env, projectId, input) {
       ...s.filename !== void 0 ? { filename: clampText(s.filename, 120) } : {}
     };
   }
-  if (input.transcript !== void 0) live.transcript = cleanTranscript(input.transcript);
+  if (input.transcript !== void 0) {
+    const nextTranscript = cleanTranscript(input.transcript);
+    const grew = nextTranscript.length > (live.transcript?.length || 0);
+    live.transcript = nextTranscript;
+    if (grew && nextTranscript.length > 0) {
+      try {
+        await env.DB.prepare("UPDATE projects SET transcript = ? WHERE id = ?").bind(JSON.stringify(nextTranscript.slice(0, 3e3)), projectId).run();
+      } catch {
+      }
+    }
+  }
   if (input.candidates !== void 0) {
     const list2 = Array.isArray(input.candidates) ? input.candidates : [];
     live.candidates = list2.slice(0, MAX_CANDIDATES).map((c, i) => cleanCandidate(c, i));
@@ -13461,7 +13528,8 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const dbBrief = await campaignBriefForProject(env, row);
   const strict = isStrictBrief(dbBrief) || briefRaw?.strict === true;
   const briefSrc = briefRaw || dbBrief || null;
-  const brandKitRaw = (briefRaw?.brandKit ?? dbBrief?.brandKit) && typeof (briefRaw?.brandKit ?? dbBrief?.brandKit) === "object" ? briefRaw?.brandKit ?? dbBrief?.brandKit : null;
+  const rawBrandKit = briefRaw?.brandKit ?? dbBrief?.brandKit;
+  const brandKitRaw = rawBrandKit && typeof rawBrandKit === "object" ? rawBrandKit : null;
   const campaign = briefSrc ? {
     strict,
     name: str(briefSrc.name).slice(0, 90) || void 0,
@@ -13478,9 +13546,18 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   if (!clean2.length) return error("Transcription vide.", 400);
   const now = nowMs();
   if (!dryRun) {
+    let transcriptPayload = clean2;
+    if (append) {
+      try {
+        const prevTr = typeof row.transcript === "string" ? JSON.parse(row.transcript) : null;
+        if (Array.isArray(prevTr) && prevTr.length) transcriptPayload = [...prevTr, ...clean2];
+      } catch {
+        transcriptPayload = clean2;
+      }
+    }
     await env.DB.prepare(
       "UPDATE projects SET status='analyzing', duration_sec=?, transcript=?, lease_until=?, updated_at=? WHERE id=?"
-    ).bind(duration || null, JSON.stringify(clean2.slice(0, 1500)), now + 15 * 60 * 1e3, now, id).run();
+    ).bind(duration || null, JSON.stringify(transcriptPayload.slice(0, 3e3)), now + 15 * 60 * 1e3, now, id).run();
   }
   const qualityMin = int(project.options?.qualityMin, 0, 0, 100);
   let performance;

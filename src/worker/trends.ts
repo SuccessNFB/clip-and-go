@@ -213,6 +213,8 @@ export interface TrendBriefArgs {
   brand?: BrandKit | null;
   message?: string;
   force?: boolean;
+  /** Catégorie forcée (veille quotidienne par thématique de campagne). */
+  category?: string;
 }
 
 /** Veille tendances + sons : cache → recherche web réelle → synthèse modèle → repli playbook. */
@@ -224,7 +226,7 @@ export async function getTrendBrief(
 ): Promise<AgentTrendBrief> {
   const platform: PlatformId = PLATFORMS.some((p) => p.id === args.platform) ? args.platform : "tiktok";
   const region = platformRegion(platform, args.language);
-  const detected = args.brand && args.brand.category !== "autre" ? args.brand.category : detectCategory(args.message || "").key;
+  const detected = args.category || (args.brand && args.brand.category !== "autre" ? args.brand.category : detectCategory(args.message || "").key);
   const preset = categoryPreset(detected);
   const categoryKey = preset.key !== "autre" ? preset.key : "general";
   const cacheKey = `trend:${platform}:${region}:${categoryKey}`;
@@ -323,11 +325,37 @@ export async function refreshDailyTrendBrief(
   env: Partial<Bindings> & { DB: Bindings["DB"] },
   cfg: BrainConfig | null,
 ): Promise<AgentTrendBrief | null> {
+  // Thématiques des campagnes existantes : la veille du jour couvre le général et chaque univers.
+  const categories: string[] = [];
   try {
-    return await getTrendBrief(env, cfg, { platform: "tiktok", force: true, message: "clips viraux du moment" });
+    const rows = await env.DB.prepare("SELECT brief FROM campaigns").all<{ brief?: string }>();
+    for (const r of rows.results || []) {
+      try {
+        const brief = JSON.parse(String(r.brief || "{}")) as { brandKit?: { category?: string } };
+        const cat = String(brief?.brandKit?.category || "");
+        if (cat && cat !== "autre" && !categories.includes(cat)) categories.push(cat);
+      } catch {
+        // Brief illisible : ignoré.
+      }
+    }
   } catch {
-    return null;
+    // Table absente ou illisible : la veille générale suffit.
   }
+  let first: AgentTrendBrief | null = null;
+  for (const category of [undefined, ...categories.slice(0, 3)]) {
+    try {
+      const brief = await getTrendBrief(env, cfg, {
+        platform: "tiktok",
+        force: true,
+        message: "clips viraux du moment",
+        ...(category ? { category } : {}),
+      });
+      if (!first || (brief.live && !first.live)) first = brief;
+    } catch {
+      // Une thématique en échec ne bloque pas les autres.
+    }
+  }
+  return first;
 }
 
 /** Texte compact de la veille pour le prompt système. */
