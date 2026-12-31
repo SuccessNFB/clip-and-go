@@ -53,6 +53,7 @@ import {
 } from "./lib/pipeline.mjs";
 import { analyzeAudioMedia, analyzeVideoMedia } from "./lib/mediaAnalysis.mjs";
 import { fetchDriveDirect, isTemporaryDriveError } from "./lib/drive.mjs";
+import { opuscarInfo } from "./lib/opuscar.mjs";
 import { analyzeReferenceUrl, mergeReferenceProfiles } from "./lib/reference.mjs";
 import { rotateWarpProxy, ytdlpExtraArgs, ytProxyFor } from "./lib/ytdlp.mjs";
 import {
