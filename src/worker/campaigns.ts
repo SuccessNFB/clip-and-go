@@ -3,7 +3,7 @@
 // La génération ne lit que le brief et les fichiers raw/ de la campagne.
 
 import type { Hono } from "hono";
-import type { MediaCategoryId } from "../shared/mediaLibrary";
+import { MEDIA_CATEGORY_IDS, type MediaCategoryId } from "../shared/mediaLibrary";
 import type { Bindings, D1Prepared, Row } from "./env";
 import type {
   BrandKit,
@@ -220,7 +220,6 @@ function sanitizeBrandKit(raw: unknown): BrandKit | null {
 }
 
 const DRIVE_ROLES: DriveMediaRole[] = ["auto", "cta", "broll", "logo", "music"];
-const MEDIA_CATEGORY_IDS = ["talks", "broll", "cta", "music", "consignes", "photos", "logo", "other"] as const;
 
 /** Rôles des fichiers importés du Drive (nom dans raw/ → rôle), validés. */
 function sanitizeMediaRoles(raw: unknown, existing?: Record<string, DriveMediaRole>): Record<string, DriveMediaRole> {
@@ -234,7 +233,6 @@ function sanitizeMediaRoles(raw: unknown, existing?: Record<string, DriveMediaRo
   }
   return out;
 }
-
 
 /** Catégories choisies à la main dans la médiathèque (nom du fichier → catégorie), validées. */
 function sanitizeFileCategories(raw: unknown, existing?: Record<string, MediaCategoryId>): Record<string, MediaCategoryId> {
@@ -864,6 +862,19 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     if (!row) return error("Campagne introuvable.", 404);
     const existing = safeJsonParse<CampaignBrief | null>(row.brief, null);
     if (!existing) return error("Brief de campagne illisible.", 500);
+    const keys = Object.keys(body);
+    const categoriesOnly = keys.length > 0 && keys.every((k) => k === "fileCategories");
+    if (row.status === "generating" && categoriesOnly) {
+      // Le reclassement manuel ne change pas le brief ni le rendu : il reste permis pendant la génération.
+      const fileCategories = sanitizeFileCategories(body.fileCategories, existing.fileCategories);
+      const now = nowMs();
+      const brief: CampaignBrief = { ...existing, fileCategories, updatedAt: new Date(now).toISOString() };
+      await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?")
+        .bind(JSON.stringify(brief), now, id)
+        .run();
+      const updated = await getCampaignRow(env, id);
+      return json({ campaign: { ...mapCampaign(updated || row), brief } });
+    }
     if (row.status === "generating") return error("Génération en cours : modifiez le brief une fois le rendu terminé.", 409);
     const name = body.name !== undefined ? str(body.name).trim().replace(/\s+/g, " ").slice(0, 90) : String(row.name);
     if (name.length < 2) return error("Nom de campagne trop court.");

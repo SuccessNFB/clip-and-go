@@ -6696,6 +6696,67 @@ async function purgeExpiredNeonKV(env, now = Date.now()) {
   await env.DB.prepare("DELETE FROM kv_store WHERE expires_at IS NOT NULL AND expires_at < ?").bind(now).run();
 }
 
+// src/shared/mediaLibrary.ts
+var MEDIA_CATEGORIES = [
+  {
+    id: "talks",
+    label: "Talks \xE0 clipper",
+    hint: "Vid\xE9os principales analys\xE9es par Clipio : chaque talk donne un ou plusieurs clips.",
+    icon: "scissors",
+    empty: "Aucun talk pour l'instant. Ajoutez une vid\xE9o ou reliez un dossier Drive."
+  },
+  {
+    id: "broll",
+    label: "B-rolls",
+    hint: "Plans d'illustration coup\xE9s dans les clips.",
+    icon: "film",
+    empty: "Aucun B-roll."
+  },
+  {
+    id: "cta",
+    label: "CTA",
+    hint: "Plans de fin (appel \xE0 l'action) ajout\xE9s aux clips.",
+    icon: "megaphone",
+    empty: "Aucun CTA."
+  },
+  {
+    id: "music",
+    label: "Musiques",
+    hint: "Pistes d'ambiance mix\xE9es en fond, une par clip.",
+    icon: "music",
+    empty: "Aucune musique."
+  },
+  {
+    id: "consignes",
+    label: "Consignes & captures",
+    hint: "Briefs d\xE9pos\xE9s, consignes \xE9crites, captures d'\xE9cran. Le texte des briefs est lu pour l'analyse.",
+    icon: "note",
+    empty: "Aucune consigne ni capture."
+  },
+  {
+    id: "photos",
+    label: "Photos & r\xE9f\xE9rences",
+    hint: "Images de r\xE9f\xE9rence et photos du dossier Drive.",
+    icon: "image",
+    empty: "Aucune photo."
+  },
+  {
+    id: "logo",
+    label: "Logos",
+    hint: "Images du dossier m\xE9dias : choisissez celle qui sert de logo.",
+    icon: "badge",
+    empty: "Aucun logo."
+  },
+  {
+    id: "other",
+    label: "Autres",
+    hint: "Fichiers non reconnus, \xE0 ouvrir pour v\xE9rifier.",
+    icon: "file",
+    empty: "Aucun fichier \xE0 v\xE9rifier."
+  }
+];
+var MEDIA_CATEGORY_IDS = MEDIA_CATEGORIES.map((c) => c.id);
+
 // src/worker/checkpoint.ts
 function checkpointKey(projectId) {
   return `campaign_checkpoint_${projectId}`;
@@ -6995,7 +7056,6 @@ function sanitizeBrandKit(raw) {
   };
 }
 var DRIVE_ROLES = ["auto", "cta", "broll", "logo", "music"];
-var MEDIA_CATEGORY_IDS = ["talks", "broll", "cta", "music", "consignes", "photos", "logo", "other"];
 function sanitizeMediaRoles(raw, existing) {
   const out = { ...existing || {} };
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -7493,6 +7553,16 @@ function registerCampaignRoutes(app2, deps) {
     if (!row) return error("Campagne introuvable.", 404);
     const existing = safeJsonParse(row.brief, null);
     if (!existing) return error("Brief de campagne illisible.", 500);
+    const keys = Object.keys(body);
+    const categoriesOnly = keys.length > 0 && keys.every((k) => k === "fileCategories");
+    if (row.status === "generating" && categoriesOnly) {
+      const fileCategories = sanitizeFileCategories(body.fileCategories, existing.fileCategories);
+      const now2 = nowMs();
+      const brief2 = { ...existing, fileCategories, updatedAt: new Date(now2).toISOString() };
+      await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(brief2), now2, id).run();
+      const updated2 = await getCampaignRow(env, id);
+      return json({ campaign: { ...mapCampaign(updated2 || row), brief: brief2 } });
+    }
     if (row.status === "generating") return error("G\xE9n\xE9ration en cours : modifiez le brief une fois le rendu termin\xE9.", 409);
     const name = body.name !== void 0 ? str(body.name).trim().replace(/\s+/g, " ").slice(0, 90) : String(row.name);
     if (name.length < 2) return error("Nom de campagne trop court.");

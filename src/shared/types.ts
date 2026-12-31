@@ -476,7 +476,7 @@ export interface CampaignBriefInput {
   accounts?: CampaignAccount[];
   driveUrl?: string;
   mediaRoles?: Record<string, DriveMediaRole>;
-  fileCategories?: Record<string, MediaCategoryId>;
+  fileCategories?: Record<string, MediaCategoryId | null>;
   proofJ3?: { dueDate?: string; done?: boolean; note?: string };
   platform?: PlatformId;
   style?: StyleId;

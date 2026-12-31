@@ -352,17 +352,23 @@ export default function CampaignPage() {
     setBusy("");
   }
 
-  async function setFileCategory(f: CampaignFile, category: MediaCategoryId) {
+  async function setFileCategory(f: CampaignFile, category: MediaCategoryId | null) {
     if (!detail) return;
-    const next = { ...(detail.campaign.brief?.fileCategories || {}), [f.name]: category };
+    const next: Record<string, MediaCategoryId | null> = {
+      ...(detail.campaign.brief?.fileCategories || {}),
+      [f.name]: category,
+    };
+    const optimistic: Record<string, MediaCategoryId> = { ...(detail.campaign.brief?.fileCategories || {}) };
+    if (category) optimistic[f.name] = category;
+    else delete optimistic[f.name];
     setDetail((d) =>
       d
-        ? { ...d, campaign: { ...d.campaign, brief: { ...(d.campaign.brief as CampaignBrief), fileCategories: next } } }
+        ? { ...d, campaign: { ...d.campaign, brief: { ...(d.campaign.brief as CampaignBrief), fileCategories: optimistic } } }
         : d,
     );
     try {
       await api.campaigns.update(id, { fileCategories: next });
-      toast("Fichier reclassé.", "success");
+      toast(category ? "Fichier reclassé." : "Classement automatique rétabli.", "success");
       await load();
     } catch (e) {
       toast(e instanceof ApiError ? e.message : "Classement impossible.", "error");

@@ -16,7 +16,16 @@ await build({
   outfile,
   logLevel: "error",
 });
-const { MEDIA_CATEGORIES, categorizeCampaignFiles, categorizeFile, driveThumbnailUrl } = await import(pathToFileURL(outfile).href);
+const {
+  MEDIA_CATEGORIES,
+  categorizeCampaignFiles,
+  categorizeFile,
+  driveDownloadUrl,
+  driveFileId,
+  driveThumbnailUrl,
+  driveViewUrl,
+  mediaCategoryLabel,
+} = await import(pathToFileURL(outfile).href);
 
 function file(name, kind, folder, extra = {}) {
   return { id: `cf_${name}`, campaignId: "cmp_test", folder, name, path: `drive:${"a".repeat(20)}`, kind, size: 1000, storage: "drive", chunkCount: 0, status: "ready", createdAt: 0, updatedAt: 0, ...extra };
@@ -72,6 +81,10 @@ assert.equal(MEDIA_CATEGORIES.length, 8);
 assert.equal(MEDIA_CATEGORIES.every((c) => c.id && c.label && c.hint && c.icon), true);
 assert.match(driveThumbnailUrl({ path: "drive:1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i" }), /^https:\/\/drive\.google\.com\/thumbnail\?id=1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i&sz=w480$/);
 assert.equal(driveThumbnailUrl({ path: "raw/x.png" }), "");
+assert.equal(driveFileId({ path: "drive:1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i" }), "1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i");
+assert.match(driveViewUrl({ path: "drive:1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i" }), /^https:\/\/drive\.google\.com\/file\/d\/1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i\/view$/);
+assert.match(driveDownloadUrl({ path: "drive:1071i4st1ryQmBKS80bqRLYhMZ2tPVJ3i" }), /export=download&confirm=t$/);
+assert.equal(mediaCategoryLabel("consignes"), "Consignes & captures");
 
 await rm(dir, { recursive: true, force: true });
-console.log(`Médiathèque : ${Object.keys(byName).length + 5} vérifications passent.`);
+console.log("Médiathèque : toutes les vérifications passent.");

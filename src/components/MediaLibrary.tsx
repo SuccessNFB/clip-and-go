@@ -4,8 +4,13 @@ import {
   MEDIA_CATEGORIES,
   categorizeCampaignFiles,
   categorizeFile,
+  driveDownloadUrl,
+  driveFileId,
   driveThumbnailUrl,
+  driveViewUrl,
+  isDocLike,
   isImageLike,
+  mediaCategoryLabel,
   type MediaCategoryId,
 } from "../shared/mediaLibrary";
 import { Icon, Spinner, formatBytes } from "../lib/ui";
@@ -16,20 +21,8 @@ function fileKindLabel(file: CampaignFile): string {
   if (isImageLike(file.name) || file.kind === "image") return "Image";
   if (file.kind === "video") return "Vidéo";
   if (file.kind === "audio") return "Audio";
-  if (file.kind === "file") return /\.(txt|md|markdown|pdf|docx?|rtf|odt|csv|xlsx?|pptx?)$/i.test(file.name) ? "Document" : "Fichier";
+  if (file.kind === "file") return isDocLike(file.name) ? "Document" : "Fichier";
   return "Fichier";
-}
-
-function driveViewUrl(file: CampaignFile): string {
-  const id = String(file.path || "").replace(/^drive:/, "");
-  return /^[A-Za-z0-9_-]{10,}$/.test(id) ? `https://drive.google.com/file/d/${encodeURIComponent(id)}/view` : "";
-}
-
-function driveDownloadUrl(file: CampaignFile): string {
-  const id = String(file.path || "").replace(/^drive:/, "");
-  return /^[A-Za-z0-9_-]{10,}$/.test(id)
-    ? `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`
-    : "";
 }
 
 export interface MediaLibraryProps {
@@ -43,7 +36,7 @@ export interface MediaLibraryProps {
   onDefineLogo: (file: CampaignFile) => void | Promise<void>;
   onClearLogo: () => void | Promise<void>;
   onReadBriefs: () => void | Promise<void>;
-  onSetCategory: (file: CampaignFile, category: MediaCategoryId) => void | Promise<void>;
+  onSetCategory: (file: CampaignFile, category: MediaCategoryId | null) => void | Promise<void>;
 }
 
 /** Médiathèque du projet : une catégorie par onglet, 24 fichiers affichés à la fois, aperçu au clic. */
@@ -68,13 +61,17 @@ export default function MediaLibrary({
   const [broken, setBroken] = useState<Record<string, boolean>>({});
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const initialized = useRef(false);
 
   useEffect(() => {
+    // Ouvre d'abord une catégorie non vide, une seule fois : les onglets vides restent consultables.
+    if (initialized.current || total === 0) return;
+    initialized.current = true;
     if (counts[active] === 0) {
       const first = MEDIA_CATEGORIES.find((c) => counts[c.id] > 0);
       if (first) setActive(first.id);
     }
-  }, [counts, active]);
+  }, [counts, active, total]);
 
   useEffect(() => {
     setLimit(PAGE_SIZE);
@@ -123,9 +120,7 @@ export default function MediaLibrary({
   const q = query.trim().toLowerCase();
   const filtered = q ? list.filter((f) => f.name.toLowerCase().includes(q)) : list;
   const visible = filtered.slice(0, limit);
-  const hasDocs = categories.consignes.some((f) =>
-    /\.(txt|md|markdown|pdf|docx?|rtf|odt)$/i.test(f.name),
-  );
+  const hasDocs = categories.consignes.some((f) => isDocLike(f.name));
 
   function thumbFor(file: CampaignFile): string {
     if (broken[file.id]) return "";
@@ -140,7 +135,10 @@ export default function MediaLibrary({
   const previewThumb = preview ? thumbFor(preview) : "";
   const previewIsVisual = preview ? isImageLike(preview.name) || preview.kind === "image" || preview.kind === "video" : false;
   const previewLogo = preview ? preview.name === logoName : false;
-  const previewCategory = preview ? categorizeFile(preview, brief) : "other";
+  const previewManual = preview ? brief?.fileCategories?.[preview.name] || "" : "";
+  const previewAuto = preview
+    ? categorizeFile(preview, { ...(brief || {}), fileCategories: undefined } as CampaignBrief)
+    : "other";
 
   return (
     <section className="ax-media" aria-label="Médiathèque du projet">
@@ -213,7 +211,6 @@ export default function MediaLibrary({
       ) : (
         <ul className="ax-media-grid">
           {visible.map((f) => {
-            const isVisual = isImageLike(f.name) || f.kind === "image" || f.kind === "video";
             const thumb = thumbFor(f);
             const isLogo = f.name === logoName;
             return (
@@ -242,7 +239,7 @@ export default function MediaLibrary({
                               ? "music"
                               : isImageLike(f.name) || f.kind === "image"
                                 ? "image"
-                                : /\.(txt|md|markdown|pdf|docx?|rtf|odt)$/i.test(f.name)
+                                : isDocLike(f.name)
                                   ? "note"
                                   : "file"
                         }
@@ -307,8 +304,34 @@ export default function MediaLibrary({
               <Icon name="x" size={18} />
             </button>
 
-            <div className={`ax-media-preview ${previewIsVisual ? "" : "is-doc"}`}>
-              {previewIsVisual && previewThumb ? (
+            <div className={`ax-media-preview ${preview.kind === "audio" ? "is-audio" : previewIsVisual ? "" : "is-doc"}`}>
+              {preview.kind === "audio" ? (
+                <div className="ax-media-audio">
+                  {preview.storage === "drive" && driveFileId(preview) ? (
+                    <iframe
+                      className="ax-media-drive-frame"
+                      title={`Lecteur Drive : ${preview.name}`}
+                      src={`https://drive.google.com/file/d/${encodeURIComponent(driveFileId(preview))}/preview`}
+                      allow="autoplay"
+                      loading="lazy"
+                    />
+                  ) : (
+                    <>
+                      <span className="ax-media-preview-ico">
+                        <Icon name="music" size={38} />
+                      </span>
+                      <audio controls preload="metadata" src={fileUrl(preview)}>
+                        Votre navigateur ne peut pas lire cet audio.
+                      </audio>
+                    </>
+                  )}
+                  <small>
+                    {preview.storage === "drive"
+                      ? "Lecteur Google Drive intégré. Utilisez « Ouvrir le fichier » si le lecteur ne charge pas."
+                      : "Lecture directe depuis le studio."}
+                  </small>
+                </div>
+              ) : previewIsVisual && previewThumb ? (
                 <img src={previewThumb} alt={preview.name} />
               ) : previewIsVisual && preview.storage !== "drive" && preview.kind === "video" ? (
                 <video controls src={fileUrl(preview)} />
@@ -316,13 +339,11 @@ export default function MediaLibrary({
                 <span className="ax-media-preview-ico">
                   <Icon
                     name={
-                      preview.kind === "audio"
-                        ? "music"
-                        : isImageLike(preview.name) || preview.kind === "image"
-                          ? "image"
-                          : /\.(txt|md|markdown|pdf|docx?|rtf|odt)$/i.test(preview.name)
-                            ? "note"
-                            : "file"
+                      isImageLike(preview.name) || preview.kind === "image"
+                        ? "image"
+                        : isDocLike(preview.name)
+                          ? "note"
+                          : "file"
                     }
                     size={44}
                   />
@@ -337,7 +358,7 @@ export default function MediaLibrary({
               <p className="ax-media-modal-meta">
                 {fileKindLabel(preview)} · {formatBytes(preview.size)} ·{" "}
                 {preview.storage === "drive" ? "Google Drive (lien sans copie)" : "Stockage privé du studio"} ·{" "}
-                {MEDIA_CATEGORIES.find((c) => c.id === previewCategory)?.label || "Autres"}
+                {previewManual ? mediaCategoryLabel(previewManual) : `Automatique : ${mediaCategoryLabel(previewAuto)}`}
               </p>
 
               {previewIsVisual && preview.storage === "drive" ? (
@@ -403,12 +424,14 @@ export default function MediaLibrary({
                 <span>Classer dans</span>
                 <select
                   className="ax-select"
-                  value={previewCategory}
+                  value={previewManual}
                   onChange={(e) => {
-                    void onSetCategory(preview, e.target.value as MediaCategoryId);
+                    const value = e.target.value;
+                    void onSetCategory(preview, value ? (value as MediaCategoryId) : null);
                   }}
-                  disabled={genActive || Boolean(busy)}
+                  disabled={Boolean(busy)}
                 >
+                  <option value="">Automatique ({mediaCategoryLabel(previewAuto)})</option>
                   {MEDIA_CATEGORIES.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.label}

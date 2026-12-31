@@ -72,6 +72,9 @@ export const MEDIA_CATEGORIES: MediaCategoryDef[] = [
   },
 ];
 
+/** Identifiants valides des catégories, dérivés de la liste affichée (partagé avec le serveur). */
+export const MEDIA_CATEGORY_IDS: MediaCategoryId[] = MEDIA_CATEGORIES.map((c) => c.id);
+
 const DOC_EXT_RE = /\.(txt|md|markdown|pdf|docx?|rtf|odt|csv|xlsx?|pptx?)$/i;
 const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|heic|heif|bmp|tiff?|svg)$/i;
 const CONSIGNE_HINT_RE = /(consigne|brief|instruction|objectif|notes?|script|plan|cahier|descriptif|directive|r[eè]gle|doctrine|guideline|storyboard)/i;
@@ -157,9 +160,29 @@ export function categorizeCampaignFiles(files: CampaignFile[], brief?: CampaignB
   return { categories, counts, total: (files || []).length };
 }
 
+/** Identifiant Drive d'un fichier (chemin `drive:<id>`), ou chaîne vide. */
+export function driveFileId(file: Pick<CampaignFile, "path">): string {
+  const id = String(file.path || "").replace(/^drive:/, "");
+  return /^[A-Za-z0-9_-]{10,}$/.test(id) ? id : "";
+}
+
 /** URL de la vignette publique d'un fichier Drive (fonctionne pour les photos HEIC). */
 export function driveThumbnailUrl(file: Pick<CampaignFile, "path">, size = 480): string {
-  const id = String(file.path || "").replace(/^drive:/, "");
-  if (!/^[A-Za-z0-9_-]{10,}$/.test(id)) return "";
+  const id = driveFileId(file);
+  if (!id) return "";
   return `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w${size}`;
+}
+
+/** Page Drive du fichier d'origine (lecture et téléchargement). */
+export function driveViewUrl(file: Pick<CampaignFile, "path">): string {
+  const id = driveFileId(file);
+  return id ? `https://drive.google.com/file/d/${encodeURIComponent(id)}/view` : "";
+}
+
+/** Téléchargement direct d'un fichier Drive. */
+export function driveDownloadUrl(file: Pick<CampaignFile, "path">): string {
+  const id = driveFileId(file);
+  return id
+    ? `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`
+    : "";
 }

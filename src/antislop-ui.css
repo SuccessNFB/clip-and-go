@@ -1733,6 +1733,41 @@
   color: var(--ax-ink-2);
 }
 
+.ax-media-audio {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 18px 16px;
+  color: var(--ax-cream);
+  text-align: center;
+}
+
+.ax-media-audio .ax-media-preview-ico {
+  min-height: 0;
+  color: var(--ax-terra-soft);
+}
+
+.ax-media-audio audio {
+  width: min(100%, 440px);
+}
+
+.ax-media-drive-frame {
+  width: 100%;
+  height: 300px;
+  border: 0;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.ax-media-audio small {
+  color: rgba(247, 239, 226, 0.78);
+  font-size: 12px;
+  line-height: 1.45;
+  max-width: 420px;
+}
+
 .ax-media-preview-ico {
   display: grid;
   place-items: center;
