@@ -36,12 +36,6 @@ const STYLE_HINTS: { id: StyleId; re: RegExp }[] = [
   { id: "comic", re: /\bcomic\b|\bbd\b/ },
 ];
 
-const PLATFORM_HASHTAGS: Record<PlatformId, string[]> = {
-  tiktok: ["#pourtoi", "#fyp"],
-  reels: ["#reels", "#instagram"],
-  shorts: ["#shorts", "#youtube"],
-};
-
 function norm(s: string): string {
   return String(s || "")
     .normalize("NFD")
@@ -133,16 +127,15 @@ function normalizeTags(raw: string[]): string[] {
   return out;
 }
 
-function buildHashtags(message: string, clip: Clip, platform: PlatformId): string[] {
+function buildHashtags(message: string, clip: Clip, _platform: PlatformId): string[] {
   const tags: string[] = [...clip.hashtags];
   const add = (t: string) => {
     const clean = t.trim().toLowerCase();
     if (/^#[a-z0-9_]+$/.test(clean) && !tags.includes(clean) && tags.length < 10) tags.push(clean);
   };
   for (const m of message.matchAll(/#([\p{L}\p{N}_]+)/gu)) add(tagify(m[1]));
-  for (const kw of extractKeywords(`${clip.title} ${clip.hook} ${clip.quote}`, 6)) add(tagify(kw));
-  for (const t of PLATFORM_HASHTAGS[platform] || PLATFORM_HASHTAGS.tiktok) add(t);
-  add("#viral");
+  // Anti-slop : des tags précis pris dans le clip, jamais de #pourtoi, #fyp ou #viral ajoutés d'office.
+  for (const kw of extractKeywords(`${clip.title} ${clip.hook} ${clip.quote} ${clip.description}`, 10)) add(tagify(kw));
   return tags.slice(0, 10);
 }
 
@@ -228,7 +221,7 @@ export function planClipAssist(rawMessage: string, clip: Clip, platform: Platfor
     const { def } = assign;
     if (def.field === "hashtags") {
       const tags = normalizeTags(assign.value.split(/\s+/));
-      if (!tags.length) return { reply: "Indique-moi les hashtags, par exemple : hashtags : #pourtoi #fyp #conseil", patch: {} };
+      if (!tags.length) return { reply: "Indique-moi les hashtags, par exemple : hashtags : #ecommerce #cpm #conversion", patch: {} };
       return { patch: { hashtags: tags }, reply: `J'ai mis à jour les hashtags : ${tags.join(" ")}` };
     }
     const value = cleanValue(assign.value, def.max);

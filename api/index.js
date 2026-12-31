@@ -842,30 +842,85 @@ function clipSentence(text, max) {
 }
 
 // src/worker/copyRules.ts
-var ANTI_SLOP_COPY_RULES = `COPY RULES (anti-slop, apply to every visible word):
-- Write like one person talking to another: short sentences, simple verbs, concrete words. No marketing voice.
-- BANNED: em dashes (\u2014), en dashes used as punctuation, quotes around the hook, AI clich\xE9s ("in a world where", "it's not just X, it's Y", "game-changer", "unlock your potential", "dive in", "la v\xE9rit\xE9 que personne ne te dit", "ce que personne ne te dit", "dans un monde o\xF9", "voici pourquoi", "il faut absolument", "il est important de noter", "lib\xE8re tout ton potentiel", "r\xE9volutionnaire", "change la donne"), empty superlatives, fake intimacy, stacked rhetorical questions, ALL CAPS shouting, emoji spam, generic hashtag walls (#viral #fyp #pourtoi piled up).
-- Never invent facts, numbers, names, promises or quotes: everything comes from the transcript.
-- The on-screen hook is one complete, specific sentence (max 55 characters). Prefer a bold direct statement, a concrete curiosity gap, a relatable callout or a first-person/job opener. Avoid generic questions ("Tu savais que\u2026?", "Et si je te disais\u2026?") and hollow teasers ("Tu ne vas pas croire\u2026").
-- The title says the strongest concrete idea in 60 characters max, no final period, no quotes, no hashtags.
-- The description adds useful context in 1 or 2 sentences (120 to 220 characters). Do not repeat the hook word for word.
-- The caption is ready to post: 1 or 2 short lines, no clich\xE9 CTA. End on the lesson, the result or the payoff.
-- Hashtags: 3 to 5 lowercase tags specific to the topic of the clip; keep mandatory campaign hashtags. No generic filler tags.
-- Never wrap a sentence in quotation marks and never add a separate "quote" field.`;
-var AI_TELLS = [
-  /\s*[—–]\s*/g,
-  /["“”«»]/g,
-  /\b(?:dans un monde o[uù]|il est important de noter|il convient de noter|il faut absolument|voici pourquoi|lib[eè]re tout ton potentiel|change la donne|r[eé]volutionnaire|game[- ]?changer|en fait,? la v[eé]rit[eé] c'est que|et ce n'est pas tout)\b[,.:!?]?/gi,
-  /\b(?:in a world where|it'?s not just [^,.]+, it'?s|game[- ]?changer|unlock your potential|dive right in)\b[,.:!?]?/gi
+var COPYOS_AGENT = {
+  id: "copyos",
+  name: "Copyos",
+  role: "Agent copywriting anti-slop",
+  rulesSource: "https://github.com/miqdadbadjuber/anti-slop",
+  rulesLicense: "MIT",
+  version: "1.0"
+};
+var ANTI_SLOP_COPY_RULES = `COPYOS COPY RULES (anti-slop, source: github.com/miqdadbadjuber/anti-slop, MIT):
+- Write like one person talking to another. Short sentences, simple verbs, concrete words from the transcript. No marketing voice, no template phrasing, no keynotes.
+- Truth first (R-17, R-18, R-36, R-38): every number, name, price, result, quote and claim comes from the transcript excerpt or the brief. Never invent a fact, a promise, a testimonial or a statistic. If the source has no number, write no number.
+- No em dash (R-02), no en dash as punctuation, no double hyphen. No quotes around hooks or titles. No ALL CAPS emphasis. No emoji. No exclamation stacking.
+- Banned AI copy patterns: "in a world where", "it is not just X, it is Y", "game changer", "unlock your potential", "dive in", "the result?", "here is the thing", "let us dive in", "in summary", "in conclusion", "that changes everything", "dans un monde o\xF9", "ce n'est pas juste X, c'est Y", "la v\xE9rit\xE9 que personne ne te dit", "ce que personne ne te dit", "voici pourquoi", "il faut absolument", "il est important de noter", "en vrai", "honn\xEAtement", "le r\xE9sultat ?", "voici ce qu'il faut retenir", "lib\xE8re tout ton potentiel", "r\xE9volutionnaire", "change la donne", "game changer", "en r\xE9sum\xE9", "en conclusion", "et ce n'est pas tout", "mais ce n'est pas tout".
+- Banned wrapper phrases and CTAs: "\xC0 retenir", "Le point cl\xE9", "Ce qui compte", "Ce passage dit tout", "C'est la phrase \xE0 garder", "Enregistre ce clip", "Partage-le \xE0 quelqu'un", "Abonne-toi pour ne pas manquer la suite", "Regarde la vid\xE9o compl\xE8te", "La conclusion r\xE9sume tout", "Lien en bio", "Commente", "Dis-moi en commentaire". End on the clip's lesson, result or payoff.
+- No fake-candid opener ("Honn\xEAtement ?", "En vrai", "\xC9coute"), no signposting ("Dans cette vid\xE9o", "Aujourd'hui on va voir"), no chatbot closer ("J'esp\xE8re que \xE7a aide"), no teaser reveal ("Le r\xE9sultat ?", "Le pire ?"), no audience sweep ("que tu sois d\xE9butant ou expert"), no straw-man ("tout le monde pense que"), no rule-of-three padding, no staccato drama, no aphorism formula, no summary echo, no mic-drop closer.
+- hook: the on-screen opening line, one complete specific sentence, 55 characters max (60 hard max). Put the concrete subject or number in the first words. Strong options: a real figure, a real mistake, a direct callout, a contrast taken from the transcript. Never open with "Oui", "L\xE0", "Voil\xE0", "Donc", "Du coup", "Tu savais que", "Et si je te disais", "Est-ce que", or a hollow teaser. No ellipsis, no quote marks.
+- title: the strongest concrete idea or question answered by the clip, 60 characters max, no final period, no quotes, no hashtags, and not a copy of the hook. Use a precise word or number from the clip.
+- description: 1 or 2 complete sentences that add the real context, number or lesson (100 to 220 characters). Never repeat the hook word for word. No CTA.
+- caption: one ready-to-post paragraph: the hook plus the useful context, ending on the clip's payoff. No hashtags inside the paragraph; hashtags are listed separately. Max 220 characters before hashtags.
+- hashtags: 3 to 5 lowercase tags specific to the clip topic, taken from its real words. Never #fyp, #pourtoi, #viral, #tiktok, #reels, #shorts, #explore, #trending, #follow, #like or platform filler.
+- reason: one short concrete sentence explaining why the clip can perform, tied to what happens in the clip.`;
+var AI_TELL_PATTERNS = [
+  /(?:^|\s)[—–](?:\s|$)/g,
+  /—/g,
+  /“|”|«|»/g,
+  /\b(?:dans un monde o[uù]|il est important de noter|il convient de noter|il faut absolument|voici pourquoi|lib[eè]re tout ton potentiel|change la donne|r[eé]volutionnaire|game[- ]?changer|et ce n'est pas tout|mais ce n'est pas tout|en r[eé]sum[eé]|en conclusion|voici ce qu'il faut retenir|la v[eé]rit[eé] que personne ne te dit|ce que personne ne te dit)\b[,.:!?]?/gi,
+  /\b(?:in a world where|it'?s not just [^,.]+, it'?s|game[- ]?changer|unlock your potential|dive right in|in summary|in conclusion|that changes everything|and that'?s not all)\b[,.:!?]?/gi,
+  /(?:^|[.!?]\s+)(?:à retenir|le point cl[eé]|ce qui compte|ce passage dit tout|c'est la phrase [àa] garder|enregistre ce (?:clip|reel)|partage-le [àa] quelqu'un|abonne-toi pour ne pas manquer la suite|regarde la vid[eé]o compl[eè]te|la conclusion r[eé]sume tout|le r[eé]sultat\s*\?|le pire\s*\?|honn[eê]tement\s*\?|en vrai\s*,?|voici ce qu'il faut retenir)\b[,.:!?]?/gi
 ];
 function stripAiTells(input) {
   let s = String(input ?? "").replace(/\r/g, "").replace(/\u00a0/g, " ");
-  for (const re of AI_TELLS) s = s.replace(re, (m) => m.includes(" ") && /[a-zà-ÿ]/i.test(m) ? " " : " ");
-  s = s.replace(/\s+/g, " ").replace(/\s+([,.!?;:])/g, "$1").replace(/([.!?])\1+/g, "$1").replace(/^[\s,;:.\-–—]+/, "").trim();
+  s = s.replace(/\s*[—–]\s*/g, ", ");
+  s = s.replace(/\s*--\s*/g, ", ");
+  for (const re of AI_TELL_PATTERNS) s = s.replace(re, " ");
+  s = s.replace(/\s+/g, " ").replace(/\s+([,.!?;:])/g, "$1").replace(/([,.!?;:])\1+/g, "$1").replace(/,\s*([.!?])/g, "$1").replace(/^[\s,;:.\-–—]+/, "").trim();
   return s;
 }
+function repairTranscriptText(input) {
+  let s = String(input ?? "").replace(/\r/g, "").replace(/\u00a0/g, " ").replace(/[’‘`´]/g, "'");
+  s = s.replace(/(^|[\s(])([A-Za-zÀ-ÿ]+)\s+'\s*([A-Za-zÀ-ÿ]+)/g, (_m, pre, left, right) => {
+    const joiners = /* @__PURE__ */ new Set(["aujourd", "quelqu", "presqu", "jusqu", "lorsqu", "puisqu"]);
+    if (joiners.has(String(left).toLowerCase())) return `${pre}${left}'${right}`;
+    if (/^(?:c|j|m|t|s|n|l|d|qu)$/i.test(left)) return `${pre}${left}'${right}`;
+    return `${pre}${left}'${right}`;
+  });
+  s = s.replace(/\bil'y a\b/gi, "il y a").replace(/\bt'y a\b/gi, "il y a");
+  s = s.replace(/\b(ça|ca),'était\b/gi, "$1, c'\xE9tait").replace(/\bça,'est\b/gi, "\xE7a, c'est").replace(/\bc'est pas\b/gi, "c'est pas").replace(/(^|[\s,;.!?])([cC])\s+(un|une|le|la|les|des|du|pas|que|qui|quand|comme|cool|chaud|clair|dingue|fou|vrai|normal|possible|pour|sur|dans|avec|pour|plus|moins|mieux)\b/g, "$1$2'est $3").replace(/(^|[\s,;.!?])j\s+(ai|avais|ai|étais|etais|suis|es|en|y|aurais|veux|peux|dois|sais|pense|crois|me|te|la|le|les)\b/g, "$1j'$2").replace(/(^|[\s,;.!?])n\s+(est|a|avait|ont|y|as|ai|étais|etais|est|sera)\b/g, "$1n'$2").replace(/(^|[\s,;.!?])qu\s+(il|elle|on|ils|elles|un|une|on|est|a|avait|il)\b/g, "$1qu'$2").replace(/(^|[\s,;.!?])d\s+(un|une|accord|ailleurs|autre|autres|avoir|être|etre|ici|y)\b/g, "$1d'$2");
+  s = s.replace(/\s+-\s*(?=[A-Za-zÀ-ÿ])/g, "-").replace(/peut-être/g, "peut-\xEAtre").replace(/\baujourd'hui\b/gi, "aujourd'hui").replace(/\s+([,.!?;:])/g, "$1").replace(/\s+/g, " ").trim();
+  return s;
+}
+function antiSlopIssues(input, opts = {}) {
+  const s = String(input ?? "");
+  const issues = [];
+  if (/[—–]/.test(s)) issues.push("tiret cadratin ou demi-cadratin (R-02)");
+  if (/--/.test(s)) issues.push("double trait d'union");
+  if (/["“”«»]/.test(s)) issues.push("guillemets dans le texte");
+  const banned = [
+    /\b(?:à retenir|le point cl[eé]|ce qui compte|ce passage dit tout|c'est la phrase [àa] garder)\b/i,
+    /\b(?:enregistre ce (?:clip|reel)|partage-le [àa] quelqu'un|abonne-toi|regarde la vid[eé]o compl[eè]te|la conclusion r[eé]sume tout)\b/i,
+    /\b(?:lien en bio|commente|dis-moi en commentaire|dites-moi en commentaire)\b/i,
+    /\b(?:dans un monde o[uù]|voici pourquoi|il faut absolument|il est important de noter|en r[eé]sum[eé]|en conclusion|game[- ]?changer|r[eé]volutionnaire|change la donne|lib[eè]re tout ton potentiel)\b/i,
+    /\bce n'est pas (?:juste|seulement|qu'un)\b/i,
+    /\b(?:in a world where|it'?s not just|game[- ]?changer|unlock your potential|in summary|in conclusion|dive right in)\b/i,
+    /\b(?:honn[eê]tement|en vrai|écoute)\s*[?!,]/i,
+    /\b(?:le r[eé]sultat|le pire|le meilleur)\s*\?/i,
+    /\b(?:tu savais que|et si je te disais|savez-vous que)\b/i,
+    /\b(?:j'esp[eè]re que|n'h[eé]site pas|fais-moi savoir)\b/i
+  ];
+  for (const re of banned) if (re.test(s)) issues.push(`formule IA ou CTA clich\xE9 : ${String(re).slice(0, 60)}`);
+  if ((s.match(/!/g) || []).length > (opts.allowExclamation ? 2 : 1)) issues.push("trop de points d'exclamation");
+  const caps = s.match(/\b[A-ZÀ-Ý]{4,}\b/g) || [];
+  if (caps.length > 0) issues.push(`mot en majuscules : ${caps[0]}`);
+  const tags = Array.isArray(opts.hashtags) ? opts.hashtags : [];
+  const generic = /^#(viral|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|follow|like|pourtoi|vues)$/i;
+  if (tags.some((h) => generic.test(String(h)))) issues.push("hashtag g\xE9n\xE9rique interdit");
+  return issues;
+}
 function stripSpokenFillers(input) {
-  let s = String(input ?? "");
+  let s = repairTranscriptText(input);
   s = s.replace(/(^|[\s,;.!?])(?:euh+|heu+|hum+|hmm+|bah|ben)(?=[\s,;.!?]|$)/gi, "$1");
   s = s.replace(/\bgenre\s+(?=[\wàâäéèêëîïôöùûüç])/gi, "");
   s = s.replace(/\b(?:tu vois|vous voyez|en fait)\b[,\s]*/gi, "");
@@ -904,17 +959,18 @@ function polishProse(input, max = 240) {
   }
   return s;
 }
-var GENERIC_TAG = /^#(viral|fyp|foryou|pourtoi|tiktok|reels|shorts|explore|trending|vues|follow|like|instagram|youtube)$/i;
+var GENERIC_TAG = /^#(viral|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|vues|follow|like)$/i;
 function cleanTopicHashtags(list2, max = 5) {
   const out = [];
   const add = (raw) => {
     const t = raw.trim().replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
     if (!t || t.length > 28) return;
     const tag = `#${t}`;
+    if (GENERIC_TAG.test(tag)) return;
     if (!out.some((x) => x.toLowerCase() === tag.toLowerCase())) out.push(tag);
   };
   const items = Array.isArray(list2) ? list2 : typeof list2 === "string" ? list2.split(/[\s,]+/) : [];
-  for (const item of items) if (typeof item === "string" && !GENERIC_TAG.test(`#${item.replace(/^#+/, "")}`)) add(item);
+  for (const item of items) if (typeof item === "string") add(item);
   return out.slice(0, max);
 }
 
@@ -1011,11 +1067,6 @@ var LANG_NAMES = {
   ko: "Korean",
   zh: "Chinese"
 };
-var PLATFORM_HASHTAGS = {
-  tiktok: ["#pourtoi", "#fyp", "#tiktok"],
-  reels: ["#reels", "#instagram", "#viral"],
-  shorts: ["#shorts", "#youtube", "#viral"]
-};
 var PLATFORM_GUIDE = {
   tiktok: "TikTok: caption tr\xE8s courte (1 \xE0 2 lignes), ton parl\xE9 et direct, 3 \xE0 5 hashtags pr\xE9cis li\xE9s au sujet.",
   reels: "Instagram Reels: caption a\xE9r\xE9e (2 lignes courtes), promesse concr\xE8te, 3 \xE0 5 hashtags pr\xE9cis.",
@@ -1091,7 +1142,7 @@ PACKAGING RULES (writing quality is graded strictly):
 - title: strongest concrete idea or promise, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie. It must be different from the hook (reformulate, do not copy it) and contain a precise word or number from the clip.
 - caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Start with the strongest idea, end on the clip's payoff or punchline (never on a generic CTA like "lien en bio", "abonne-toi", "commente"). Do not include hashtags in caption (they are listed separately).
 - description: 1 to 2 sentences adding useful context or the concrete lesson (120 to 220 characters).
-- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. No generic filler like #viral or #fyp unless the campaign brief requires it.
+- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. Never use #viral, #virales, #fyp, #pourtoi, #tiktok, #reels, #shorts or other platform filler.
 - Do NOT write a quote field.
 - scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak. Favor funny, human, conversational moments over dry useful ones when both are complete.
 - reason: one short concrete sentence ${langName(ctx.language)} explaining why this clip can perform, tied to what happens in the clip (no generic "moment fort").
@@ -1175,7 +1226,7 @@ ${lines}`;
   const arr = Array.isArray(obj?.clips) ? obj.clips : Array.isArray(parsed) ? parsed : [];
   return arr.filter((c) => c && typeof c === "object");
 }
-function hashFromText(title, platform) {
+function hashFromText(title, _platform) {
   const stop = /* @__PURE__ */ new Set([
     "the",
     "and",
@@ -1256,8 +1307,8 @@ function hashFromText(title, platform) {
     "clips"
   ]);
   const words = title.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 4 && !stop.has(w));
-  const uniq = Array.from(new Set(words)).slice(0, 2);
-  return [...PLATFORM_HASHTAGS[platform], ...uniq.map((w) => `#${w}`)].slice(0, 5);
+  const uniq = Array.from(new Set(words)).slice(0, 5);
+  return uniq.map((w) => `#${w}`);
 }
 function cleanLlmHashtags(input, fallbackSeed, platform) {
   const topic = cleanTopicHashtags(input, 5);
@@ -1492,10 +1543,13 @@ function titleScore(sentence, hookSrc) {
   if (WEAK_START_RE.test(t)) score -= 4;
   return score;
 }
+var LOW_VALUE_OPENING_RE = /^(?:oui|non|ok|voil[àa]|exactement|d'accord|bah|ben|l[àa],?\s+voil[àa]|c'est [çc]a)\b/i;
 function extractLabels(slice, startSec) {
   const complete = slice.filter((x) => x.kind !== "fragment");
   const near = complete.filter((x) => x.s >= startSec - 0.05 && x.s < startSec + 16);
-  const pool = (near.length ? near : complete).map((x) => formatSentence(stripSpokenFillers(x.text))).filter((t) => t.length >= 8);
+  const cleaned = (near.length ? near : complete).map((x) => formatSentence(stripSpokenFillers(repairTranscriptText(x.text)))).filter((t) => t.length >= 8);
+  const valuable = cleaned.filter((t) => !LOW_VALUE_OPENING_RE.test(t));
+  const pool = valuable.length ? valuable : cleaned;
   if (!pool.length) return null;
   const words = (t) => t.split(/\s+/).filter(Boolean).length;
   const usable = pool.filter((t) => t.length >= 12 && words(t) >= 3);
@@ -5420,121 +5474,326 @@ async function runAgentChat(env, body, campaigns) {
   return lateMemory ? { ...baseResponse, memory: lateMemory } : baseResponse;
 }
 
-// src/worker/copy.ts
+// src/worker/copyos.ts
+var LLM_PRIMARY2 = "@cf/openai/gpt-oss-120b";
+var LLM_FALLBACK2 = "@cf/meta/llama-3.1-8b-instruct";
 var STOPWORDS = new Set(
-  "le la les un une des du de d au aux a et ou mais donc or ni car que qui quoi dont ou que je tu il elle on nous vous ils elles me te se ce cet cette ces mon ma mes ton ta tes son sa ses notre nos votre vos leur leurs y en est sont etait etaient ai as a avons avez ont suis es sommes etes pas plus moins tres bien fait faire fais font dit dire dis avec sans pour par sur sous dans entre vers chez comme si tout tous toute toutes autre autres meme aussi alors quand comment pourquoi parce ceci cela ca lui eux je j t n l s c qu c est c'est the to and of in is it that this for you on with as be are was were mais alors voila vraiment juste genre truc chose choses".split(/\s+/)
+  "le la les un une des du de d au aux a et ou mais donc or ni car que qui quoi dont ou je tu il elle on nous vous ils elles me te se ce cet cette ces mon ma mes ton ta tes son sa ses notre nos votre vos leur leurs y en est sont etait etaient ai as a avons avez ont suis es sommes etes pas plus moins tres bien fait faire fais font dit dire dis avec sans pour par sur sous dans entre vers chez comme si tout tous toute toutes autre autres meme aussi alors quand comment pourquoi parce ceci cela ca lui eux je j t n l s c qu c'est the to and of in is it that this for you on with as be are was were mais alors voila vraiment juste genre truc chose choses oui non ok voila voil\xE0 la les des un une du au aux en y a est c'est j'ai t'as n'est qu'on peut doit faut va vas ont sont avec sans pour".split(/\s+/)
 );
+var GENERIC_TAGS = /^#(viral|virales|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|vues|follow|like)$/i;
 function norm3(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
-function cleanText2(s) {
-  return normalizeFrSpacing(stripAiTells(String(s || "").replace(/^[\s\-–—•»"“']+/g, "")));
+function keyOf(s) {
+  return norm3(s).replace(/[^a-z0-9]+/g, " ").trim();
 }
-function splitSentences(text) {
-  return cleanText2(text).split(/(?<=[.!?…])\s+|\n+/).map((s) => s.trim()).filter((s) => s.length >= 12);
-}
-function capitalize(s) {
-  const t = cleanText2(s);
+function cap(s) {
+  const t = String(s || "").trim();
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
 }
-function truncateSmart(text, max) {
-  const s = cleanText2(text);
-  if (s.length <= max) return s;
-  const cut = s.slice(0, max - 1);
-  const at = cut.lastIndexOf(" ");
-  return `${(at > max * 0.6 ? cut.slice(0, at) : cut).replace(/[\s,.;:!?-]+$/g, "")}\u2026`;
-}
-function extractKeywords(text, max = 6) {
+function extractKeywords(text, max = 8) {
   const counts = /* @__PURE__ */ new Map();
-  for (const raw of norm3(text).split(/[^a-z0-9']+/)) {
+  for (const raw of norm3(repairTranscriptText(text)).split(/[^a-z0-9']+/)) {
     const w = raw.replace(/^'+|'+$/g, "");
     if (w.length < 4 || STOPWORDS.has(w)) continue;
     counts.set(w, (counts.get(w) || 0) + 1);
   }
   return [...counts.entries()].sort((a, b) => b[1] - a[1] || b[0].length - a[0].length).slice(0, max).map(([w]) => w);
 }
-function hashtag(word) {
-  const w = norm3(word).replace(/[^a-z0-9]/g, "");
-  return w.length >= 3 ? `#${w}` : "";
+function truncateClause(text, max) {
+  const s = normalizeFrSpacing(text).trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max);
+  const clauseEnd = Math.max(cut.lastIndexOf("."), cut.lastIndexOf("!"), cut.lastIndexOf("?"), cut.lastIndexOf(","), cut.lastIndexOf(";"));
+  if (clauseEnd >= max * 0.45) return cut.slice(0, clauseEnd).replace(/[,;:\s.]+$/g, "").trim();
+  const sp = cut.lastIndexOf(" ");
+  return (sp > max * 0.55 ? cut.slice(0, sp) : cut).replace(/[,;:\s.]+$/g, "").trim();
 }
-var PLATFORM_TAGS = {
-  tiktok: ["#fyp", "#pourtoi", "#tiktokfrance"],
-  reels: ["#reels", "#reelsfrance", "#instagram"],
-  shorts: ["#shorts", "#youtubeshorts", "#youtube"]
-};
-var PLATFORM_CTA = {
-  tiktok: [
-    "Enregistre ce clip pour le revoir quand tu en auras besoin.",
-    "La fin vaut l'attente. Regarde jusqu'au bout.",
-    "Partage-le \xE0 quelqu'un qui vit exactement \xE7a."
-  ],
-  reels: [
-    "Enregistre ce Reel pour le revoir plus tard.",
-    "Partage-le \xE0 quelqu'un que \xE7a peut aider.",
-    "La le\xE7on est dans les derni\xE8res secondes."
-  ],
-  shorts: [
-    "Abonne-toi pour ne pas manquer la suite.",
-    "Regarde la vid\xE9o compl\xE8te sur la cha\xEEne.",
-    "La conclusion r\xE9sume tout le raisonnement."
-  ]
-};
-var HOOK_TEMPLATES = [
-  (s) => s,
-  (s) => `\xC0 retenir : ${s}`,
-  (s) => `Le point cl\xE9 : ${s}`,
-  (s) => `Ce qui compte : ${s}`,
-  (s) => `${s.replace(/[.!?…]+$/, "")}. C'est la phrase \xE0 garder.`
-];
-var TITLE_TEMPLATES = [
-  (s) => s,
-  (s, kw) => kw ? `${kw.charAt(0).toUpperCase() + kw.slice(1)} : ${truncateSmart(s, 52)}` : s,
-  (s) => `\xC0 retenir : ${s}`,
-  (s, kw) => kw ? `Le conseil ${kw} en une phrase : ${s}` : `Le conseil en une phrase : ${s}`,
-  (s) => `Ce passage dit tout : ${s}`,
-  (s, kw) => kw ? `${kw.charAt(0).toUpperCase() + kw.slice(1)} : ${truncateSmart(s, 52)}` : truncateSmart(s, 60)
-];
-function pickDifferent(candidates, current, str2, seed) {
-  const n = candidates.length;
-  if (!n) throw new Error("aucun candidat");
-  const start = Math.abs(Math.trunc(seed)) % n;
-  for (let i = 0; i < n; i++) {
-    const c = candidates[(start + i) % n];
-    if (norm3(str2(c)) !== norm3(current)) return c;
+function cleanChunk(raw) {
+  let s = normalizeFrSpacing(stripSpokenFillers(stripAiTells(repairTranscriptText(raw))));
+  s = s.replace(/^[,;:\s\-]+/, "").replace(/[,;:\s\-]+$/, "").trim();
+  if (!s) return "";
+  if (s.split(/\s+/).length < 3) return "";
+  return formatSentence(s);
+}
+function transcriptText(transcript) {
+  if (!transcript) return "";
+  if (typeof transcript === "string") return transcript;
+  if (!Array.isArray(transcript)) return "";
+  return transcript.map((u) => u && typeof u.text === "string" ? u.text : "").filter(Boolean).join(" ");
+}
+function splitSentences(text) {
+  const repaired = repairTranscriptText(text);
+  const rough = repaired.split(/(?<=[.!?…])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
+  const out = [];
+  for (const part of rough) {
+    if (part.length <= 150) {
+      out.push(part);
+      continue;
+    }
+    const pieces = part.split(/\s+(?=(?:mais|donc|du coup|sauf que|parce que|après|ensuite|quand|si|alors|pourtant|en fait)\s+)/i).map((x) => x.trim()).filter(Boolean);
+    if (pieces.length > 1) out.push(...pieces);
+    else out.push(part);
   }
-  return candidates[start];
+  return out.map(cleanChunk).filter(Boolean);
 }
-function recopyClip({ clip, project, round: round3 }) {
-  const all = splitSentences(clip.quote || clip.description || clip.hook || clip.title);
-  const complete = all.filter((s) => classifyOpening(s) !== "fragment");
-  const sentences = complete.length ? complete : all;
-  const base = formatSentence(sentences[0] || cleanText2(clip.quote || clip.title) || "Le moment fort de la vid\xE9o.");
-  const second = sentences[1] ? formatSentence(sentences[1]) : "";
-  const keywords = extractKeywords(`${clip.quote || ""} ${clip.title || ""} ${clip.description || ""}`);
-  const topKw = keywords[0] || "";
-  const rawHooks = HOOK_TEMPLATES.map((fn) => capitalize(fn(truncateSmart(base, 110))));
-  const hook = pickDifferent(rawHooks, clip.hook, (x) => x, round3 + clip.idx);
-  const rawTitles = TITLE_TEMPLATES.map((fn) => capitalize(truncateSmart(fn(truncateSmart(base, 64), topKw), 90)));
-  const title = pickDifferent(rawTitles, clip.title, (x) => x, round3 + clip.idx * 3 + 1);
-  const ctas = PLATFORM_CTA[project.platform] || PLATFORM_CTA.tiktok;
-  const cta = ctas[Math.abs(round3 + clip.idx) % ctas.length];
-  const descriptionCore = capitalize(second ? truncateSmart(second, 160) : truncateSmart(base, 160));
-  const description = cleanText2(`${descriptionCore}${/[.!?…]$/.test(descriptionCore) ? "" : "."} ${cta}`);
-  const tags = [];
-  const push = (t) => {
-    const clean2 = t.trim().toLowerCase();
-    if (clean2.length > 2 && !tags.includes(clean2) && tags.length < 10) tags.push(clean2);
+function scoreSentence(s, index) {
+  const t = s.toLowerCase();
+  let score = 0;
+  if (/\d/.test(t)) score += 6;
+  if (/%|euros?|dollars?|€|\$/.test(t)) score += 4;
+  if (/(?:cpm|roas|panier|conversion|commandes?|visites?|clients?|ventes?|budget|publicit|pub|ads?|produit|marge|chiffre d'affaires|bénéfice)/.test(t)) score += 4;
+  if (/(?:mais|sauf que|pourtant|alors que|parce que|donc)/.test(t)) score += 1;
+  if (/(?:erreur|probl[eè]me|solution|objectif|jamais|toujours|premi[eè]re|derni[eè]re|secret|pi[eè]ge|palier|test)/.test(t)) score += 2;
+  const n = s.length;
+  if (n >= 22 && n <= 70) score += 4;
+  else if (n < 14) score -= 4;
+  else if (n > 120) score -= 4;
+  else if (n > 70) score -= 1;
+  if (/^(?:oui|non|ok|voil[àa]|exactement|donc|mais|et|apr[eè]s|ensuite|du coup|l[àa])\b/i.test(s)) score -= 5;
+  if (/\b(?:voil[àa]|tu vois|vous voyez|en fait|genre|truc|machin|quoi|bon|c'est-à-dire)\b/i.test(s)) score -= 2;
+  if (/\?\s*$/.test(s)) score += 1;
+  if (/^(?:est-ce que|qu'est-ce|pourquoi|comment)\b/i.test(s) && !/\d/.test(s)) score -= 2;
+  const opening = classifyOpening(s);
+  if (opening === "fragment") score -= 12;
+  else if (opening === "weak") score -= 2;
+  score += Math.max(0, 1.5 - index * 0.1);
+  return score;
+}
+function reliableText(input) {
+  const parts = [];
+  if (input.clip.quote) parts.push(input.clip.quote);
+  const tr = transcriptText(input.transcript);
+  if (tr) parts.push(tr);
+  if (!parts.length) {
+    parts.push(input.clip.description || "", input.clip.hook || "", input.clip.title || "");
+  }
+  return parts.filter(Boolean).join(" ");
+}
+function buildHashtags(keywords, extraText, fallbackTags = []) {
+  const raw = [...fallbackTags, ...keywords.map((k) => `#${norm3(k).replace(/[^a-z0-9]/g, "")}`)];
+  const tags = cleanTopicHashtags(raw, 5).filter((t) => !GENERIC_TAGS.test(t));
+  if (tags.length < 3) {
+    for (const w of norm3(extraText).split(/[^a-z0-9]+/)) {
+      if (w.length < 4 || STOPWORDS.has(w)) continue;
+      const t = `#${w}`;
+      if (GENERIC_TAGS.test(t)) continue;
+      if (!tags.some((x) => x.toLowerCase() === t)) tags.push(t);
+      if (tags.length >= 4) break;
+    }
+  }
+  return tags.slice(0, 5);
+}
+function titleVariants(sentences, hook, keywords) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set([keyOf(hook)]);
+  const push = (raw) => {
+    const t = polishTitle(raw, 60);
+    const k = keyOf(t);
+    if (!t || !k || seen.has(k)) return;
+    seen.add(k);
+    out.push(t);
   };
-  const rotatedExisting = clip.hashtags.length ? [...clip.hashtags.slice(Math.abs(round3) % clip.hashtags.length), ...clip.hashtags.slice(0, Math.abs(round3) % clip.hashtags.length)] : [];
-  rotatedExisting.forEach(push);
-  for (const kw of keywords.slice(0, 3)) push(hashtag(kw));
-  for (const t of PLATFORM_TAGS[project.platform] || PLATFORM_TAGS.tiktok) push(t);
-  const caption = truncateSmart(`${hook}
+  for (const s of sentences) push(s);
+  if (out.length < 2 && keywords.length >= 2) {
+    push(`${cap(keywords[0])} et ${keywords[1]}`);
+  }
+  if (!out.length && keywords.length) push(cap(keywords.slice(0, 3).join(" ")));
+  return out;
+}
+function buildDescription(hook, title, sentences, source, keywords) {
+  const used = /* @__PURE__ */ new Set([keyOf(hook), keyOf(title)]);
+  const picked = [];
+  for (const s of sentences) {
+    if (used.has(keyOf(s))) continue;
+    if (picked.some((p) => keyOf(p) === keyOf(s))) continue;
+    picked.push(s);
+    if (picked.join(" ").length >= 110) break;
+    if (picked.length >= 2) break;
+  }
+  if (!picked.length) {
+    const alt = sentences.find((s) => keyOf(s) !== keyOf(hook)) || "";
+    if (alt) picked.push(alt);
+  }
+  if (!picked.length) {
+    const kw = keywords.slice(0, 3).join(", ");
+    if (kw) picked.push(`Le passage revient sur ${kw}.`);
+  }
+  let desc = picked.join(" ").trim();
+  if (desc.length < 70) {
+    const extra = sentences.find((s) => !used.has(keyOf(s)) && !picked.some((p) => keyOf(p) === keyOf(s)));
+    if (extra) desc = `${desc} ${extra}`.trim();
+  }
+  desc = stripAiTells(desc);
+  if (!desc) desc = stripAiTells(source).slice(0, 180);
+  return polishProse(desc, 230);
+}
+function copyosExtractCopy(input) {
+  const source = reliableText(input);
+  const sentences = splitSentences(source);
+  if (!sentences.length) {
+    const fallbackTitle2 = polishTitle(input.clip.title || "Moment fort", 60) || "Moment fort";
+    const rawHook = polishHook(input.clip.hook || fallbackTitle2);
+    const hook2 = rawHook || `${fallbackTitle2}.`;
+    const keywords2 = extractKeywords(`${fallbackTitle2} ${input.clip.description || ""}`);
+    const hashtags2 = buildHashtags(keywords2, `${fallbackTitle2} ${input.clip.description || ""}`, input.clip.hashtags || []);
+    const description2 = polishProse(stripAiTells(input.clip.description || input.clip.caption || hook2), 230) || hook2;
+    return {
+      title: fallbackTitle2 === hook2 ? polishTitle(description2, 60) || fallbackTitle2 : fallbackTitle2,
+      hook: hook2,
+      description: description2,
+      caption: `${hook2} ${description2}
 
-${description}
+${hashtags2.join(" ")}`.trim(),
+      hashtags: hashtags2,
+      reason: "Phrase concrete et lisible des le debut.",
+      agent: "copyos",
+      mode: "local"
+    };
+  }
+  const ranked = sentences.map((s, i) => ({ s, i, score: scoreSentence(s, i) })).sort((a, b) => b.score - a.score || a.i - b.i);
+  const hookSentence = ranked[0].s;
+  let hook = polishHook(hookSentence, 60);
+  if (hook.length > 61) hook = polishHook(truncateClause(hookSentence, 60), 60);
+  if (!hook) hook = `${polishTitle(hookSentence, 58)}.`;
+  const ordered = sentences;
+  const titles = titleVariants(
+    ordered.filter((s) => keyOf(s) !== keyOf(hookSentence)),
+    hookSentence,
+    extractKeywords(`${source} ${input.clip.title || ""}`)
+  );
+  const fallbackTitle = polishTitle(hookSentence.replace(/[.!?…]+$/g, ""), 60);
+  let title = fallbackTitle;
+  if (titles.length) {
+    const idx = (Math.abs(Math.trunc(input.round)) + Math.max(0, input.clip.idx || 0)) % Math.min(2, titles.length);
+    title = titles[idx];
+  }
+  if (!title || keyOf(title) === keyOf(hook)) {
+    title = titles.find((t) => keyOf(t) !== keyOf(hook)) || fallbackTitle;
+  }
+  if (!title) title = polishTitle(input.clip.title || "Moment fort", 60) || "Moment fort";
+  const keywords = extractKeywords(`${source} ${title} ${input.clip.title || ""}`);
+  const description = buildDescription(hook, title, sentences, source, keywords);
+  const hashtags = buildHashtags(keywords, `${source} ${title}`, input.clip.hashtags || []);
+  const reason = /\d/.test(hookSentence) || /%|euros?|dollars?/i.test(hookSentence) ? "Le chiffre ouvre le clip et pose le sujet sans detour." : "La phrase de depart est complete, concrete et donne envie de connaitre la suite.";
+  const captionText = stripAiTells(`${hook} ${description}`).replace(/\s+/g, " ").trim();
+  const caption = `${captionText}
 
-${tags.join(" ")}`, 2e3);
-  return { title, hook, description, caption: cleanText2(caption).replace(/ /g, " "), hashtags: tags };
+${hashtags.join(" ")}`.trim();
+  return {
+    title,
+    hook,
+    description,
+    caption,
+    hashtags,
+    reason: reason.length > 140 ? reason.slice(0, 137).trimEnd() + "." : reason,
+    agent: "copyos",
+    mode: "local"
+  };
+}
+function copyosSystemPrompt(project) {
+  return `You are Copyos, the anti-slop copywriting agent of CLIP & GO.
+${ANTI_SLOP_COPY_RULES}
+
+Output language: ${project.language && project.language !== "auto" ? project.language : "the language of the transcript"}.
+Target platform: ${project.platform}. You write the hook, title, description, caption and hashtags for one short clip.
+Return ONLY one valid JSON object with exactly these keys: title, hook, description, caption, hashtags, reason.
+hashtags is an array of 3 to 5 lowercase hashtags starting with #, specific to the clip topic, never generic.
+Use only facts present in the transcript excerpt. If a number is not in the excerpt, do not write it.
+Do not quote the transcript with quotation marks. Do not add a CTA. No em dash.`;
+}
+function copyosUserPrompt(input) {
+  const tr = transcriptText(input.transcript).slice(0, 6e3);
+  const source = reliableText(input).slice(0, 3e3);
+  return `Clip index: ${input.clip.idx}
+Passage (transcription brute, a nettoyer sans inventer):
+${source || "(vide)"}
+
+Contexte \xE9largi du projet (extrait):
+${tr || "(pas de transcription disponible)"}
+
+Ancien copy (a ne pas recopier):
+title: ${input.clip.title || ""}
+hook: ${input.clip.hook || ""}
+description: ${input.clip.description || ""}
+
+Ecris un nouveau copy anti-slop en JSON.`;
+}
+function sanitizeLlmOutput(raw, input, fallback) {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw;
+  const title = polishTitle(String(obj.title || ""), 60);
+  const hook = polishHook(String(obj.hook || ""), 60);
+  let description = polishProse(String(obj.description || ""), 230);
+  const hashtags = buildHashtags([], "", Array.isArray(obj.hashtags) ? obj.hashtags.map(String) : []);
+  const reason = polishProse(String(obj.reason || ""), 140);
+  if (!title || !hook || !description || hashtags.length < 3) return null;
+  if (keyOf(title) === keyOf(hook)) return null;
+  const all = `${title} ${hook} ${description} ${reason}`;
+  if (antiSlopIssues(all, { hashtags }).length) return null;
+  if (description.length < 60) description = polishProse(`${description} ${fallback.description}`, 230);
+  const caption = stripAiTells(`${hook} ${description}`).replace(/\s+/g, " ").trim();
+  if (!caption) return null;
+  return {
+    title,
+    hook,
+    description,
+    caption: `${caption}
+
+${hashtags.join(" ")}`.trim(),
+    hashtags,
+    reason: reason || fallback.reason,
+    agent: "copyos",
+    mode: "llm"
+  };
+}
+async function copyosLlm(env, input, fallback) {
+  const messages = [
+    { role: "system", content: copyosSystemPrompt(input.project) },
+    { role: "user", content: copyosUserPrompt(input) }
+  ];
+  const tryParse = (text) => {
+    try {
+      return sanitizeLlmOutput(extractJson(text), input, fallback);
+    } catch {
+      return null;
+    }
+  };
+  if (env.AI) {
+    for (const model of [LLM_PRIMARY2, LLM_FALLBACK2]) {
+      try {
+        const res = await env.AI.run(model, {
+          messages,
+          max_tokens: 700,
+          temperature: 0.55
+        });
+        const text = typeof res === "string" ? res : typeof res?.response === "string" ? res.response : res?.choices?.[0]?.message?.content || "";
+        if (text) {
+          const parsed = tryParse(text);
+          if (parsed) return parsed;
+        }
+      } catch {
+      }
+    }
+  }
+  const cfg = brainConfig(env);
+  if (cfg) {
+    try {
+      const text = await completeBrainChat(cfg, messages, { maxTokens: 700, temperature: 0.55, timeoutMs: 15e3 });
+      const parsed = tryParse(text);
+      if (parsed) return parsed;
+    } catch {
+    }
+  }
+  return null;
+}
+async function copyosRewrite(env, input) {
+  const fallback = copyosExtractCopy(input);
+  if (env.AI || brainConfig(env)) {
+    const llm = await copyosLlm(env, input, fallback);
+    if (llm) return llm;
+  }
+  return fallback;
 }
 
 // src/worker/assembly.ts
@@ -5697,11 +5956,6 @@ var STYLE_HINTS2 = [
   { id: "violet", re: /\bviolet\b/ },
   { id: "comic", re: /\bcomic\b|\bbd\b/ }
 ];
-var PLATFORM_HASHTAGS2 = {
-  tiktok: ["#pourtoi", "#fyp"],
-  reels: ["#reels", "#instagram"],
-  shorts: ["#shorts", "#youtube"]
-};
 function norm4(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 }
@@ -5772,16 +6026,14 @@ function normalizeTags(raw) {
   }
   return out;
 }
-function buildHashtags(message, clip, platform) {
+function buildHashtags2(message, clip, _platform) {
   const tags = [...clip.hashtags];
   const add = (t) => {
     const clean2 = t.trim().toLowerCase();
     if (/^#[a-z0-9_]+$/.test(clean2) && !tags.includes(clean2) && tags.length < 10) tags.push(clean2);
   };
   for (const m of message.matchAll(/#([\p{L}\p{N}_]+)/gu)) add(tagify(m[1]));
-  for (const kw of extractKeywords(`${clip.title} ${clip.hook} ${clip.quote}`, 6)) add(tagify(kw));
-  for (const t of PLATFORM_HASHTAGS2[platform] || PLATFORM_HASHTAGS2.tiktok) add(t);
-  add("#viral");
+  for (const kw of extractKeywords(`${clip.title} ${clip.hook} ${clip.quote} ${clip.description}`, 10)) add(tagify(kw));
   return tags.slice(0, 10);
 }
 var EMPTY_REPLY = "Je peux modifier ce clip pour toi : \xAB titre : \u2026 \xBB, \xAB accroche plus courte \xBB, \xAB ajoute des hashtags \xBB, \xAB description : \u2026 \xBB, \xAB passe en style clean \xBB, \xAB refais le copy \xBB ou le montage : \xAB enl\xE8ve la musique \xBB, \xAB change la musique \xBB, \xAB retire le CTA \xBB, \xAB change le B-roll \xBB, \xAB coupe les silences \xBB. Tout part de la transcription, rien n'est invent\xE9.";
@@ -5850,7 +6102,7 @@ function planClipAssist(rawMessage, clip, platform = "tiktok") {
     const { def } = assign;
     if (def.field === "hashtags") {
       const tags = normalizeTags(assign.value.split(/\s+/));
-      if (!tags.length) return { reply: "Indique-moi les hashtags, par exemple : hashtags : #pourtoi #fyp #conseil", patch: {} };
+      if (!tags.length) return { reply: "Indique-moi les hashtags, par exemple : hashtags : #ecommerce #cpm #conversion", patch: {} };
       return { patch: { hashtags: tags }, reply: `J'ai mis \xE0 jour les hashtags : ${tags.join(" ")}` };
     }
     const value = cleanValue(assign.value, def.max);
@@ -5865,7 +6117,7 @@ function planClipAssist(rawMessage, clip, platform = "tiktok") {
       return { patch: { hashtags: [] }, reply: "J'ai retir\xE9 les hashtags du clip." };
     }
     if (/\b(ajoute|ajouter|plus|mets|met|propose|genere|donne|besoin|mettre)\b/.test(n)) {
-      const next = buildHashtags(message, clip, platform);
+      const next = buildHashtags2(message, clip, platform);
       const added = next.filter((t) => !clip.hashtags.includes(t));
       if (!added.length) return { reply: "Les hashtags sont d\xE9j\xE0 au complet : " + clip.hashtags.join(" "), patch: {} };
       return { patch: { hashtags: next }, reply: `J'ai ajout\xE9 : ${added.join(" ")}` };
@@ -9575,12 +9827,23 @@ app.post("/api/agent/feedback", async (c) => {
   if (!out.ok) return error("Retour invalide : indique si le clip a march\xE9 (top), moyen (ok) ou flop.", 400);
   return json({ ok: true, insights: out.insights });
 });
+app.get("/api/copyos", (c) => json({ ok: true, agent: COPYOS_AGENT }));
 app.post("/api/projects/:id/recopy", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
   if (!row) return error("Projet introuvable.", 404);
   const body = await c.req.json().catch(() => ({}));
   const project = mapProject(row);
+  let projectTranscript = null;
+  try {
+    const rawTr = typeof row.transcript === "string" ? row.transcript : null;
+    if (rawTr) {
+      const parsed = JSON.parse(rawTr);
+      if (Array.isArray(parsed)) projectTranscript = parsed;
+    }
+  } catch {
+    projectTranscript = null;
+  }
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all();
   const clips = await withClipEdits(c.env, (results || []).map((r) => mapClip(r, c.env)));
   if (!clips.length) return error("Aucun clip \xE0 r\xE9\xE9crire pour ce projet.", 409);
@@ -9588,24 +9851,31 @@ app.post("/api/projects/:id/recopy", async (c) => {
   const seed = Number.isFinite(seedNum) ? Math.floor(seedNum) : Math.floor(nowMs() / 1e3);
   const stmts = [];
   const updated = [];
-  clips.forEach((clip, i) => {
-    if (body.clipId && clip.id !== body.clipId) return;
-    const copy = recopyClip({ clip, project, round: seed + i });
+  const targets = clips.filter((clip) => !body.clipId || clip.id === body.clipId);
+  if (!targets.length) return error("Clip introuvable dans ce projet.", 404);
+  for (let i = 0; i < targets.length; i++) {
+    const clip = targets[i];
+    const copy = await copyosRewrite(c.env, {
+      clip: { ...clip, startSec: clip.startSec, endSec: clip.endSec },
+      project: { platform: project.platform, language: project.language, title: project.title },
+      round: seed + i,
+      transcript: projectTranscript
+    });
     stmts.push(
-      c.env.DB.prepare("UPDATE clips SET title = ?, hook = ?, description = ?, caption = ?, hashtags = ? WHERE id = ?").bind(
+      c.env.DB.prepare("UPDATE clips SET title = ?, hook = ?, description = ?, caption = ?, hashtags = ?, reason = ? WHERE id = ?").bind(
         copy.title,
         copy.hook,
         copy.description,
         copy.caption,
         JSON.stringify(copy.hashtags),
+        copy.reason,
         clip.id
       )
     );
-    updated.push({ ...clip, ...copy });
-  });
-  if (!stmts.length) return error("Clip introuvable dans ce projet.", 404);
+    updated.push({ ...clip, title: copy.title, hook: copy.hook, description: copy.description, caption: copy.caption, hashtags: copy.hashtags, reason: copy.reason });
+  }
   await c.env.DB.batch(stmts);
-  return json({ ok: true, clips: updated, updated: updated.length });
+  return json({ ok: true, agent: COPYOS_AGENT, clips: updated, updated: updated.length });
 });
 app.delete("/api/projects/:id", async (c) => {
   const id = c.req.param("id");

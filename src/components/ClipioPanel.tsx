@@ -139,7 +139,7 @@ export default function ClipioPanel({
         const fresh = r.clips.find((c) => c.id === clip.id) || r.clips[0];
         if (fresh) {
           onUpdated({ ...clip, ...fresh });
-          push("assistant", "C'est fait : nouveau titre, nouvelle accroche, nouvelle légende et nouveaux hashtags.", "ok");
+          push("assistant", "Copyos a réécrit le titre, l'accroche, la légende et les hashtags.", "ok");
         }
       }
     } catch (e) {

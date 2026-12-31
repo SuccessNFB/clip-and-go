@@ -130,7 +130,9 @@ try {
     assert.ok(a.title.length > 0 && a.title.length <= 95, `titre ${a.title.length}`);
     assert.ok(a.hook.length > 0);
     assert.ok(a.hashtags.length >= 3, "hashtags");
-    assert.ok(a.hashtags.includes("#fyp"));
+    assert.ok(a.hashtags.every((h) => !/^#(fyp|pourtoi|viral|virales|tiktok|reels|shorts)$/i.test(h)), "aucun hashtag générique (anti-slop)");
+    assert.ok(!/[—–]/.test(`${a.title} ${a.hook} ${a.description} ${a.caption}`), "aucun tiret cadratin");
+    assert.ok(!/à retenir|le point clé|ce qui compte/i.test(`${a.title} ${a.hook} ${a.caption}`), "aucun gabarit");
     assert.ok(a.caption.length <= 2000);
     assert.notEqual(a.title, clip.title);
     assert.ok(b.title !== a.title || b.hook !== a.hook, "le second passage change le copy");

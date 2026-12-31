@@ -521,7 +521,7 @@ export default function SessionPage() {
       setClips(res.clips);
       setCopyFlash(true);
       window.setTimeout(() => setCopyFlash(false), 1900);
-      toast("Clipio a réécrit le copy des clips ✨", "success");
+      toast("Copyos a réécrit le copy des clips", "success");
     } catch (e) {
       toast(errMessage(e), "error");
     } finally {
@@ -635,14 +635,14 @@ export default function SessionPage() {
             }
             tips={
               done
-                ? ["« Refaire le copy » réécrit titres, accroches et légendes.", "Modifie tes vidéos de référence dans le brief du projet pour changer de montage.", "Les clips sont aussi rangés dans la Bibliothèque."]
+                ? ["Copyos réécrit titres, accroches et légendes avec les règles anti-slop.", "Modifie tes vidéos de référence dans le brief du projet pour changer de montage.", "Les clips sont aussi rangés dans la Bibliothèque."]
                 : ["La transcription se fait localement (Whisper).", "Les meilleurs moments sont classés avec les données de performance 2026.", "Chaque clip sort en 4K (2160×3840)."]
             }
             actions={
               done
                 ? [
                     { label: "Vidéos de référence", hint: "Modifier le brief et les vidéos de référence", href: `/studio/campaigns/${campaign?.campaign.id || ""}`, icon: <Palette size={15} /> },
-                    { label: "Refaire le copy", hint: "Nouveaux titres, accroches et légendes", onClick: () => void recopy(), icon: <RefreshCw size={15} /> },
+                    { label: "Copyos : refaire le copy", hint: "Nouveaux titres, accroches et légendes anti-slop", onClick: () => void recopy(), icon: <RefreshCw size={15} /> },
                     { label: "Ouvrir la bibliothèque", hint: "Tous les clips rangés par projet", href: "/studio/library" },
                   ]
                 : [
@@ -737,7 +737,7 @@ export default function SessionPage() {
                       </Link>
                     )}
                     <button type="button" className="btn btn-outline btn-sm" onClick={recopy} disabled={recopying}>
-                      {recopying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Refaire le copy
+                      {recopying ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Copyos : refaire le copy
                     </button>
                   </div>
                   {stylesPanel}

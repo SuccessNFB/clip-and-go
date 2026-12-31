@@ -98,6 +98,9 @@ await check("copyRules retire les tics IA (tirets cadratins, formules creuses) e
   assert.ok(!title.endsWith("."), "pas de point final dans un titre");
   assert.equal(RULES.stripSpokenFillers("euh bah le vrai sujet"), "le vrai sujet");
   assert.equal(RULES.stripAiTells("Un vrai — truc").includes("—"), false);
+  assert.deepEqual(RULES.cleanTopicHashtags(["#fyp", "#pourtoi", "#tiktok", "#cpm", "#conversion"]), ["#cpm", "#conversion"]);
+  assert.ok(RULES.antiSlopIssues("Voici pourquoi il faut absolument changer.").length > 0);
+  assert.equal(RULES.antiSlopIssues("Le CPM monte à 40 dollars sur ce marché.", { hashtags: ["#cpm", "#publicite"] }).length, 0);
 });
 
 await check("copy.ts : titres extractifs différents, sans citation inventée, hashtags propres", () => {
@@ -125,6 +128,29 @@ await check("copy.ts : titres extractifs différents, sans citation inventée, h
     assert.ok(out.title.includes("La discipline") || out.hook.length > 0, "titre ou accroche extractif");
   }
   assert.ok(seen.size >= 2, "les variantes changent le titre");
+});
+
+await check("Copyos : copy extractif anti-slop, sans gabarit, CTA ni hashtag générique", () => {
+  const out = COPY.recopyClip({
+    clip: {
+      idx: 3,
+      title: "Le secret des vidéos virales",
+      hook: "« Tu dois accrocher dès la première seconde »",
+      caption: "old",
+      description: "Accroche immédiate.",
+      quote: "Tu dois accrocher dès la première seconde. Sinon personne ne reste regarder ta vidéo. C'est la règle numéro un des vidéos virales.",
+      hashtags: ["#viral", "#astuce"],
+      score: 80,
+    },
+    project: { platform: "tiktok", language: "fr" },
+    round: 7,
+  });
+  assert.ok(out.title.length > 0 && out.title.length <= 60);
+  assert.ok(out.hook.length > 0 && out.hook.length <= 60);
+  assert.ok(out.hashtags.length >= 3 && out.hashtags.length <= 5);
+  assert.ok(!out.hashtags.some((h) => /^#(fyp|pourtoi|viral|virales|tiktok|reels|shorts)$/i.test(h)));
+  assert.ok(!/à retenir|le point clé|ce qui compte|enregistre ce clip|abonne-toi/i.test(`${out.title} ${out.hook} ${out.caption}`));
+  assert.equal(RULES.antiSlopIssues(`${out.title} ${out.hook} ${out.description}`, { hashtags: out.hashtags }).length, 0);
 });
 
 // ---------------------------------------------------------------------------

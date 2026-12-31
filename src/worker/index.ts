@@ -30,7 +30,7 @@ import { buildAgentPlan } from "./agent";
 import { runAgentChat, runAgentStream } from "./agentChat";
 import { clearAgentMemory, getAgentMemory } from "./memory";
 import { getAgentInsights, insightsText, recordAgentFeedback, recordAgentLaunch } from "./learning";
-import { recopyClip } from "./copy";
+import { COPYOS_AGENT, copyosRewrite } from "./copyos";
 import { buildProjectAssembly } from "./assembly";
 import { planClipAssist } from "./assist";
 import { sendClipToTelegram } from "./telegram";
@@ -512,13 +512,26 @@ app.post("/api/agent/feedback", async (c) => {
   return json({ ok: true, insights: out.insights });
 });
 
-// Agent Clipio : refait le copy (titre, accroche, description, légende, hashtags) des clips d'un projet.
+// Agent Copyos : réécrit le copy (titre, accroche, description, légende, hashtags) anti-slop
+// des clips d'un projet. Utilise le modèle configuré s'il existe, sinon le moteur extractif local.
+app.get("/api/copyos", (c) => json({ ok: true, agent: COPYOS_AGENT }));
+
 app.post("/api/projects/:id/recopy", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first<Row>();
   if (!row) return error("Projet introuvable.", 404);
   const body = (await c.req.json().catch(() => ({}))) as { clipId?: string; seed?: number | string };
   const project = mapProject(row);
+  let projectTranscript: Utterance[] | null = null;
+  try {
+    const rawTr = typeof row.transcript === "string" ? row.transcript : null;
+    if (rawTr) {
+      const parsed = JSON.parse(rawTr);
+      if (Array.isArray(parsed)) projectTranscript = parsed as Utterance[];
+    }
+  } catch {
+    projectTranscript = null;
+  }
   const { results } = await c.env.DB.prepare("SELECT * FROM clips WHERE project_id = ? ORDER BY idx ASC").bind(id).all<Row>();
   const clips = await withClipEdits(c.env, (results || []).map((r) => mapClip(r, c.env)));
   if (!clips.length) return error("Aucun clip à réécrire pour ce projet.", 409);
@@ -526,24 +539,31 @@ app.post("/api/projects/:id/recopy", async (c) => {
   const seed = Number.isFinite(seedNum) ? Math.floor(seedNum) : Math.floor(nowMs() / 1000);
   const stmts: D1Prepared[] = [];
   const updated: Clip[] = [];
-  clips.forEach((clip, i) => {
-    if (body.clipId && clip.id !== body.clipId) return;
-    const copy = recopyClip({ clip, project, round: seed + i });
+  const targets = clips.filter((clip) => !body.clipId || clip.id === body.clipId);
+  if (!targets.length) return error("Clip introuvable dans ce projet.", 404);
+  for (let i = 0; i < targets.length; i++) {
+    const clip = targets[i];
+    const copy = await copyosRewrite(c.env, {
+      clip: { ...clip, startSec: clip.startSec, endSec: clip.endSec },
+      project: { platform: project.platform, language: project.language, title: project.title },
+      round: seed + i,
+      transcript: projectTranscript,
+    });
     stmts.push(
-      c.env.DB.prepare("UPDATE clips SET title = ?, hook = ?, description = ?, caption = ?, hashtags = ? WHERE id = ?").bind(
+      c.env.DB.prepare("UPDATE clips SET title = ?, hook = ?, description = ?, caption = ?, hashtags = ?, reason = ? WHERE id = ?").bind(
         copy.title,
         copy.hook,
         copy.description,
         copy.caption,
         JSON.stringify(copy.hashtags),
+        copy.reason,
         clip.id,
       ),
     );
-    updated.push({ ...clip, ...copy });
-  });
-  if (!stmts.length) return error("Clip introuvable dans ce projet.", 404);
+    updated.push({ ...clip, title: copy.title, hook: copy.hook, description: copy.description, caption: copy.caption, hashtags: copy.hashtags, reason: copy.reason });
+  }
   await c.env.DB.batch(stmts);
-  return json({ ok: true, clips: updated, updated: updated.length });
+  return json({ ok: true, agent: COPYOS_AGENT, clips: updated, updated: updated.length });
 });
 
 app.delete("/api/projects/:id", async (c) => {

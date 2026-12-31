@@ -10,7 +10,7 @@
 import type { ClipScores, PlatformId, Utterance, Word } from "../shared/types";
 import { clamp, extractJson, round, toBase64 } from "./util";
 import { buildSentencesFromUtterances, buildSentencesFromWords, clipSentence, formatSentence, normalizeFrSpacing, type Sentence } from "./sentences";
-import { ANTI_SLOP_COPY_RULES, cleanTopicHashtags, polishHook, polishProse, polishTitle, stripAiTells, stripSpokenFillers } from "./copyRules";
+import { ANTI_SLOP_COPY_RULES, cleanTopicHashtags, polishHook, polishProse, polishTitle, repairTranscriptText, stripAiTells, stripSpokenFillers } from "./copyRules";
 import { viralPromptBlock } from "../shared/viralEvidence";
 
 export interface AiBinding {
@@ -183,11 +183,6 @@ const LANG_NAMES: Record<string, string> = {
   zh: "Chinese",
 };
 
-const PLATFORM_HASHTAGS: Record<PlatformId, string[]> = {
-  tiktok: ["#pourtoi", "#fyp", "#tiktok"],
-  reels: ["#reels", "#instagram", "#viral"],
-  shorts: ["#shorts", "#youtube", "#viral"],
-};
 
 const PLATFORM_GUIDE: Record<PlatformId, string> = {
   tiktok:
@@ -274,7 +269,7 @@ PACKAGING RULES (writing quality is graded strictly):
 - title: strongest concrete idea or promise, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie. It must be different from the hook (reformulate, do not copy it) and contain a precise word or number from the clip.
 - caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Start with the strongest idea, end on the clip's payoff or punchline (never on a generic CTA like "lien en bio", "abonne-toi", "commente"). Do not include hashtags in caption (they are listed separately).
 - description: 1 to 2 sentences adding useful context or the concrete lesson (120 to 220 characters).
-- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. No generic filler like #viral or #fyp unless the campaign brief requires it.
+- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. Never use #viral, #virales, #fyp, #pourtoi, #tiktok, #reels, #shorts or other platform filler.
 - Do NOT write a quote field.
 - scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak. Favor funny, human, conversational moments over dry useful ones when both are complete.
 - reason: one short concrete sentence ${langName(ctx.language)} explaining why this clip can perform, tied to what happens in the clip (no generic "moment fort").
@@ -376,7 +371,7 @@ ${lines}`;
   return (arr as RawCandidate[]).filter((c) => c && typeof c === "object");
 }
 
-function hashFromText(title: string, platform: PlatformId): string[] {
+function hashFromText(title: string, _platform: PlatformId): string[] {
   const stop = new Set([
     "the","and","for","with","that","this","from","your","you","are","was","were","have","has","not","but","all","can","will","how","why","what","when","who","its","it's","dans","pour","avec","les","des","une","vous","nous","mais","pas","que","qui","sur","par","plus","sans","est","sont","cette","comme","tout","tous","faire","être","avoir","d'un","d'une","au","aux","du","de","la","le","et","en","à","a","un","ce","ces","ses","son","sa","leur","leurs","donc","alors","voici","voilà","clip","clips",
   ]);
@@ -387,8 +382,9 @@ function hashFromText(title: string, platform: PlatformId): string[] {
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((w) => w.length >= 4 && !stop.has(w));
-  const uniq = Array.from(new Set(words)).slice(0, 2);
-  return [...PLATFORM_HASHTAGS[platform], ...uniq.map((w) => `#${w}`)].slice(0, 5);
+  // Anti-slop : uniquement des hashtags précis tirés du texte, jamais de tags de plateforme génériques.
+  const uniq = Array.from(new Set(words)).slice(0, 5);
+  return uniq.map((w) => `#${w}`);
 }
 
 function cleanHashtags(input: unknown, fallbackSeed: string, platform: PlatformId): string[] {
@@ -724,12 +720,16 @@ function titleScore(sentence: string, hookSrc: string): number {
   return score;
 }
 
+const LOW_VALUE_OPENING_RE = /^(?:oui|non|ok|voil[àa]|exactement|d'accord|bah|ben|l[àa],?\s+voil[àa]|c'est [çc]a)\b/i;
+
 function extractLabels(slice: Sentence[], startSec: number): { title: string; hook: string; description: string; quote: string } | null {
   const complete = slice.filter((x) => x.kind !== "fragment");
   const near = complete.filter((x) => x.s >= startSec - 0.05 && x.s < startSec + 16);
-  const pool = (near.length ? near : complete)
-    .map((x) => formatSentence(stripSpokenFillers(x.text)))
+  const cleaned = (near.length ? near : complete)
+    .map((x) => formatSentence(stripSpokenFillers(repairTranscriptText(x.text))))
     .filter((t) => t.length >= 8);
+  const valuable = cleaned.filter((t) => !LOW_VALUE_OPENING_RE.test(t));
+  const pool = valuable.length ? valuable : cleaned;
   if (!pool.length) return null;
   const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
   const usable = pool.filter((t) => t.length >= 12 && words(t) >= 3);

@@ -211,7 +211,7 @@ try {
       assertCleanLabels(c);
       assertStartsOnSentence(c, sentences);
     }
-    assert.equal(res.clips[0].hook, "C pas le milliardaire.");
+    assert.equal(res.clips[0].hook, "C'est pas le milliardaire.");
   });
 
   await check("talk C : le run-on « la technique surtout… » est écarté, le clip démarre sur « Si je suis pas comme ça… »", async () => {

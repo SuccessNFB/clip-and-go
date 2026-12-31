@@ -1,40 +1,127 @@
-// Règles de copy anti-slop (inspirées du repo miqdadbadjuber/anti-slop) et nettoyage déterministe.
-// Objectif : des textes humains, précis, sans clichés IA, sans faits inventés, sans tirets cadratins.
+// Règles de copy anti-slop de Copyos, adaptées du dépôt miqdadbadjuber/anti-slop (MIT) :
+// https://github.com/miqdadbadjuber/anti-slop (antislop.md + skills/antislop-copywriting/SKILL.md).
+// Filtre : texte humain, précis, sans tics IA, sans fait inventé, sans tiret cadratin,
+// sans hashtags génériques, sans formules de template ni CTA clichés.
 
-export const ANTI_SLOP_COPY_RULES = `COPY RULES (anti-slop, apply to every visible word):
-- Write like one person talking to another: short sentences, simple verbs, concrete words. No marketing voice.
-- BANNED: em dashes (—), en dashes used as punctuation, quotes around the hook, AI clichés ("in a world where", "it's not just X, it's Y", "game-changer", "unlock your potential", "dive in", "la vérité que personne ne te dit", "ce que personne ne te dit", "dans un monde où", "voici pourquoi", "il faut absolument", "il est important de noter", "libère tout ton potentiel", "révolutionnaire", "change la donne"), empty superlatives, fake intimacy, stacked rhetorical questions, ALL CAPS shouting, emoji spam, generic hashtag walls (#viral #fyp #pourtoi piled up).
-- Never invent facts, numbers, names, promises or quotes: everything comes from the transcript.
-- The on-screen hook is one complete, specific sentence (max 55 characters). Prefer a bold direct statement, a concrete curiosity gap, a relatable callout or a first-person/job opener. Avoid generic questions ("Tu savais que…?", "Et si je te disais…?") and hollow teasers ("Tu ne vas pas croire…").
-- The title says the strongest concrete idea in 60 characters max, no final period, no quotes, no hashtags.
-- The description adds useful context in 1 or 2 sentences (120 to 220 characters). Do not repeat the hook word for word.
-- The caption is ready to post: 1 or 2 short lines, no cliché CTA. End on the lesson, the result or the payoff.
-- Hashtags: 3 to 5 lowercase tags specific to the topic of the clip; keep mandatory campaign hashtags. No generic filler tags.
-- Never wrap a sentence in quotation marks and never add a separate "quote" field.`;
+export const COPYOS_AGENT = {
+  id: "copyos",
+  name: "Copyos",
+  role: "Agent copywriting anti-slop",
+  rulesSource: "https://github.com/miqdadbadjuber/anti-slop",
+  rulesLicense: "MIT",
+  version: "1.0",
+} as const;
 
-const AI_TELLS: RegExp[] = [
-  /\s*[—–]\s*/g,
-  /["“”«»]/g,
-  /\b(?:dans un monde o[uù]|il est important de noter|il convient de noter|il faut absolument|voici pourquoi|lib[eè]re tout ton potentiel|change la donne|r[eé]volutionnaire|game[- ]?changer|en fait,? la v[eé]rit[eé] c'est que|et ce n'est pas tout)\b[,.:!?]?/gi,
-  /\b(?:in a world where|it'?s not just [^,.]+, it'?s|game[- ]?changer|unlock your potential|dive right in)\b[,.:!?]?/gi,
+export const ANTI_SLOP_COPY_RULES = `COPYOS COPY RULES (anti-slop, source: github.com/miqdadbadjuber/anti-slop, MIT):
+- Write like one person talking to another. Short sentences, simple verbs, concrete words from the transcript. No marketing voice, no template phrasing, no keynotes.
+- Truth first (R-17, R-18, R-36, R-38): every number, name, price, result, quote and claim comes from the transcript excerpt or the brief. Never invent a fact, a promise, a testimonial or a statistic. If the source has no number, write no number.
+- No em dash (R-02), no en dash as punctuation, no double hyphen. No quotes around hooks or titles. No ALL CAPS emphasis. No emoji. No exclamation stacking.
+- Banned AI copy patterns: "in a world where", "it is not just X, it is Y", "game changer", "unlock your potential", "dive in", "the result?", "here is the thing", "let us dive in", "in summary", "in conclusion", "that changes everything", "dans un monde où", "ce n'est pas juste X, c'est Y", "la vérité que personne ne te dit", "ce que personne ne te dit", "voici pourquoi", "il faut absolument", "il est important de noter", "en vrai", "honnêtement", "le résultat ?", "voici ce qu'il faut retenir", "libère tout ton potentiel", "révolutionnaire", "change la donne", "game changer", "en résumé", "en conclusion", "et ce n'est pas tout", "mais ce n'est pas tout".
+- Banned wrapper phrases and CTAs: "À retenir", "Le point clé", "Ce qui compte", "Ce passage dit tout", "C'est la phrase à garder", "Enregistre ce clip", "Partage-le à quelqu'un", "Abonne-toi pour ne pas manquer la suite", "Regarde la vidéo complète", "La conclusion résume tout", "Lien en bio", "Commente", "Dis-moi en commentaire". End on the clip's lesson, result or payoff.
+- No fake-candid opener ("Honnêtement ?", "En vrai", "Écoute"), no signposting ("Dans cette vidéo", "Aujourd'hui on va voir"), no chatbot closer ("J'espère que ça aide"), no teaser reveal ("Le résultat ?", "Le pire ?"), no audience sweep ("que tu sois débutant ou expert"), no straw-man ("tout le monde pense que"), no rule-of-three padding, no staccato drama, no aphorism formula, no summary echo, no mic-drop closer.
+- hook: the on-screen opening line, one complete specific sentence, 55 characters max (60 hard max). Put the concrete subject or number in the first words. Strong options: a real figure, a real mistake, a direct callout, a contrast taken from the transcript. Never open with "Oui", "Là", "Voilà", "Donc", "Du coup", "Tu savais que", "Et si je te disais", "Est-ce que", or a hollow teaser. No ellipsis, no quote marks.
+- title: the strongest concrete idea or question answered by the clip, 60 characters max, no final period, no quotes, no hashtags, and not a copy of the hook. Use a precise word or number from the clip.
+- description: 1 or 2 complete sentences that add the real context, number or lesson (100 to 220 characters). Never repeat the hook word for word. No CTA.
+- caption: one ready-to-post paragraph: the hook plus the useful context, ending on the clip's payoff. No hashtags inside the paragraph; hashtags are listed separately. Max 220 characters before hashtags.
+- hashtags: 3 to 5 lowercase tags specific to the clip topic, taken from its real words. Never #fyp, #pourtoi, #viral, #tiktok, #reels, #shorts, #explore, #trending, #follow, #like or platform filler.
+- reason: one short concrete sentence explaining why the clip can perform, tied to what happens in the clip.`;
+
+const AI_TELL_PATTERNS: RegExp[] = [
+  /(?:^|\s)[—–](?:\s|$)/g,
+  /—/g,
+  /“|”|«|»/g,
+  /\b(?:dans un monde o[uù]|il est important de noter|il convient de noter|il faut absolument|voici pourquoi|lib[eè]re tout ton potentiel|change la donne|r[eé]volutionnaire|game[- ]?changer|et ce n'est pas tout|mais ce n'est pas tout|en r[eé]sum[eé]|en conclusion|voici ce qu'il faut retenir|la v[eé]rit[eé] que personne ne te dit|ce que personne ne te dit)\b[,.:!?]?/gi,
+  /\b(?:in a world where|it'?s not just [^,.]+, it'?s|game[- ]?changer|unlock your potential|dive right in|in summary|in conclusion|that changes everything|and that'?s not all)\b[,.:!?]?/gi,
+  /(?:^|[.!?]\s+)(?:à retenir|le point cl[eé]|ce qui compte|ce passage dit tout|c'est la phrase [àa] garder|enregistre ce (?:clip|reel)|partage-le [àa] quelqu'un|abonne-toi pour ne pas manquer la suite|regarde la vid[eé]o compl[eè]te|la conclusion r[eé]sume tout|le r[eé]sultat\s*\?|le pire\s*\?|honn[eê]tement\s*\?|en vrai\s*,?|voici ce qu'il faut retenir)\b[,.:!?]?/gi,
 ];
 
 /** Retire les tics d'écriture IA et la ponctuation interdite, sans toucher au sens. */
 export function stripAiTells(input: string): string {
   let s = String(input ?? "").replace(/\r/g, "").replace(/\u00a0/g, " ");
-  for (const re of AI_TELLS) s = s.replace(re, (m) => (m.includes(" ") && /[a-zà-ÿ]/i.test(m) ? " " : " "));
+  s = s.replace(/\s*[—–]\s*/g, ", ");
+  s = s.replace(/\s*--\s*/g, ", ");
+  for (const re of AI_TELL_PATTERNS) s = s.replace(re, " ");
   s = s
     .replace(/\s+/g, " ")
     .replace(/\s+([,.!?;:])/g, "$1")
-    .replace(/([.!?])\1+/g, "$1")
+    .replace(/([,.!?;:])\1+/g, "$1")
+    .replace(/,\s*([.!?])/g, "$1")
     .replace(/^[\s,;:.\-–—]+/, "")
     .trim();
   return s;
 }
 
+/** Répare le texte brut Whisper (apostrophes espacées, élisions courantes, espaces parasites). */
+export function repairTranscriptText(input: string): string {
+  let s = String(input ?? "")
+    .replace(/\r/g, "")
+    .replace(/\u00a0/g, " ")
+    .replace(/[’‘`´]/g, "'");
+  // Whisper découpe parfois les apostrophes : « c 'est », « aujourd 'hui », « j 'ai ».
+  s = s.replace(/(^|[\s(])([A-Za-zÀ-ÿ]+)\s+'\s*([A-Za-zÀ-ÿ]+)/g, (_m, pre, left, right) => {
+    const joiners = new Set(["aujourd", "quelqu", "presqu", "jusqu", "lorsqu", "puisqu"]);
+    if (joiners.has(String(left).toLowerCase())) return `${pre}${left}'${right}`;
+    if (/^(?:c|j|m|t|s|n|l|d|qu)$/i.test(left)) return `${pre}${left}'${right}`;
+    return `${pre}${left}'${right}`;
+  });
+  s = s.replace(/\bil'y a\b/gi, "il y a").replace(/\bt'y a\b/gi, "il y a");
+  // Élisions manquantes fréquentes dans la transcription automatique.
+  s = s
+    .replace(/\b(ça|ca),'était\b/gi, "$1, c'était")
+    .replace(/\bça,'est\b/gi, "ça, c'est")
+    .replace(/\bc'est pas\b/gi, "c'est pas")
+    .replace(/(^|[\s,;.!?])([cC])\s+(un|une|le|la|les|des|du|pas|que|qui|quand|comme|cool|chaud|clair|dingue|fou|vrai|normal|possible|pour|sur|dans|avec|pour|plus|moins|mieux)\b/g, "$1$2'est $3")
+    .replace(/(^|[\s,;.!?])j\s+(ai|avais|ai|étais|etais|suis|es|en|y|aurais|veux|peux|dois|sais|pense|crois|me|te|la|le|les)\b/g, "$1j'$2")
+    .replace(/(^|[\s,;.!?])n\s+(est|a|avait|ont|y|as|ai|étais|etais|est|sera)\b/g, "$1n'$2")
+    .replace(/(^|[\s,;.!?])qu\s+(il|elle|on|ils|elles|un|une|on|est|a|avait|il)\b/g, "$1qu'$2")
+    .replace(/(^|[\s,;.!?])d\s+(un|une|accord|ailleurs|autre|autres|avoir|être|etre|ici|y)\b/g, "$1d'$2")
+  // Tirets et espaces de transcription.
+  s = s
+    .replace(/\s+-\s*(?=[A-Za-zÀ-ÿ])/g, "-")
+    .replace(/peut-être/g, "peut-être")
+    .replace(/\baujourd'hui\b/gi, "aujourd'hui")
+    .replace(/\s+([,.!?;:])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s;
+}
+
+/** Liste les violations anti-slop détectables automatiquement (validation Copyos). */
+export function antiSlopIssues(input: string, opts: { hashtags?: string[]; allowExclamation?: boolean } = {}): string[] {
+  const s = String(input ?? "");
+  const issues: string[] = [];
+  if (/[—–]/.test(s)) issues.push("tiret cadratin ou demi-cadratin (R-02)");
+  if (/--/.test(s)) issues.push("double trait d'union");
+  if (/["“”«»]/.test(s)) issues.push("guillemets dans le texte");
+  const banned = [
+    /\b(?:à retenir|le point cl[eé]|ce qui compte|ce passage dit tout|c'est la phrase [àa] garder)\b/i,
+    /\b(?:enregistre ce (?:clip|reel)|partage-le [àa] quelqu'un|abonne-toi|regarde la vid[eé]o compl[eè]te|la conclusion r[eé]sume tout)\b/i,
+    /\b(?:lien en bio|commente|dis-moi en commentaire|dites-moi en commentaire)\b/i,
+    /\b(?:dans un monde o[uù]|voici pourquoi|il faut absolument|il est important de noter|en r[eé]sum[eé]|en conclusion|game[- ]?changer|r[eé]volutionnaire|change la donne|lib[eè]re tout ton potentiel)\b/i,
+    /\bce n'est pas (?:juste|seulement|qu'un)\b/i,
+    /\b(?:in a world where|it'?s not just|game[- ]?changer|unlock your potential|in summary|in conclusion|dive right in)\b/i,
+    /\b(?:honn[eê]tement|en vrai|écoute)\s*[?!,]/i,
+    /\b(?:le r[eé]sultat|le pire|le meilleur)\s*\?/i,
+    /\b(?:tu savais que|et si je te disais|savez-vous que)\b/i,
+    /\b(?:j'esp[eè]re que|n'h[eé]site pas|fais-moi savoir)\b/i,
+  ];
+  for (const re of banned) if (re.test(s)) issues.push(`formule IA ou CTA cliché : ${String(re).slice(0, 60)}`);
+  if ((s.match(/!/g) || []).length > (opts.allowExclamation ? 2 : 1)) issues.push("trop de points d'exclamation");
+  const caps = s.match(/\b[A-ZÀ-Ý]{4,}\b/g) || [];
+  if (caps.length > 0) issues.push(`mot en majuscules : ${caps[0]}`);
+  const tags = Array.isArray(opts.hashtags) ? opts.hashtags : [];
+  const generic = /^#(viral|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|follow|like|pourtoi|vues)$/i;
+  if (tags.some((h) => generic.test(String(h)))) issues.push("hashtag générique interdit");
+  return issues;
+}
+
+export function isAntiSlopClean(input: string, opts: { hashtags?: string[]; allowExclamation?: boolean } = {}): boolean {
+  return antiSlopIssues(input, opts).length === 0;
+}
+
 /** Retire les tics de langage parlés (strictement des mots parasites, aucun ajout de contenu). */
 export function stripSpokenFillers(input: string): string {
-  let s = String(input ?? "");
+  let s = repairTranscriptText(input);
   s = s.replace(/(^|[\s,;.!?])(?:euh+|heu+|hum+|hmm+|bah|ben)(?=[\s,;.!?]|$)/gi, "$1");
   s = s.replace(/\bgenre\s+(?=[\wàâäéèêëîïôöùûüç])/gi, "");
   s = s.replace(/\b(?:tu vois|vous voyez|en fait)\b[,\s]*/gi, "");
@@ -83,7 +170,7 @@ export function polishProse(input: string, max = 240): string {
   return s;
 }
 
-const GENERIC_TAG = /^#(viral|fyp|foryou|pourtoi|tiktok|reels|shorts|explore|trending|vues|follow|like|instagram|youtube)$/i;
+const GENERIC_TAG = /^#(viral|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|vues|follow|like)$/i;
 
 /** Hashtags LLM : 3 à 5 tags ciblés (les tags imposés par le brief sont conservés à part). */
 export function cleanTopicHashtags(list: unknown, max = 5): string[] {
@@ -92,9 +179,10 @@ export function cleanTopicHashtags(list: unknown, max = 5): string[] {
     const t = raw.trim().replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
     if (!t || t.length > 28) return;
     const tag = `#${t}`;
+    if (GENERIC_TAG.test(tag)) return;
     if (!out.some((x) => x.toLowerCase() === tag.toLowerCase())) out.push(tag);
   };
   const items = Array.isArray(list) ? list : typeof list === "string" ? list.split(/[\s,]+/) : [];
-  for (const item of items) if (typeof item === "string" && !GENERIC_TAG.test(`#${item.replace(/^#+/, "")}`)) add(item);
+  for (const item of items) if (typeof item === "string") add(item);
   return out.slice(0, max);
 }
