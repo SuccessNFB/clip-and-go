@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      APP_URL: https://clip-and-go.vercel.app
+      APP_URL: https://clip-and-go.fagebisson-nollan.workers.dev
       RUNNER_SECRET: ${{ secrets.RUNNER_SECRET }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_REPO: ${{ github.repository }}

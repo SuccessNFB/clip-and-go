@@ -119,7 +119,7 @@ function workerLaunchScript(env: Bindings): string {
 function runnerEnv(env: Bindings, sandboxName: string): Record<string, string> {
   const token = env.GITHUB_DISPATCH_TOKEN || "";
   return {
-    APP_URL: env.APP_URL || "https://clip-and-go.vercel.app",
+    APP_URL: env.APP_URL || "https://clip-and-go.fagebisson-nollan.workers.dev",
     RUNNER_SANDBOX_NAME: sandboxName,
     RUNNER_SECRET: env.RUNNER_SECRET || "",
     GITHUB_REPO: githubRepo(env),

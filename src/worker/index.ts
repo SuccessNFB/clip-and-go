@@ -1948,12 +1948,32 @@ export default {
   // Neon (PostgreSQL) porte la base de données et le stockage privé des médias quand
   // NEON_DATABASE_URL est configuré ; sinon les bindings D1/KV restent un secours.
   fetch: (request: Request, env: Bindings, ctx: unknown) => app.fetch(request, withNeon(env), ctx as never),
-  scheduled: (_event: unknown, env: Bindings, ctx: { waitUntil(promise: Promise<unknown>): void }) => {
-    // Conservé pour les tests et un éventuel déploiement hors Vercel (sur Vercel : /api/cron/watchdog).
+  scheduled: (event: unknown, env: Bindings, ctx: { waitUntil(promise: Promise<unknown>): void }) => {
+    // Crons Cloudflare (wrangler.jsonc) : « */5 * * * * » = watchdog, « 0 6 * * * » = agent
+    // automatique + veille du jour (même logique que la route /api/cron/auto).
+    const e = withNeon(env);
+    const cron = String((event as { cron?: string } | null)?.cron || "");
     ctx.waitUntil(
-      maybeWatchdog(withNeon(env), 0).catch((e) => {
-        console.error("watchdog error", e);
-      }),
+      (async () => {
+        if (cron === "0 6 * * *") {
+          const secret = e.CRON_SECRET || "";
+          try {
+            const res = await app.fetch(
+              new Request("https://cron.internal/api/cron/auto", {
+                headers: secret ? { authorization: `Bearer ${secret}` } : {},
+              }),
+              e,
+            );
+            if (!res.ok) console.error("cron auto", res.status, (await res.text().catch(() => "")).slice(0, 200));
+          } catch (err) {
+            console.error("cron auto error", err);
+          }
+          return;
+        }
+        await maybeWatchdog(e, 0).catch((err) => {
+          console.error("watchdog error", err);
+        });
+      })(),
     );
   },
 };

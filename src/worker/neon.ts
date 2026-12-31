@@ -90,6 +90,9 @@ export function neonD1(connectionString: string): D1Database {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
+  // Buffer (nodejs_compat sur Cloudflare Workers, Node en local) : natif et rapide, pas de
+  // boucle JS sur des morceaux de 4 Mo (limite de temps CPU des Workers).
+  if (typeof Buffer !== "undefined") return Buffer.from(bytes).toString("base64");
   let bin = "";
   const step = 0x8000;
   for (let i = 0; i < bytes.length; i += step) {
@@ -99,6 +102,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function base64ToBytes(b64: string): Uint8Array {
+  if (typeof Buffer !== "undefined") return new Uint8Array(Buffer.from(b64, "base64"));
   const bin = atob(b64);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);

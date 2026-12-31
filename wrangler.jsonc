@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "clip-and-go",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-28",
+  "compatibility_flags": ["nodejs_compat"],
+  // Watchdog toutes les 5 minutes ; agent automatique + veille du jour à 06:00 UTC.
+  "triggers": {
+    "crons": ["*/5 * * * *", "0 6 * * *"]
+  },
+  "observability": { "enabled": true },
+  // Le site (dist/ Vite) est servi par Cloudflare ; seul /api/* entre dans le Worker.
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // La sandbox de rendu Vercel n'existe pas sur Cloudflare : le SDK est remplacé par un petit
+  // module qui explique l'indisponibilité. Le rendu tourne dans GitHub Actions (render-worker.yml).
+  "alias": {
+    "@vercel/sandbox": "./src/worker/vercelSandboxUnavailable.ts"
+  },
+  "vars": {
+    "APP_NAME": "CLIP & GO",
+    "APP_URL": "https://clip-and-go.fagebisson-nollan.workers.dev",
+    "GITHUB_REPO": "SuccessNFB/clip-and-go",
+    "CHUNK_MB": "4",
+    "MAX_SOURCE_MIN": "45"
+  }
+}
