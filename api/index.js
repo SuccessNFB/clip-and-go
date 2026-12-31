@@ -10593,6 +10593,14 @@ function registerCampaignRoutes(app2, deps) {
       }
     } else if (String(row.status) === "error" && String(row.error || "") === "Campagne mise en pause.") {
       await env.DB.prepare("UPDATE campaigns SET status = 'draft', error = NULL, generation_id = NULL, updated_at = ? WHERE id = ?").bind(now, id).run();
+    } else {
+      const queuedRow = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM projects WHERE campaign_id = ? AND status = 'queued'"
+      ).bind(id).first();
+      if (Number(queuedRow?.n ?? 0) > 0) {
+        await env.DB.prepare("UPDATE projects SET attempts = 0, updated_at = ? WHERE campaign_id = ? AND status = 'queued'").bind(now, id).run();
+        await deps.triggerRunner(env).catch(() => void 0);
+      }
     }
     const updated = await getCampaignRow(env, id);
     return json({ ok: true, campaign: { ...mapCampaign(updated || row), brief } });
@@ -12732,6 +12740,13 @@ app.post("/api/projects/:id/retry", async (c) => {
   const row = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(id).first();
   if (!row) return error("Projet introuvable.", 404);
   if (row.status !== "error") return error("Ce projet n'est pas en erreur.", 409);
+  if (row.source_type === "campaign" && row.campaign_id) {
+    const campRow = await c.env.DB.prepare("SELECT brief FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first();
+    const campBrief = safeJsonParse(campRow?.brief, {});
+    if (campBrief.paused === true) {
+      return error("Campagne en pause : reprends la campagne avant de relancer la cr\xE9ation.", 409);
+    }
+  }
   const now = nowMs();
   const retryStmts = [
     c.env.DB.prepare("DELETE FROM clips WHERE project_id = ? AND video_url IS NULL").bind(id),
@@ -12992,11 +13007,16 @@ app.post("/api/runner/claim", async (c) => {
       !clipRow ? "Clip introuvable pour la retouche." : "Projet introuvable pour la retouche."
     );
   }
+  const pausedCampsRes = await env.DB.prepare(
+    "SELECT DISTINCT c.id AS id, c.brief AS brief FROM campaigns c JOIN projects p ON p.campaign_id = c.id WHERE p.status='queued'"
+  ).all();
+  const pausedCampaignIds = (pausedCampsRes.results || []).filter((r) => safeJsonParse(r.brief, {}).paused === true).map((r) => String(r.id));
+  const claimFilter = pausedCampaignIds.length ? `AND (campaign_id IS NULL OR campaign_id NOT IN (${pausedCampaignIds.map(() => "?").join(", ")}))` : "";
   const res = await env.DB.prepare(
     `UPDATE projects SET status='claimed', stage='Moteur connect\xE9', progress=3, lease_until=?, attempts=attempts+1, updated_at=?
-     WHERE id = (SELECT id FROM projects WHERE status='queued' ORDER BY created_at ASC LIMIT 1) AND status='queued'
+     WHERE id = (SELECT id FROM projects WHERE status='queued' ${claimFilter} ORDER BY created_at ASC LIMIT 1) AND status='queued'
      RETURNING *`
-  ).bind(lease, now).run();
+  ).bind(lease, now, ...pausedCampaignIds).run();
   const row = res.results?.[0];
   if (!row) return c.body(null, 204);
   if (String(settings.fresh_mode || "") === "github") {

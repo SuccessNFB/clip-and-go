@@ -9,6 +9,7 @@
 // - panne de la sandbox → message explicite ;
 // - route manuelle POST /api/runner/watchdog protégée par RUNNER_SECRET ;
 // - /api/runner/sleep : heartbeat remis à zéro + sandbox stoppée.
+import crypto from "node:crypto";
 import { build } from "esbuild";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -74,6 +75,14 @@ function makeEnv(state) {
             .map((p) => ({ ...p }));
           return { results };
         }
+        if (sql.includes("SELECT DISTINCT c.id AS id, c.brief AS brief FROM campaigns c JOIN projects p ON p.campaign_id = c.id")) {
+          const rows = [];
+          for (const p of state.projects.filter((x) => x.status === "queued" && x.campaign_id)) {
+            const c = state.campaigns.find((y) => y.id === p.campaign_id);
+            if (c) rows.push({ id: c.id, brief: JSON.stringify(c.brief ?? {}) });
+          }
+          return { results: rows };
+        }
         if (sql.includes("SELECT id, campaign_id FROM projects WHERE status='queued' AND stage LIKE")) {
           const prefix = String(binds[0] ?? "").replace(/%$/, "");
           return {
@@ -88,6 +97,10 @@ function makeEnv(state) {
         if (sql.includes("SELECT * FROM projects WHERE id = ?")) {
           const p = state.projects.find((x) => x.id === binds[0]);
           return p ? { ...p } : null;
+        }
+        if (sql.includes("SELECT brief FROM campaigns WHERE id = ?")) {
+          const c = state.campaigns.find((x) => x.id === binds[0]);
+          return c ? { brief: JSON.stringify(c.brief ?? {}) } : null;
         }
         if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE status='queued'")) {
           return { n: state.projects.filter((p) => p.status === "queued").length };
@@ -195,9 +208,9 @@ function makeEnv(state) {
             c.updated_at = now;
           }
         } else if (sql.includes("UPDATE projects SET status='claimed', stage='Moteur connecté'")) {
-          const [lease, now] = binds;
+          const [lease, now, ...pausedIds] = binds;
           const p = state.projects
-            .filter((x) => x.status === "queued")
+            .filter((x) => x.status === "queued" && !(x.campaign_id && pausedIds.includes(x.campaign_id)))
             .sort((a, b) => (a.created_at || 0) - (b.created_at || 0))[0];
           if (p) {
             p.status = "claimed";
@@ -219,6 +232,7 @@ function makeEnv(state) {
   };
   return {
     RUNNER_SECRET: "test-secret",
+    SESSION_SECRET: "test-session",
     APP_URL: "https://example.test",
     GITHUB_REPO: "SuccessNFB/clip-and-go",
     GITHUB_DISPATCH_TOKEN: "gh-token-test",
@@ -817,6 +831,57 @@ try {
     assert.equal(state.projects[0].status, "claimed");
     assert.equal(state.settings.fresh_mode, "");
     assert.equal(state.settings.sandbox_boot_until, "0");
+  });
+
+  await check("claim : projet de campagne en pause non réclamé, puis réclamé après reprise", async () => {
+    const state = makeState();
+    state.projects.push(project("p1", { status: "queued", campaign_id: "c1" }));
+    state.campaigns.push({ id: "c1", brief: { paused: true }, status: "error" });
+    installStub(state);
+    const env = makeEnv(state);
+    const claim = () =>
+      worker.fetch(
+        new Request("https://example.test/api/runner/claim", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: "Bearer test-secret" },
+          body: "{}",
+        }),
+        env,
+        { waitUntil() {} },
+      );
+    const res = await claim();
+    assert.equal(res.status, 204, "aucun projet réclamé tant que la campagne est en pause (reçu " + res.status + ")");
+    assert.equal(state.projects[0].status, "queued");
+    state.campaigns[0].brief = { paused: false };
+    const res2 = await claim();
+    assert.equal(res2.status, 200);
+    const body2 = await res2.json();
+    assert.equal(body2.project?.id, "p1");
+    assert.equal(state.projects[0].status, "claimed");
+  });
+
+  await check("retry : refusé (409) quand la campagne est en pause", async () => {
+    const state = makeState();
+    state.projects.push(project("p2", { status: "error", error: "Campagne mise en pause.", campaign_id: "c1", source_type: "campaign" }));
+    state.campaigns.push({ id: "c1", brief: { paused: true }, status: "error" });
+    installStub(state);
+    const env = makeEnv(state);
+    // Cookie de session signé (HMAC-SHA256) pour passer l'auth du studio.
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const sig = crypto.createHmac("sha256", "test-session").update(`cg1:${exp}`).digest("base64url");
+    const res = await worker.fetch(
+      new Request("https://example.test/api/projects/p2/retry", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: `cg_session=${exp}.${sig}` },
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    assert.equal(res.status, 409);
+    const body = await res.json();
+    assert.match(String(body.error || body.message || JSON.stringify(body)), /en pause/i);
+    assert.equal(state.projects[0].status, "error", "le projet reste en erreur tant que la campagne est en pause");
   });
 
   await check("watchdog : stop et relance utilisent le nom de la sandbox active après rotation", async () => {

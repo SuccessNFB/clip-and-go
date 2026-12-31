@@ -1093,6 +1093,20 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       await env.DB.prepare("UPDATE campaigns SET status = 'draft', error = NULL, generation_id = NULL, updated_at = ? WHERE id = ?")
         .bind(now, id)
         .run();
+    } else {
+      // Reprise : les projets de la campagne encore en file repartent avec un compteur neuf,
+      // et le moteur est relancé s'il reste du travail en attente.
+      const queuedRow = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM projects WHERE campaign_id = ? AND status = 'queued'",
+      )
+        .bind(id)
+        .first<{ n?: number }>();
+      if (Number(queuedRow?.n ?? 0) > 0) {
+        await env.DB.prepare("UPDATE projects SET attempts = 0, updated_at = ? WHERE campaign_id = ? AND status = 'queued'")
+          .bind(now, id)
+          .run();
+        await deps.triggerRunner(env).catch(() => undefined);
+      }
     }
     const updated = await getCampaignRow(env, id);
     return json({ ok: true, campaign: { ...mapCampaign(updated || row), brief } });
