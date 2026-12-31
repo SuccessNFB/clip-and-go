@@ -1,5 +1,5 @@
 // Vérification de l'agent automatique quotidien : interrupteur ON/OFF, plusieurs campagnes
-// actives, idempotence du cron, seuil qualité 90, messages « X clips prêts pour Y campagnes »
+// actives, idempotence du cron, seuil qualité 70, messages « X clips prêts pour Y campagnes »
 // (journal studio, aucun envoi externe sans Telegram) et chaînage de sandbox.
 // Lancement : npm run test:automation
 import { build } from "esbuild";
@@ -291,7 +291,7 @@ try {
     addRawVideo(state, "cmp1", 2);
     const st = await A.getAutomationState(env);
     assert.equal(st.enabled, false);
-    assert.equal(st.qualityMin, 90);
+    assert.equal(st.qualityMin, 70);
     const res = await A.runAutomation(env, makeDeps(state), { reason: "cron" });
     assert.equal(res.ok, false);
     assert.equal(res.skipped, "disabled");
@@ -299,7 +299,7 @@ try {
     assert.equal(state.dispatchCalls, 0);
   });
 
-  await check("réglages : ON/OFF, seuil 90, Telegram et campagnes actives", async () => {
+  await check("réglages : ON/OFF, seuil 70 par défaut, Telegram et campagnes actives", async () => {
     const state = useState(makeState());
     const env = makeEnv(state);
     addCampaign(state, "cmp1", { name: "Alpha" });
@@ -318,7 +318,7 @@ try {
     assert.equal(st.enabled, false);
   });
 
-  await check("cron multi-campagnes : lance toutes les campagnes actives prêtes, ignore les vides, seuil 90 dans le projet", async () => {
+  await check("cron multi-campagnes : lance toutes les campagnes actives prêtes, ignore les vides, seuil 70 dans le projet", async () => {
     const state = useState(makeState());
     const env = makeEnv(state);
     addCampaign(state, "cmp1", { name: "Alpha" });
@@ -339,7 +339,7 @@ try {
     assert.equal(state.projects.length, 2);
     for (const p of state.projects) {
       const opts = JSON.parse(p.options);
-      assert.equal(opts.qualityMin, 90);
+      assert.equal(opts.qualityMin, 70);
       assert.equal(opts.auto, true);
     }
     assert.ok(state.dispatchCalls >= 1, "sandbox déclenchée");

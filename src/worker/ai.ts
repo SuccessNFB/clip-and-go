@@ -113,6 +113,10 @@ export interface CampaignContext {
   tags?: string[];
   forbidden?: string[];
   accounts?: { network: string; handle: string }[];
+  /** Nom du créateur / de la marque : sert aux accroches travaillées (« X montre comment… »). */
+  brandName?: string;
+  /** Catégorie de la marque (finance, jeu vidéo…) : règle le verbe de l'accroche. */
+  brandCategory?: string;
   /** Campagne stricte : analyse 100 % extractive, aucun appel LLM. */
   strict?: boolean;
 }
@@ -185,15 +189,6 @@ const LANG_NAMES: Record<string, string> = {
 };
 
 
-const PLATFORM_GUIDE: Record<PlatformId, string> = {
-  tiktok:
-    "TikTok: caption très courte (1 à 2 lignes), ton parlé et direct, 3 à 5 hashtags précis liés au sujet.",
-  reels:
-    "Instagram Reels: caption aérée (2 lignes courtes), promesse concrète, 3 à 5 hashtags précis.",
-  shorts:
-    "YouTube Shorts: titre clair avec le mot-clé principal, caption qui reprend l'idée forte, 3 à 5 hashtags précis.",
-};
-
 // Heuristiques d'accroche — adaptées du hook_scorer.py d'AutoClip (MIT).
 const STRONG_HOOK_RE =
   /\b(actually|the truth is|most people think|biggest mistake|here'?s why|the real reason|nobody tells you|secret|never|always|what if|stop\s+\w+ing|the reason|en vrai|la v[eé]rit[eé]|tout le monde pense|la plus grande erreur|voici pourquoi|le secret|personne ne|arr[eê]te|incroyable|gratuit|concr[eè]tement)\b|[?？]/i;
@@ -248,7 +243,7 @@ function systemPrompt(ctx: AnalyzeContext): string {
   const performance = ctx.performance
     ? `\n\nPERFORMANCE FEEDBACK FROM THIS STUDIO (real past launches and user ratings, use it to adjust selection and tone):\n${ctx.performance}`
     : "";
-  return `You are the editorial director of an elite short-form clipping studio (TikTok, Instagram Reels, YouTube Shorts). Your job: find the moments in a long video with the HIGHEST viral potential, then write the packaging around them.
+  return `You are the editorial director of an elite vertical short-form clipping studio. Your job: find the moments in a long video with the HIGHEST viral potential, then write the packaging around them. A good clip must work on any platform: no platform-specific format or wording.
 
 You receive a timestamped transcript. Each line looks like: [start-end] spoken text (times in seconds).
 
@@ -268,9 +263,9 @@ PACKAGING RULES (writing quality is graded strictly):
 - Write title, hook, caption, description, hashtags and reason ${langName(ctx.language)}.
 - hook: the on-screen opening line, one complete specific sentence, max 55 characters, with the concrete subject in the FIRST 3 WORDS. Choose a bold statement, a surprising number, a concrete mistake, a direct callout or a vivid image taken from the transcript. Never open with a generic question ("Tu savais que...?", "Et si je te disais...?", "Est-ce que...?"), a greeting, "Dans cette vidéo" or a hollow teaser ("Voici ce que personne ne te dit"). The hook must make sense on its own and create a curiosity gap that the clip actually pays off.
 - title: strongest concrete idea or promise, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie. It must be different from the hook (reformulate, do not copy it) and contain a precise word or number from the clip.
-- caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Start with the strongest idea, end on the clip's payoff or punchline (never on a generic CTA like "lien en bio", "abonne-toi", "commente"). Do not include hashtags in caption (they are listed separately).
+- caption: ready-to-post caption, 1 to 2 short lines, spoken and direct tone, concrete promise. Max 220 characters. Start with the strongest idea, end on the clip's payoff or punchline (never on a generic CTA like "lien en bio", "abonne-toi", "commente"). Do not include hashtags in caption (they are listed separately).
 - description: 1 to 2 sentences adding useful context or the concrete lesson (120 to 220 characters).
-- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. Never use #viral, #virales, #fyp, #pourtoi, #tiktok, #reels, #shorts or other platform filler.
+- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. Never use #viral, #virales, #fyp, #pourtoi or other generic filler tags.
 - Do NOT write a quote field.
 - scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak. Favor funny, human, conversational moments over dry useful ones when both are complete.
 - reason: one short concrete sentence ${langName(ctx.language)} explaining why this clip can perform, tied to what happens in the clip (no generic "moment fort").
@@ -336,7 +331,6 @@ async function llmCandidates(
     .join("\n");
   const userMsg = `Video title: ${ctx.videoTitle || "Untitled"}
 Video duration: ${clock(ctx.duration)}
-Platform: ${ctx.platform}
 Select up to ${ctx.targetClips ? Math.min(want, Math.max(1, Math.trunc(Number(ctx.targetClips) || want))) : want} strongest viral moments from this excerpt
 Duration range: ${ctx.minDur}-${ctx.maxDur} seconds (hard limit)
 
@@ -477,7 +471,7 @@ const CALLOUT_RE =
 /**
  * Score 0–100 d'un clip extractif : accroche forte (question, interpellation directe, chiffre,
  * promesse), phrase complète propre, durée idéale et mots porteurs. Les hésitations et les
- * ouvertures faibles font baisser la note : sous 90, le clip n'est pas retenu en campagne.
+ * ouvertures faibles font baisser la note : sous le seuil qualité (70 par défaut), le clip n'est pas retenu en campagne.
  */
 function scoreExtractive(
   text: string,
@@ -496,6 +490,8 @@ function scoreExtractive(
   if (/\b(?:tu|vous|toi|ton|ta|tes|votre|vos)\b/i.test(firstWin)) score += 5;
   if (PATTERN_HOOK_RE.test(hay)) score += 6;
   if (CALLOUT_RE.test(firstWin) || CALLOUT_RE.test(labels.hook)) score += 4;
+  // Accroche travaillée par la recherche (« {créateur} montre/explique comment… »).
+  if (/\b(?:montre|explique|r[ée]v[èe]le)\s+comment\b/i.test(labels.hook)) score += 4;
   if (/\b(?:pas|jamais|rien|personne|aucun)\b/i.test(firstWin)) score += 3;
   // Accroche complète, capitalisée et ponctuée (jamais un fragment ni une coupe « … »).
   const cleanHook = /^[A-ZÀ-Ý]/.test(labels.hook) && /[.!?]$/.test(labels.hook) && !labels.hook.includes("…");
@@ -749,7 +745,8 @@ function extractLabels(slice: Sentence[], startSec: number): { title: string; ho
     const medium = candidates.find((t) => t.length <= 88 && t !== hookSrc);
     titleSrc = medium || shortClause(hookSrc, 88);
   }
-  const hook = hookSrc.length <= 60 ? hookSrc : shortClause(hookSrc, 60);
+  // Accroche entière (jamais coupée par « … ») : Copyos la resserre ensuite proprement si besoin.
+  const hook = hookSrc.length <= 88 ? hookSrc : shortClause(hookSrc, 88);
   const title = titleSrc.length <= 88 ? titleSrc : shortClause(titleSrc, 88);
   const others = candidates.filter((t) => t !== titleSrc && t !== hookSrc);
   const description = clipSentence(others.length ? others.slice(0, 2).join(" ") : pool[0], 180);
@@ -775,6 +772,94 @@ function shortClause(sentence: string, max: number): string {
   return clipSentence(sentence, max);
 }
 
+// ---------------------------------------------------------------------------
+// Accroche travaillée (recherche dans le clip) : au lieu des premiers mots, on cherche
+// le bénéfice / l'action expliquée (« comment augmenter son ROAS », « pour réussir… »)
+// et on la formule avec le créateur : « {créateur} montre comment augmenter son ROAS. ».
+// ---------------------------------------------------------------------------
+const HOOK_PURPOSE_VERB_SRC =
+  "(?:augmenter|am[ée]liorer|doubler|tripler|gagner|[ée]conomiser|economiser|r[ée]duire|reduire|[ée]viter|eviter|cr[ée]er|creer|lancer|vendre|convaincre|obtenir|attirer|garder|fid[ée]liser|fideliser|comprendre|ma[îi]triser|maitriser|d[ée]velopper|developper|faire|r[ée]ussir|reussir|passer|sortir|vivre|trouver|choisir|utiliser|construire|b[âa]tir|batir|n[ée]gocier|negocier|g[ée]rer|gerer|soigner|perdre|payer|investir|[ée]pargner|epargner|devenir|changer|prot[ée]ger|proteger|calculer|appliquer|mettre|limiter|[ée]liminer|eliminer|d[ée]marrer|demarrer|monter|reprendre|d[ée]crocher|decrocher)";
+const HOOK_PURPOSE_RES = [
+  new RegExp(`\\b(?:comment|montre(?:r)?\\s+comment|apprend(?:re)?\\s+[àa]|apprends?\\s+[àa]|aide(?:r)?\\s+[àa])\\s+(${HOOK_PURPOSE_VERB_SRC}\\b[^.!?;\\n]{2,58})`, "i"),
+  new RegExp(`\\b(?:pour|afin\\s+d(?:e\\s+|['’])|fa[çc]on\\s+de|mani[èe]re\\s+de|moyen\\s+de|permet(?:tre)?\\s+d(?:e\\s+|['’])|objectif\\s+de)\\s*(${HOOK_PURPOSE_VERB_SRC}\\b[^.!?;\\n]{2,58})`, "i"),
+];
+// Coupe propre du complément : on s'arrête au premier mot de liaison (jamais « de, son, ton… »
+// qui font partie du groupe verbal : « augmenter son ROAS », « gagner de l'argent »).
+const PURPOSE_CUT_WORDS = new Set([
+  "quand", "lorsque", "si", "parce", "car", "mais", "donc", "afin", "pour", "avec", "sans", "dans", "sur",
+  "qui", "que", "qu", "où", "ou", "et", "comme", "surtout", "vraiment", "meme", "même", "depuis", "avant", "après",
+  "apres", "pendant", "tandis", "alors", "chez", "vers", "par", "entre", "contre", "selon", "malgré", "malgre",
+]);
+const PURPOSE_TAIL_WORDS = new Set([
+  "et", "mais", "donc", "alors", "parce", "car", "qui", "que", "qu", "pour", "afin", "avec", "sans", "dans", "sur",
+  "au", "aux", "à", "a", "de", "d", "du", "des", "le", "la", "les", "un", "une", "en", "si", "quand", "lorsque",
+  "comme", "plus", "très", "tres", "bien", "tout", "tous", "toute", "toutes", "ce", "cette", "ces", "son", "sa", "ses",
+  "leur", "leurs", "vos", "ton", "ta", "tes", "mon", "ma", "mes", "nos", "notre", "votre",
+]);
+
+function cleanPurpose(raw: string, maxLen: number): string {
+  const body = String(raw || "")
+    .replace(/[’]/g, "'")
+    .replace(/[«»"“”]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:de|d')\s+/i, "")
+    .replace(/[.,;:!?…]+$/g, "");
+  const all = body.split(/\s+/).filter(Boolean);
+  const words: string[] = [];
+  for (let i = 0; i < all.length; i++) {
+    const plain = all[i].toLowerCase().replace(/[’']/g, "");
+    if (i >= 2 && PURPOSE_CUT_WORDS.has(plain)) break;
+    words.push(all[i]);
+    if (words.length >= 7) break;
+  }
+  while (words.length > 2 && PURPOSE_TAIL_WORDS.has(words[words.length - 1].toLowerCase())) words.pop();
+  let out = "";
+  for (const w of words) {
+    const next = out ? `${out} ${w}` : w;
+    if (next.length > maxLen) break;
+    out = next;
+  }
+  return out.replace(/[,;:.\s]+$/g, "").trim();
+}
+
+function researchedHook(
+  labels: { title: string; hook: string; description: string; quote: string },
+  text: string,
+  opening: string,
+  ctx: AnalyzeContext,
+): { hook: string; title?: string } | null {
+  const creator = String(ctx.campaign?.brandName || "").replace(/\s+/g, " ").trim().slice(0, 28);
+  if (creator.length < 2) return null;
+  const hay = formatSentence(normalizeFrSpacing(`${opening} ${text}`));
+  if (!hay) return null;
+  let purpose = "";
+  for (const re of HOOK_PURPOSE_RES) {
+    const m = hay.match(re);
+    if (!m || !m[1]) continue;
+    const candidate = cleanPurpose(m[1], 46);
+    if (candidate.split(/\s+/).length >= 2 && candidate.length >= 8) {
+      purpose = candidate;
+      break;
+    }
+  }
+  if (!purpose) return null;
+  // Verbe adapté à la thématique de la marque : pédagogie (« explique comment ») ou démonstration.
+  const cat = String(ctx.campaign?.brandCategory || "").toLowerCase();
+  const teacher = /(finance|business|[ée]ducation|formation|conseil|podcast|sant[ée]|cuisine|beaut[ée]|voyage)/.test(cat);
+  const lead = `${creator} ${teacher ? "explique comment" : "montre comment"} `;
+  const maxPurpose = 58 - lead.length - 1;
+  if (maxPurpose < 14) return null;
+  purpose = cleanPurpose(purpose, maxPurpose);
+  if (purpose.length < 8 || purpose.split(/\s+/).length < 2) return null;
+  const hook = formatSentence(`${lead}${purpose}`);
+  if (hook.length > 60 || hook.includes("…")) return null;
+  // Titre distinct de l'accroche (sans point final) : « Comment {bénéfice} ».
+  const titleRaw = `Comment ${purpose}`;
+  const title = titleRaw.length <= 60 ? `${titleRaw.charAt(0).toUpperCase()}${titleRaw.slice(1)}` : undefined;
+  return { hook, title };
+}
+
 function makeWorkingClip(
   labels: { title: string; hook: string; description: string; quote: string },
   s: number,
@@ -783,13 +868,18 @@ function makeWorkingClip(
   opening: string,
   ctx: AnalyzeContext,
 ): WorkingClip {
-  const { score: sc, scores } = scoreExtractive(text, opening, labels, e - s);
+  // Accroche et titre retravaillés à partir du contenu du clip et de l'identité du créateur.
+  const researched = researchedHook(labels, text, opening, ctx);
+  const finalLabels = researched
+    ? { ...labels, hook: researched.hook, title: researched.title || labels.title }
+    : labels;
+  const { score: sc, scores } = scoreExtractive(text, opening, finalLabels, e - s);
   // Copyos produit le copy initial en mode strict/extractif : même moteur que le bouton de réécriture.
   const copy = copyosExtractCopy({
     clip: {
       idx: 0,
-      title: labels.title,
-      hook: labels.hook,
+      title: finalLabels.title,
+      hook: finalLabels.hook,
       caption: "",
       description: labels.description,
       quote: text,
@@ -801,15 +891,17 @@ function makeWorkingClip(
     project: { platform: ctx.platform, language: ctx.language, title: ctx.videoTitle },
     round: 0,
     transcript: text,
-    preferHook: labels.hook,
+    preferHook: finalLabels.hook,
   });
-  const hashtags = copy.hashtags.length ? copy.hashtags : hashFromText(`${labels.title} ${text}`, ctx.platform);
-  const description = copy.description || labels.description;
+  const hashtags = copy.hashtags.length ? copy.hashtags : hashFromText(`${finalLabels.title} ${text}`, ctx.platform);
+  const description = copy.description || finalLabels.description;
+  const finalTitle = researched?.title || copy.title || finalLabels.title;
+  const finalHook = (researched ? finalLabels.hook : copy.hook) || finalLabels.hook;
   return {
     idx: 0,
-    title: copy.title || labels.title,
-    hook: copy.hook || labels.hook,
-    caption: copy.caption || `${copy.hook || labels.hook}\n\n${description}\n\n${hashtags.join(" ")}`,
+    title: finalTitle,
+    hook: finalHook,
+    caption: copy.caption || `${finalHook}\n\n${description}\n\n${hashtags.join(" ")}`,
     description,
     hashtags,
     quote: labels.quote,

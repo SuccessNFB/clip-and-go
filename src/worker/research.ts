@@ -5,7 +5,7 @@
 //   couleurs du site, puis synthèse structurée par le modèle (ou heuristique locale).
 // Aucune donnée n'est inventée : les tendances et musiques ne viennent que de sources réelles.
 
-import type { BrandKit, PlatformId, StyleId } from "../shared/types";
+import type { BrandKit, BrandVideo, PlatformId, StyleId } from "../shared/types";
 import { STYLES } from "../shared/types";
 import type { Bindings } from "./env";
 import { completeBrainChat, type BrainConfig } from "./brain";
@@ -576,7 +576,7 @@ const CATEGORY_WORDS: [string, RegExp][] = [
   ["streamer", /\b(?:streamer|streamers|twitch|kick|streameur|streaming|live|live stream|youtube live|reaction|react)\b/],
   [
     "jeu_video",
-    /\b(?:jeu video|jeux video|gaming|gamer|gamers|gameur|gameurs|esport|e-sport|fortnite|valorant|minecraft|roblox|fps|rpg|speedrun|lets play|let's play|playstation|xbox|nintendo|steam)\b/,
+    /\b(?:jeu video|jeux video|jeu(?:x)?|gaming|gamer|gamers|gameur|gameurs|gameplay|game|games|esport|e-sport|fortnite|valorant|minecraft|roblox|fps|rpg|speedrun|lets play|let's play|playstation|xbox|nintendo|steam)\b/,
   ],
   [
     "videaste",
@@ -849,6 +849,42 @@ Réponds UNIQUEMENT par un JSON valide :
  * Extrait la marque complète à partir de la demande, des liens vidéo, des noms de fichiers,
  * du brief et d'une vraie recherche web. Retourne null si aucun signal de marque n'existe.
  */
+/** Identifiant YouTube d'un lien (youtu.be, watch?v=, shorts, live, embed). */
+export function youtubeVideoId(url: string): string | null {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, "").toLowerCase();
+    if (host === "youtu.be") return u.pathname.split("/").filter(Boolean)[0] || null;
+    if (/(?:^|\.)youtube(?:-nocookie)?\.com$/.test(host)) {
+      const v = u.searchParams.get("v");
+      if (v) return v;
+      const m = u.pathname.match(/\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{6,})/);
+      if (m) return m[1];
+    }
+  } catch {}
+  return null;
+}
+
+/** Preuve de lecture de la vidéo : miniature (oEmbed ou YouTube), titre, auteur et sujet déduit. */
+function buildVideoProof(url: string, oembed: OEmbedInfo | null, brand: BrandKit): BrandVideo | null {
+  const clean = normalizeUrl(url || oembed?.url || "");
+  if (!clean) return null;
+  const ytId = youtubeVideoId(clean);
+  const thumb = oembed?.thumbnailUrl || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : "");
+  const title = compact(oembed?.title || "", 120);
+  const authorName = compact(oembed?.authorName || "", 60);
+  const subject = brand.category && brand.category !== "autre" ? brand.categoryLabel || brand.category : "";
+  if (!title && !authorName && !thumb) return null;
+  return {
+    url: clean,
+    ...(title ? { title } : {}),
+    ...(authorName ? { authorName } : {}),
+    ...(thumb ? { thumbnailUrl: thumb } : {}),
+    ...(oembed?.provider ? { provider: oembed.provider } : {}),
+    ...(subject ? { subject } : {}),
+  };
+}
+
 export async function extractBrandProfile(
   env: Partial<Bindings>,
   cfg: BrainConfig | null,
@@ -899,11 +935,14 @@ export async function extractBrandProfile(
 
   const fallback = buildHeuristicBrand(seed, evidence);
   if (!fallback) return null;
+  let brand: BrandKit = fallback;
   if (cfg) {
     const llmBrand = await synthBrandWithLLM(cfg, seed, evidence, fallback);
-    if (llmBrand) return llmBrand;
+    if (llmBrand) brand = llmBrand;
   }
-  return fallback;
+  // Preuve de lecture : la vidéo source est bien récupérée et comprise (miniature + sujet).
+  const video = buildVideoProof(urls[0] || oembed?.url || "", oembed, brand);
+  return video ? { ...brand, video } : brand;
 }
 
 /** Résumé texte de la marque (injecté dans le prompt et dans le brief de campagne). */
@@ -911,6 +950,9 @@ export function brandSummary(brand: BrandKit | null | undefined): string {
   if (!brand) return "Aucune marque identifiée pour ce tour.";
   const lines = [
     `Marque : ${brand.name} (${brand.categoryLabel || brand.category}) — confiance ${Math.round((brand.confidence ?? 0.6) * 100)} %.`,
+    brand.video
+      ? `Vidéo source récupérée : ${brand.video.title || brand.video.url}${brand.video.authorName ? ` de ${brand.video.authorName}` : ""}${brand.video.subject ? ` — sujet : ${brand.video.subject}` : ""}.`
+      : "",
     brand.tagline ? `Accroche / positionnement : ${brand.tagline}` : "",
     brand.description ? `Description : ${brand.description}` : "",
     brand.tone.length ? `Ton : ${brand.tone.join(", ")}.` : "",

@@ -1,5 +1,5 @@
 // Agent automatique quotidien : lance les campagnes actives (même studio fermé), applique le
-// seuil qualité (90/100 par défaut), et envoie un message (studio + bot Telegram)
+// seuil qualité (70/100 par défaut), et envoie un message (studio + bot Telegram)
 // dès que les clips sont prêts. Interrupteur général ON/OFF et sélection des campagnes : table settings.
 
 import type { Hono } from "hono";
@@ -19,6 +19,8 @@ import type {
 } from "../shared/types";
 import { ACTIVE_STATUSES, AUTOMATION_CRON_HOUR_UTC, DEFAULT_QUALITY_MIN, MAX_ACTIVE_PROJECTS } from "./constants";
 import { automationQualityMin, getSettings, setSetting } from "./settings";
+import { brainConfig } from "./brain";
+import { refreshDailyTrendBrief } from "./trends";
 import { createCampaignGeneration, type CampaignDeps } from "./campaigns";
 import { unclippedCampaignMainVideos } from "./checkpoint";
 import { error, int, json, newId, nowMs, safeJsonParse, str } from "./util";
@@ -252,7 +254,8 @@ export function buildDigest(
   const campaigns = Array.from(byCampaign.values());
   const totalClips = campaigns.reduce((sum, c) => sum + c.clips.length, 0);
   const withClips = campaigns.filter((c) => c.clips.length > 0);
-  const threshold = fallbackMin || DEFAULT_QUALITY_MIN;
+  // Seuil affiché : celui de la campagne (ex. digest manuel à 90), sinon le seuil par défaut (70).
+  const threshold = campaigns.find((c) => c.minScore != null)?.minScore ?? fallbackMin ?? DEFAULT_QUALITY_MIN;
   const title =
     totalClips > 0
       ? `${totalClips} clip${totalClips > 1 ? "s" : ""} prêt${totalClips > 1 ? "s" : ""} pour ${withClips.length} campagne${withClips.length > 1 ? "s" : ""}`
@@ -561,8 +564,16 @@ export function registerAutomationRoutes(
         console.error("watchdog auto", e);
       }
     }
+    // Veille du jour : le cron rafraîchit les tendances et les sons des clips viraux qui sortent.
+    let trendsRefreshed = false;
+    try {
+      const brief = await refreshDailyTrendBrief(c.env, brainConfig(c.env));
+      trendsRefreshed = Boolean(brief?.live);
+    } catch (e) {
+      console.error("veille auto", e);
+    }
     const result = await runAutomation(c.env, deps, { reason: "cron" });
-    return json({ ...result, watchdog });
+    return json({ ...result, watchdog, trendsRefreshed });
   });
 
   app.get("/api/automation", async (c) => json(await getAutomationState(c.env)));

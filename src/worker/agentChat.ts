@@ -16,12 +16,13 @@ import type {
   AgentProposal,
   AgentStreamEvent,
   BrandKit,
+  BrandVideo,
   Campaign,
   AgentTrendBrief,
   DriveSummary,
 } from "../shared/types";
 import { PLATFORMS, STYLES } from "../shared/types";
-import { buildAgentConversation, extractExplicitPreferences, learnFromMessage } from "./agent";
+import { buildAgentConversation, extractExplicitPreferences, isFeedbackMessage, learnFromMessage } from "./agent";
 import { opuscarInfo, pickOpuscarDa } from "./opuscar";
 import { createConversation, getConversation, saveConversationTurn } from "./conversations";
 import { humanizeText } from "./humanizer";
@@ -112,16 +113,35 @@ function localReply(
   plan: AgentPlan,
   ready: boolean,
   drive?: DriveSummary | null,
+  extra: { feedback?: boolean; styleChanged?: boolean; video?: BrandVideo | null } = {},
 ): string {
   const parts: string[] = [];
-  if (brand) parts.push(`J'ai analysé ${brand.name} (${brand.categoryLabel || brand.category}) et choisi une direction fidèle à sa palette.`);
+  const video = extra.video || brand?.video || null;
+  const subject = video?.subject || brand?.categoryLabel || brand?.category || "";
+  if (brand) {
+    if (video && (video.title || video.authorName)) {
+      // Preuve de lecture : la vidéo a été récupérée (miniature + titre + auteur + sujet).
+      const title = video.title ? ` « ${video.title} »` : "";
+      const author = video.authorName ? ` de ${video.authorName}` : "";
+      parts.push(
+        `J'ai bien récupéré la vidéo${title}${author}${subject ? ` (sujet : ${subject})` : ""} : sa miniature et ce que j'en ai compris sont affichés ci-dessous.`,
+      );
+    }
+    if (extra.feedback && extra.styleChanged) {
+      parts.push(
+        `J'ai analysé ${brand.name} (${brand.categoryLabel || brand.category}) : je change de direction et pars sur le style « ${plan.styleName || plan.style} », fidèle à sa palette.`,
+      );
+    } else if (!video) {
+      parts.push(`J'ai analysé ${brand.name} (${brand.categoryLabel || brand.category}) et choisi une direction fidèle à sa palette.`);
+    }
+  }
   parts.push(baseReply);
   if (drive) {
     parts.push(`J'ai ouvert ton Drive « ${drive.name} » : ${driveCountsLine(drive.counts)}.`);
     if (drive.counts.mains) parts.push("Je découpe les passages viraux des vidéos principales, j'insère les B-roll en coupes pendant la voix et j'ajoute le CTA à la fin de chaque clip.");
   }
   if (trends?.live && trends.sounds.length) {
-    parts.push(`Son tendance repéré : ${trends.sounds[0].title} (à ajouter dans ${plan.platformLabel || plan.platform} à la publication).`);
+    parts.push(`Son tendance repéré : ${trends.sounds[0].title} (à ajouter au moment de la publication).`);
   } else if (trends?.live && trends.trends.length) {
     parts.push(`Tendance repérée : ${trends.trends[0].title}.`);
   }
@@ -293,7 +313,7 @@ export async function runAgentStream(
       "tool",
       `Marque identifiée : ${brand.name}`,
       "complete",
-      `${brand.categoryLabel || brand.category}${brand.sources.length ? ` · ${brand.sources.length} source(s)` : ""}`,
+      `${brand.categoryLabel || brand.category}${brand.video?.title ? ` · vidéo « ${brand.video.title.slice(0, 48)} »` : ""}${brand.sources.length ? ` · ${brand.sources.length} source(s)` : ""}`,
     );
   } else {
     activity("brand", "tool", "Marque analysée", "complete", "Aucune marque précise détectée — direction au plus juste");
@@ -402,6 +422,10 @@ export async function runAgentStream(
   const needsProjectChoice = plan.action === "choose";
   const generating = targetCampaign?.status === "generating";
   const ready = sourceReady && !needsProjectChoice && !generating;
+  // Tour de correction : l'utilisateur critique la direction proposée (ex. « le style est pas bon vu que c'est un jeu »).
+  const prevState = inputWithConv.state;
+  const feedbackTurn = isFeedbackMessage(message);
+  const styleChanged = Boolean(prevState?.started && prevState.style && state.style && prevState.style !== state.style);
   const missing = generating
     ? "Ce projet a déjà un rendu en cours. Attends la fin ou choisis un autre projet."
     : needsProjectChoice
@@ -410,7 +434,7 @@ export async function runAgentStream(
         ? undefined
         : driveError && state.driveUrl
           ? driveError
-          : "Ajoute une vidéo (trombone), colle un lien YouTube, TikTok ou Instagram, ou donne le lien d'un dossier Google Drive partagé, puis relance ou clique sur Lancer.";
+          : "Ajoute une vidéo (trombone), colle le lien d'une vidéo, ou donne le lien d'un dossier Google Drive partagé, puis relance ou clique sur Lancer.";
   const proposalTitle = targetCampaign?.name || plan.createName || plan.create?.name || "Nouveau projet";
   const styleMeta = STYLES.find((s) => s.id === plan.style);
   const platformMeta = PLATFORMS.find((p) => p.id === plan.platform);
@@ -463,7 +487,7 @@ export async function runAgentStream(
     "step",
     ready ? "Proposition prête à lancer" : "Proposition préparée",
     "complete",
-    `${proposal.platformLabel} · ${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brandStyleApplied ? " · palette marque" : ""}${daMeta ? ` · DA ${daMeta.name}` : ""}${ready ? "" : " · source manquante"}`,
+    `${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brandStyleApplied ? " · palette marque" : ""}${daMeta ? ` · DA ${daMeta.name}` : ""}${ready ? "" : " · source manquante"}`,
   );
 
   // Mise à jour du plan pour l'interface (marque, style, tendances).
@@ -498,7 +522,7 @@ export async function runAgentStream(
         trendsText: trendBriefText(trends),
         insightsText: insightsText(insights),
         driveText: driveTextForBrain(driveSummary, driveError),
-        proposalText: `${proposal.title} · ${proposal.platformLabel} · ${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brand ? ` · marque ${brand.name}` : ""} · ${ready ? "prête à lancer" : `pas encore prête (${missing || "source manquante"})`}`,
+        proposalText: `${proposal.title} · ${proposal.styleName} · ${proposal.minDur}–${proposal.maxDur} s${brand ? ` · marque ${brand.name}` : ""}${brand?.video?.title ? ` · vidéo « ${brand.video.title} »` : ""} · ${ready ? "prête à lancer" : `pas encore prête (${missing || "source manquante"})`}`,
       });
       const full = await streamBrainChat(cfg, messages, (text) => {
         if (!text) return;
@@ -526,7 +550,11 @@ export async function runAgentStream(
   }
 
   if (!reply.trim()) {
-    reply = localReply(base.reply, brand, trends, plan, ready, driveSummary);
+    reply = localReply(base.reply, brand, trends, plan, ready, driveSummary, {
+      feedback: feedbackTurn,
+      styleChanged,
+      video: brand?.video || null,
+    });
     const chunks = splitForLocalStream(reply);
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
@@ -567,6 +595,7 @@ export async function runAgentStream(
     brain: usedBrain ? "live" : "local",
     memory,
     ...(brand ? { brand } : {}),
+    ...(brand?.video ? { video: brand.video } : {}),
     ...(driveSummary ? { drive: driveSummary } : {}),
     ...(trends ? { trends } : {}),
     proposal,

@@ -1,6 +1,6 @@
 // Veille tendances & sons pour Clipio.
 // - Interroge une vraie recherche web (Tavily / NOVADA / Brave / Serper / DuckDuckGo public)
-//   pour les tendances de la semaine et les sons qui montent sur la plateforme visée.
+//   pour les tendances de la semaine et les sons qui montent, sans distinction de plateforme.
 // - Fait synthétiser les résultats par le modèle, avec sources. Sans résultat réel, aucune
 //   tendance ni musique n'est inventée : seul le playbook clipping est renvoyé (live=false).
 // - Cache en base (table agent_trends, créée à la demande) pour éviter les appels répétés.
@@ -61,7 +61,7 @@ async function writeTrendCache(env: Bindings, cacheKey: string, brief: AgentTren
 }
 
 /** Playbook clipping toujours disponible (règles qui marchent, indépendantes des modes). */
-export function clippingPlaybook(platform: PlatformId, brand?: BrandKit | null): string[] {
+export function clippingPlaybook(_platform: PlatformId, brand?: BrandKit | null): string[] {
   const base = [
     "Accroche dans la première seconde : phrase la plus forte ou question directe, zéro intro lente.",
     "Garde le format court : 15–45 s pour les comptes qui démarrent, coupe tout ce qui n'apporte pas d'info.",
@@ -69,34 +69,21 @@ export function clippingPlaybook(platform: PlatformId, brand?: BrandKit | null):
     "Sous-titres lisibles en gros, mots-clés surlignés, changement de plan ou de texte toutes les 2–3 s.",
     "Fin en boucle : la dernière phrase peut se relier à la première pour faire tourner la vidéo.",
     "Publie avec une question ou un choix simple en légende pour déclencher les commentaires.",
-    "Hashtags : 3 à 5 max, un large (thématique plateforme) + deux de niche + un de marque.",
+    "Hashtags : 3 à 5 max, un large (thématique du sujet) + deux de niche + un de marque.",
     "Réponds aux commentaires dans l'heure : c'est le signal le plus rentable pour un petit compte.",
     "Teste une variable à la fois (accroche, durée, son) et compare les vues / rétention à 3 s.",
   ];
-  if (platform === "tiktok") {
-    base.push("TikTok : ajoute un son tendance directement dans l'app au moment de publier (le rendu 4K garde l'audio original du rush).");
-    base.push("Sur TikTok, la rétention à 3 s et le taux de complétion comptent plus que le nombre de likes.");
-  } else if (platform === "reels") {
-    base.push("Instagram Reels : privilégie l'audio original et un texte à l'écran qui donne envie de sauvegarder le post.");
-    base.push("Sur Reels, les enregistrements et partages pèsent lourd : termine par une info utile à garder.");
-  } else {
-    base.push("YouTube Shorts : mets les mots-clés importants dans le titre et la première phrase parlée.");
-    base.push("Sur Shorts, vise la complétion et l'abonnement : annonce une suite ou une série.");
-  }
+  // Playbook unique, sans distinction de plateforme : le même clip se publie partout.
+  base.push("Garde l'audio original du rush : un son tendance s'ajoute au moment de publier s'il sert vraiment le clip.");
+  base.push("La rétention des 3 premières secondes et le taux de complétion comptent plus que le nombre de likes.");
   const preset = brand ? categoryPreset(brand.category) : null;
   const vibes = brand?.musicVibe?.length ? brand.musicVibe : preset?.musicVibe || [];
   if (vibes.length) base.push(`Univers musical de la marque : ${vibes.join(", ")}.`);
   return base.slice(0, 12);
 }
 
-function musicTipFor(platform: PlatformId): string {
-  if (platform === "tiktok") {
-    return "Le montage garde l'audio original du rush. Pour utiliser un son tendance, ajoute-le directement dans TikTok au moment de publier le clip (le son est lié à la publication, pas au rendu 4K).";
-  }
-  if (platform === "reels") {
-    return "Le montage garde l'audio original. Tu peux ajouter un extrait de son tendance depuis Instagram au moment de publier, si le brief le permet.";
-  }
-  return "Le montage garde l'audio original. Sur Shorts, choisis un son tendance dans l'app au moment de publier si cela sert le clip.";
+function musicTipFor(_platform: PlatformId): string {
+  return "Le montage garde l'audio original du rush. Pour utiliser un son tendance, ajoute-le au moment de publier le clip (le son est lié à la publication, pas au rendu 4K).";
 }
 
 function monthYear(): string {
@@ -107,27 +94,14 @@ function monthYear(): string {
   }
 }
 
-function buildQueries(platform: PlatformId, region: string, categoryLabel: string | null, brandName?: string): string[] {
+// Recherche unique et générique : Clipio apprend des clips viraux du moment, toutes plateformes confondues.
+function buildQueries(_platform: PlatformId, region: string, categoryLabel: string | null, brandName?: string): string[] {
   const my = monthYear();
   const country = region === "FR" ? "France" : region === "US" ? "États-Unis" : region;
-  if (platform === "tiktok") {
-    return [
-      `TikTok trending songs music ${my} ${country}`,
-      `TikTok tendances hashtags sons viraux ${my} ${country}`,
-      `${brandName ? `${brandName} ` : categoryLabel ? `${categoryLabel} ` : ""}TikTok trends ${my}`,
-    ];
-  }
-  if (platform === "reels") {
-    return [
-      `Instagram Reels trending songs music ${my} ${country}`,
-      `Instagram Reels trends Reels ${my} ${country}`,
-      `${brandName ? `${brandName} ` : categoryLabel ? `${categoryLabel} ` : ""}Instagram Reels trends ${my}`,
-    ];
-  }
   return [
-    `YouTube Shorts trending music ${my} ${country}`,
-    `YouTube Shorts trends ${my} ${country}`,
-    `${brandName ? `${brandName} ` : categoryLabel ? `${categoryLabel} ` : ""}YouTube Shorts trends ${my}`,
+    `clips viraux vidéos courtes tendances sons musiques ${my} ${country}`,
+    `viral short form video trends hooks sounds ${my} ${country}`,
+    `${brandName ? `${brandName} ` : categoryLabel ? `${categoryLabel} ` : ""}contenus viraux tendances ${my}`,
   ];
 }
 
@@ -158,18 +132,17 @@ function fallbackBrief(
 
 async function synthTrendsWithLLM(
   cfg: BrainConfig,
-  platform: PlatformId,
+  _platform: PlatformId,
   region: string,
   brand: BrandKit | null | undefined,
   results: WebResult[],
 ): Promise<{ summary: string; trends: AgentTrendItem[]; sounds: AgentSoundItem[]; hashtags: string[] } | null> {
-  const platformLabel = PLATFORMS.find((p) => p.id === platform)?.label || platform;
   const material = results
     .slice(0, 10)
     .map((r, i) => `[${i + 1}] ${r.title} — ${r.url}\n${r.content.slice(0, 650)}`)
     .join("\n\n");
   const date = new Date().toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
-  const prompt = `Tu es veilleur de tendances short-form (${platformLabel}, ${region}), nous sommes le ${date}.
+  const prompt = `Tu es veilleur de tendances de vidéos courtes verticales (${region}), nous sommes le ${date}.
 À partir UNIQUEMENT des résultats de recherche ci-dessous (aucune invention, aucune musique qui n'est pas citée dans les sources), prépare une veille utile pour Clipio${brand ? `, marque « ${brand.name} » (${brand.categoryLabel || brand.category}, ton ${brand.tone.join(", ") || "libre"})` : ""}.
 
 RÉSULTATS DE RECHERCHE :
@@ -231,7 +204,7 @@ Limites : 5 tendances, 6 sons, 8 hashtags. Si aucun son n'est cité dans les sou
     : [];
   const summary = String(parsed.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 320);
   if (!trends.length && !sounds.length && !summary) return null;
-  return { summary: summary || `Veille ${platformLabel} du ${date}.`, trends, sounds, hashtags };
+  return { summary: summary || `Veille du ${date}.`, trends, sounds, hashtags };
 }
 
 export interface TrendBriefArgs {
@@ -267,7 +240,7 @@ export async function getTrendBrief(
 
   const offline = String(env.CLIPIO_RESEARCH_OFFLINE || "") === "1";
   const queries = buildQueries(platform, region, preset.key !== "autre" ? preset.label : null, args.brand?.name);
-  onProgress?.("Recherche des tendances et sons du moment", preset.key !== "autre" ? preset.label : PLATFORMS.find((p) => p.id === platform)?.label);
+  onProgress?.("Recherche des tendances et sons du moment", preset.key !== "autre" ? preset.label : "tendances générales");
 
   const responses = offline ? [] : await Promise.all(queries.map((q) => webSearch(env, q, { max: 4 })));
   const results: WebResult[] = [];
@@ -342,13 +315,27 @@ export async function getTrendBrief(
   return brief;
 }
 
+/**
+ * Veille quotidienne forcée (cron) : Clipio apprend chaque jour des clips viraux qui sortent,
+ * sans distinction de plateforme. Le résultat est remis en cache pour les conversations du jour.
+ */
+export async function refreshDailyTrendBrief(
+  env: Partial<Bindings> & { DB: Bindings["DB"] },
+  cfg: BrainConfig | null,
+): Promise<AgentTrendBrief | null> {
+  try {
+    return await getTrendBrief(env, cfg, { platform: "tiktok", force: true, message: "clips viraux du moment" });
+  } catch {
+    return null;
+  }
+}
+
 /** Texte compact de la veille pour le prompt système. */
 export function trendBriefText(trends: AgentTrendBrief | null | undefined): string {
   if (!trends) return "Aucune veille pour ce tour.";
   const lines: string[] = [];
-  const label = PLATFORMS.find((p) => p.id === trends.platform)?.label || trends.platform;
   lines.push(
-    `Plateforme ${label} · région ${trends.region} · ${trends.live ? `données web réelles (${trends.provider || "recherche"})` : "playbook seulement, aucune tendance vérifiée"}.`,
+    `Veille · région ${trends.region} · ${trends.live ? `données web réelles (${trends.provider || "recherche"})` : "playbook seulement, aucune tendance vérifiée"}.`,
   );
   if (trends.summary) lines.push(`Résumé : ${trends.summary}`);
   if (trends.trends.length) {

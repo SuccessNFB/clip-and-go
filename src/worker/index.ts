@@ -1350,21 +1350,28 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   // (aucun appel LLM) même si le corps de la requête ne le demande pas.
   const dbBrief = await campaignBriefForProject(env, row);
   const strict = isStrictBrief(dbBrief) || briefRaw?.strict === true;
-  const campaign = briefRaw
+  // Le brief en base complète celui du runner (nom de marque, catégorie… absents du brief moteur).
+  const briefSrc: Record<string, unknown> | null = briefRaw || dbBrief || null;
+  const brandKitRaw = ((briefRaw?.brandKit ?? dbBrief?.brandKit) && typeof (briefRaw?.brandKit ?? dbBrief?.brandKit) === "object"
+    ? (briefRaw?.brandKit ?? dbBrief?.brandKit)
+    : null) as Record<string, unknown> | null;
+  const campaign = briefSrc
     ? {
         strict,
-        name: str(briefRaw.name).slice(0, 90) || undefined,
-        notes: str(briefRaw.notes).replace(/\s+/g, " ").trim().slice(0, 2000) || undefined,
-        cpm: briefRaw.cpm != null && Number.isFinite(Number(briefRaw.cpm)) ? Number(briefRaw.cpm) : null,
-        geo: Array.isArray(briefRaw.geo) ? briefRaw.geo.map((x) => String(x).slice(0, 24)).slice(0, 12) : [],
-        tags: Array.isArray(briefRaw.tags) ? briefRaw.tags.map((x) => String(x).slice(0, 40)).slice(0, 15) : [],
-        forbidden: Array.isArray(briefRaw.forbidden) ? briefRaw.forbidden.map((x) => String(x).slice(0, 140)).slice(0, 20) : [],
-        accounts: Array.isArray(briefRaw.accounts)
-          ? briefRaw.accounts
+        name: str(briefSrc.name).slice(0, 90) || undefined,
+        notes: str(briefSrc.notes).replace(/\s+/g, " ").trim().slice(0, 2000) || undefined,
+        cpm: briefSrc.cpm != null && Number.isFinite(Number(briefSrc.cpm)) ? Number(briefSrc.cpm) : null,
+        geo: Array.isArray(briefSrc.geo) ? briefSrc.geo.map((x) => String(x).slice(0, 24)).slice(0, 12) : [],
+        tags: Array.isArray(briefSrc.tags) ? briefSrc.tags.map((x) => String(x).slice(0, 40)).slice(0, 15) : [],
+        forbidden: Array.isArray(briefSrc.forbidden) ? briefSrc.forbidden.map((x) => String(x).slice(0, 140)).slice(0, 20) : [],
+        accounts: Array.isArray(briefSrc.accounts)
+          ? briefSrc.accounts
               .map((a) => ({ network: str((a as Row)?.network).slice(0, 24), handle: str((a as Row)?.handle).slice(0, 60) }))
               .filter((a) => a.handle)
               .slice(0, 12)
           : [],
+        brandName: str(brandKitRaw?.name).slice(0, 80) || undefined,
+        brandCategory: str(brandKitRaw?.categoryLabel).slice(0, 60) || str(brandKitRaw?.category).slice(0, 60) || undefined,
       }
     : null;
   const clean = utterances
@@ -1380,7 +1387,7 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
       .bind(duration || null, JSON.stringify(clean.slice(0, 1500)), now + 15 * 60 * 1000, now, id)
       .run();
   }
-  // Seuil qualité du projet (campagnes : 90 par défaut) : seuls les clips au-dessus sont retenus.
+  // Seuil qualité du projet (campagnes : 70 par défaut) : seuls les clips au-dessus sont retenus.
   const qualityMin = int(project.options?.qualityMin, 0, 0, 100);
   // Retours réels du studio (notes des lancements passés) transmis à l'analyse.
   let performance: string | undefined;
@@ -1661,7 +1668,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
   const qualityThreshold =
     body.minScore != null && Number.isFinite(Number(body.minScore))
       ? Math.round(Number(body.minScore))
-      : int(rowOptions.qualityMin, 90, 0, 100);
+      : int(rowOptions.qualityMin, 70, 0, 100);
   const doneStage =
     totalPublished === 0 && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold}/100`.slice(0, 120) : "Clips prêts";
   stmts.push(

@@ -238,11 +238,8 @@ function buildLessons(
         return `${name} (${s.top}/${s.total} positifs)`;
       });
     if (styleLines.length) lessons.push(`Styles qui marchent le mieux pour cet utilisateur : ${styleLines.join(", ")}.`);
-    const platformLines = [...byPlatform.entries()].slice(0, 3).map(([id, p]) => {
-      const name = PLATFORMS.find((x) => x.id === id)?.label || id;
-      return `${name} (${p.top}/${p.total} positifs)`;
-    });
-    if (platformLines.length) lessons.push(`Plateformes : ${platformLines.join(", ")}.`);
+    // Pas de classement par plateforme : seul le style, la durée et le son comptent.
+    void byPlatform;
     const topSounds = top.map((r) => r.sound || r.launch?.sound || "").filter(Boolean);
     if (topSounds.length) lessons.push(`Sons associés aux retours positifs : ${Array.from(new Set(topSounds)).slice(0, 4).join(", ")}.`);
     // Durée : compare les formats des retours positifs et négatifs.
@@ -266,7 +263,7 @@ function buildLessons(
     const notes = rated
       .filter((r) => r.note && r.note.length >= 8)
       .slice(0, 2)
-      .map((r) => `"${r.note}"${r.launch ? ` (${STYLES.find((x) => x.id === r.launch!.style)?.name || r.launch.style}, ${PLATFORMS.find((x) => x.id === r.launch!.platform)?.label || r.launch.platform})` : ""}`);
+      .map((r) => `"${r.note}"${r.launch ? ` (${STYLES.find((x) => x.id === r.launch!.style)?.name || r.launch.style})` : ""}`);
     if (notes.length) lessons.push(`Retours terrain à retenir : ${notes.join(" ; ")}.`);
   } else {
     lessons.push(`${launches.length} lancement(s) enregistré(s), encore aucun retour de performance : demande à l'utilisateur ce qui a marché pour apprendre de ses résultats.`);
@@ -376,9 +373,8 @@ export function insightsText(insights: AgentInsightSummary | null | undefined): 
     lines.push("Derniers lancements :");
     for (const r of recent) {
       const st = STYLES.find((s) => s.id === r.style)?.name || r.style;
-      const pl = PLATFORMS.find((p) => p.id === r.platform)?.label || r.platform;
       lines.push(
-        `- ${r.title} · ${st} · ${pl}${r.brandName ? ` · marque ${r.brandName}` : ""}${r.status ? ` · rendu ${r.status}` : ""}${r.clipsCount ? ` · ${r.clipsCount} clip(s)` : ""}${r.feedback ? ` · retour ${r.feedback}` : ""}`,
+        `- ${r.title} · ${st}${r.brandName ? ` · marque ${r.brandName}` : ""}${r.status ? ` · rendu ${r.status}` : ""}${r.clipsCount ? ` · ${r.clipsCount} clip(s)` : ""}${r.feedback ? ` · retour ${r.feedback}` : ""}`,
       );
     }
   }

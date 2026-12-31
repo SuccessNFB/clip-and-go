@@ -284,7 +284,7 @@ export default function CampaignPage() {
             tips={[
               "Dépose vidéos, musiques et briefs dans la médiathèque.",
               "Étoile les vidéos que tu veux mettre en avant.",
-              "Ajoute des références TikTok, YouTube ou Instagram au brief.",
+              "Ajoute des vidéos de référence au brief.",
             ]}
             actions={[
               { label: "Ouvrir la médiathèque", hint: "Médias, favoris et briefs", href: `/studio/campaigns/${id}/media` },

@@ -26,6 +26,7 @@ import {
   buildBrollWindows,
   resolveReferenceTokens,
   buildCaptionGroups,
+  mergeCaptionWords,
   buildCompositionHtml,
   hyperframesRenderArgs,
   prepareBaseClip,
@@ -644,6 +645,33 @@ await check("sous-titres : la densité de texte pilote la taille des groupes", (
   assert.ok(gh.length > gl.length, `high = ${gh.length} groupes, low = ${gl.length}`);
   assert.ok(gh.every((g) => g.words.length <= 3), "groupes courts en densité haute");
   assert.ok(gl.some((g) => g.words.length >= 4), "groupes plus longs en densité basse");
+});
+
+await check("sous-titres : jamais de mot coupé, d'apostrophe isolée ni de ponctuation séparée", () => {
+  const raw = [
+    { w: "j", s: 0, e: 0.2 }, { w: "'ai", s: 0.22, e: 0.4 }, { w: "pas", s: 0.42, e: 0.6 },
+    { w: "l'", s: 0.62, e: 0.7 }, { w: "image", s: 0.72, e: 1.0 }, { w: "?", s: 1.02, e: 1.1 },
+    { w: "vas", s: 1.4, e: 1.6 }, { w: "-y", s: 1.62, e: 1.8 },
+    { w: "lève", s: 2.0, e: 2.2 }, { w: "-toi", s: 2.22, e: 2.4 },
+    { w: "l", s: 2.6, e: 2.7 }, { w: "'action", s: 2.72, e: 3.0 },
+    { w: "qu", s: 3.2, e: 3.3 }, { w: "'on", s: 3.32, e: 3.5 }, { w: "10", s: 3.52, e: 3.7 }, { w: "millions", s: 3.72, e: 4.0 },
+  ];
+  const merged = mergeCaptionWords(raw);
+  assert.deepEqual(
+    merged.map((w) => w.t),
+    ["j'ai", "pas", "l'image?", "vas-y", "lève-toi", "l'action", "qu'on", "10", "millions"],
+  );
+  // La ponctuation recollée ne crée pas de mot plus long que nécessaire et garde la fin du mot.
+  assert.equal(merged[2].e, 1.1);
+  const groups = buildCaptionGroups(raw, 4.2, { maxWords: 4, maxChars: 22, gap: 0.6 });
+  const tokens = groups.flatMap((g) => g.words.map((w) => w.t));
+  assert.ok(!tokens.some((t) => /^['’\-–]/.test(t)), `aucun groupe ne commence par apostrophe ou tiret : ${tokens.join(" | ")}`);
+  assert.ok(!tokens.some((t) => /^[.,!?;:…»]+$/.test(t)), "aucune ponctuation seule");
+  for (let i = 0; i < groups.length; i++) {
+    for (const w of groups[i].words) {
+      assert.ok(groups[i].start <= w.s + 0.001 && w.e <= groups[i].end + 0.001, "mot contenu dans son groupe");
+    }
+  }
 });
 
 // ---------------------------------------------------------------------------

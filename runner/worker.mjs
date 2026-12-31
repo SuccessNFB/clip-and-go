@@ -733,7 +733,7 @@ async function processJob(project) {
     if (!clips.length) {
       // Seuil qualité (90 par défaut) : aucun clip ne passe → projet terminé proprement, rien n'est publié.
       if (analysis.minScore) {
-        const threshold = Number(analysis.minScore) || 90;
+        const threshold = Number(analysis.minScore) || 70;
         log(`aucun clip au-dessus de ${threshold}/100 — rien publié`);
         await api(`/api/runner/projects/${id}/complete`, {
           method: "POST",
@@ -1395,7 +1395,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     );
     if (!clips.length) {
       if (analysis?.minScore) {
-        const min = Number(analysis.minScore) || 90;
+        const min = Number(analysis.minScore) || 70;
         qualityEmpty = qualityEmpty || { minScore: min, raws: 0 };
         qualityEmpty.raws += 1;
       }
@@ -1534,7 +1534,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     }
     // Rien au-dessus du seuil et plus rien à analyser : on termine proprement si un seuil qualité explique le vide.
     if (qualityEmpty || qMin > 0) {
-      const threshold = qMin || 90;
+      const threshold = qMin || 70;
       await api(`/api/runner/projects/${id}/complete`, {
         method: "POST",
         body: {
@@ -2358,7 +2358,7 @@ async function processCampaignJob(project) {
       const clips = analysis.clips || [];
       if (!clips.length) {
         if (analysis.minScore) {
-          const min = Number(analysis.minScore) || 90;
+          const min = Number(analysis.minScore) || 70;
           qualityEmpty = qualityEmpty || { minScore: min, raws: 0 };
           qualityEmpty.raws += 1;
           log(`aucun clip au-dessus de ${min}/100 pour raw/${raw.name} — rien retenu`);
@@ -2519,7 +2519,7 @@ async function processCampaignJob(project) {
       );
     }
 
-    const qualityThreshold = qualityEmpty?.minScore || Number(project.options?.qualityMin) || 90;
+    const qualityThreshold = qualityEmpty?.minScore || Number(project.options?.qualityMin) || 70;
     if (!publishedClips) {
       log(`aucun clip au-dessus de ${qualityThreshold}/100 sur ${qualityEmpty.raws} vidéo(s) — rien publié`);
     }

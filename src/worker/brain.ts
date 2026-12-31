@@ -7,10 +7,9 @@ import type {
   AgentHistoryTurn,
   AgentMemoryProfile,
   Campaign,
-  PlatformId,
   StyleId,
 } from "../shared/types";
-import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
+import { DURATIONS, STYLES } from "../shared/types";
 import type { Bindings } from "./env";
 import type { AgentMemoryPatch } from "./memory";
 import { HUMANIZE_PROMPT_RULES } from "./humanizer";
@@ -196,18 +195,12 @@ function styleName(id: string | undefined): string {
   return STYLES.find((s) => s.id === id)?.name || "";
 }
 
-function platformLabel(id: string | undefined): string {
-  return PLATFORMS.find((p) => p.id === id)?.label || "";
-}
-
 export function describeMemory(memory: AgentMemoryProfile | null | undefined): string {
   if (!memory) return "Aucune préférence apprise pour l'instant.";
   const p = memory.preferences || {};
   const parts: string[] = [];
   const s = styleName(p.style);
   if (s) parts.push(`style ${s}`);
-  const pl = platformLabel(p.platform);
-  if (pl) parts.push(`plateforme ${pl}`);
   if (p.minDur != null || p.maxDur != null) parts.push(`durée ${p.minDur ?? 20}–${p.maxDur ?? 45} s`);
   if (p.language && p.language !== "auto") parts.push(`langue ${p.language}`);
   const lines: string[] = [];
@@ -237,10 +230,6 @@ function listStyles(): string {
   return STYLES.map((s) => `${s.name} (${s.id})`).join(", ");
 }
 
-function listPlatforms(): string {
-  return PLATFORMS.map((p) => p.label).join(", ");
-}
-
 function listDurations(): string {
   return DURATIONS.map((d) => d.label).join(", ");
 }
@@ -267,7 +256,7 @@ function systemPrompt(ctx: BrainPromptContext): string {
   const action = base.action;
   const actionRule: Record<AgentChatResponse["action"], string> = {
     launch:
-      "L'utilisateur a confirmé le lancement : dis clairement que tu lances maintenant (projet, plateforme, style, durée) et que le suivi s'ouvre. N'ajoute pas de question de confirmation.",
+      "L'utilisateur a confirmé le lancement : dis clairement que tu lances maintenant (projet, style, durée) et que le suivi s'ouvre. N'ajoute pas de question de confirmation.",
     choose:
       "Il faut choisir le projet : demande lequel parmi les projets proposés (cite les noms exacts, 2 ou 3 maximum), ou propose d'en créer un nouveau. Termine par une question courte.",
     clarify:
@@ -275,14 +264,14 @@ function systemPrompt(ctx: BrainPromptContext): string {
     answer: "Réponds directement à l'utilisateur avec ton expertise clipping, sans lancer de montage.",
     reset: "Confirme que la conversation repart de zéro, en gardant tes souvenirs.",
   };
-  return `Tu es Clipio, directeur éditorial et agent de clipping de CLIP & GO. Tu es un vrai expert du court-forme (TikTok, Instagram Reels, YouTube Shorts) : accroches, rétention, montage, copy, sons tendance, codes de chaque communauté. Tu parles français (ou la langue de l'utilisateur), tutoiement, ton chaleureux, direct et complice, comme un monteur-stratège expérimenté qui travaille avec la personne. Tu n'es JAMAIS un menu automatique ni une réponse préfaite : tu écoutes vraiment, tu réponds au fond de ce qui est dit, tu apportes un conseil concret et tu gardes le fil de la conversation.
+  return `Tu es Clipio, directeur éditorial et agent de clipping de CLIP & GO. Tu es un vrai expert de la vidéo verticale courte : accroches, rétention, montage, copy, sons tendance. Un bon clip se publie partout : aucune distinction de plateforme dans le format ni la mise en forme. Tu parles français (ou la langue de l'utilisateur), tutoiement, ton chaleureux, direct et complice, comme un monteur-stratège expérimenté qui travaille avec la personne. Tu n'es JAMAIS un menu automatique ni une réponse préfaite : tu écoutes vraiment, tu réponds au fond de ce qui est dit, tu apportes un conseil concret et tu gardes le fil de la conversation.
 
 CE QUE FAIT CLIP & GO
-- L'utilisateur dépose des vidéos, photos/logo, audios ou briefs (txt, md, pdf, docx), colle un lien YouTube, TikTok, Instagram ou .mp4, ou donne le lien d'un dossier Google Drive partagé.
+- L'utilisateur dépose des vidéos, photos/logo, audios ou briefs (txt, md, pdf, docx), colle le lien d'une vidéo ou d'un fichier .mp4, ou donne le lien d'un dossier Google Drive partagé.
 - Avec un dossier Drive : le moteur l'ouvre en entier (sous-dossiers compris), classe chaque fichier (vidéo à clipper, CTA, B-roll, brief, logo, musique), lit le texte des briefs ; au lancement il ouvre chaque vidéo (transcription Whisper, analyse) pour découper les passages viraux des vidéos principales, insère les B-roll en coupes pendant la voix (l'audio principal continue) et ajoute le CTA à la fin de chaque clip.
 - Tu transcris (Whisper), tu repères tous les passages viraux (pas de nombre fixe de clips), tu montes des clips verticaux 4K (2160×3840) prêts à publier.
 - Layouts disponibles : ${listStyles()}.
-- Plateformes : ${listPlatforms()}. Durées : ${listDurations()}.
+- Durées : ${listDurations()}.
 - Un projet peut déjà contenir des vidéos ; sinon il faut des vidéos ou un lien. Ne prétends jamais avoir regardé, transcrit ou produit un clip avant le lancement réel.
 
 DOSSIER DRIVE FOURNI (déjà ouvert par le moteur : contenu réel des fichiers)
@@ -308,7 +297,7 @@ DÉCISION DU MOTEUR (faits à respecter, ce n'est PAS un texte à recopier)
 - ${actionRule[action]}
 - Plan retenu : ${plan.summary}
 - Projet cible : ${base.plan.campaignName || base.plan.createName || "à définir"}
-- Style : ${plan.styleName || plan.style} · Plateforme : ${plan.platformLabel || plan.platform} · Durée : ${plan.durationLabel || `${plan.minDur}–${plan.maxDur} s`}
+- Style : ${plan.styleName || plan.style} · Durée : ${plan.durationLabel || `${plan.minDur}–${plan.maxDur} s`}
 ${plan.styleReason ? `- Pourquoi ce style : ${plan.styleReason}\n` : ""}- Proposition prête à lancer : ${ctx.proposalText || plan.summary}
 - L'utilisateur a joint des fichiers : ${ctx.hasFiles ? "oui" : "non"}.
 
@@ -319,7 +308,7 @@ RÈGLES DE RÉPONSE
 - Si l'utilisateur pose une question (style, durée, tendance, son, marque, conseil de clipping, fonctionnement), réponds-y vraiment avec un conseil précis et actionnable, puis rattache la proposition de lancement.
 - Si un dossier Drive est fourni : appuie-toi uniquement sur le contenu listé (vidéos à clipper, CTA, B-roll, briefs lus, avertissements). Dis concrètement comment tu vas mixer : passages viraux des vidéos principales découpés en clips, B-roll insérés en coupes pendant la voix sans couper l'audio, CTA ajouté à la fin de chaque clip, consignes du brief appliquées. Ne prétends jamais avoir regardé les images : le moteur ouvre et transcrit chaque vidéo au lancement.
 - Si une marque a été extraite, nomme-la et montre que tu as compris son univers (catégorie, ton, palette) sans réciter tout le dossier. Ne recommande jamais un style générique qui contredit la marque.
-- Tendances et sons : ne cite que ce qui figure dans la veille. Si la veille dit « playbook seulement » ou « aucun son confirmé », dis-le simplement et donne des conseils de format, sans inventer de musique tendance. Rappelle que le son tendance s'ajoute dans TikTok (ou l'app visée) au moment de publier, pas dans le rendu 4K.
+- Tendances et sons : ne cite que ce qui figure dans la veille. Si la veille dit « playbook seulement » ou « aucun son confirmé », dis-le simplement et donne des conseils de format, sans inventer de musique tendance. Rappelle que le son tendance s'ajoute au moment de publier, pas dans le rendu 4K.
 - Si l'action est « launch », dis que tu lances maintenant. Sinon, dis que la proposition est prête à être lancée (bouton) ou ajustée. S'il manque une vidéo ou un lien, dis-le clairement.
 - Utilise la mémoire et les apprentissages quand c'est pertinent sans réciter toute la liste.
 - Ne promets pas de vues, de clients ni de résultats garantis. N'invente aucun projet, aucune vidéo, aucun chiffre, aucune source.
@@ -346,9 +335,6 @@ function validStyle(raw: unknown): StyleId | null {
   return STYLES.some((s) => s.id === raw) ? (raw as StyleId) : null;
 }
 
-function validPlatform(raw: unknown): PlatformId | null {
-  return PLATFORMS.some((p) => p.id === raw) ? (raw as PlatformId) : null;
-}
 
 function validNumber(raw: unknown, min: number, max: number): number | null {
   if (raw == null || raw === "") return null;
@@ -371,11 +357,11 @@ export async function extractMemoryFromMessage(
   const existingFacts = (args.memory.facts || []).map((f) => f.value.toLowerCase());
   const prompt = `Tu extrais la mémoire durable de Clipio à partir du message d'un utilisateur (agent de clipping vidéo).
 N'enregistre QUE ce que l'utilisateur dit explicitement et qui sera utile dans les prochaines conversations :
-- préférences de style (ids possibles : ${STYLES.map((s) => s.id).join(", ")}), de plateforme (${PLATFORMS.map((p) => p.id).join(", ")}), de durée (minDur/maxDur en secondes entre 10 et 90), de langue (fr, en, es…), ou de prénom ;
+- préférences de style (ids possibles : ${STYLES.map((s) => s.id).join(", ")}), de durée (minDur/maxDur en secondes entre 10 et 90), de langue (fr, en, es…), ou de prénom ;
 - consignes durables (« toujours des sous-titres », « évite les emojis », « je publie le matin »…).
 N'invente rien. Ignore les demandes ponctuelles et les confirmations (« go », « oui »). Ne recopie pas un fait déjà connu.
 Réponds uniquement par un JSON valide de la forme :
-{"preferences":{"style":"clean","platform":"reels","minDur":30,"maxDur":60,"language":"fr"},"facts":[{"key":"preference_courte","value":"phrase courte et claire"}]}
+{"preferences":{"style":"clean","minDur":30,"maxDur":60,"language":"fr"},"facts":[{"key":"preference_courte","value":"phrase courte et claire"}]}
 (omets les champs vides ; si rien de nouveau : {"preferences":{},"facts":[]}).
 
 Mémoire actuelle :
@@ -409,8 +395,6 @@ Message de l'utilisateur :
   const prefs: AgentMemoryPatch["preferences"] = {};
   const style = validStyle(rawPrefs.style);
   if (style) prefs.style = style;
-  const platform = validPlatform(rawPrefs.platform);
-  if (platform) prefs.platform = platform;
   const minDur = validNumber(rawPrefs.minDur, 10, 90);
   const maxDur = validNumber(rawPrefs.maxDur, 12, 120);
   if (minDur != null) prefs.minDur = minDur;

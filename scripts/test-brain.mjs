@@ -357,7 +357,8 @@ try {
     });
     const system = seen.streamMessages[0].content;
     assert.match(system, /Podcast Clean/);
-    assert.match(system, /Instagram Reels/);
+    assert.match(system, /vidéo verticale courte/);
+    assert.doesNotMatch(system, /Instagram Reels|TikTok|YouTube Shorts/);
     assert.match(system, /formats courts et rythmés/);
     assert.equal(result2.response.plan.style, "clean");
     assert.equal(result2.response.plan.platform, "reels");
@@ -589,6 +590,13 @@ try {
     assert.ok(brand.sources.some((s) => s.url === "https://clairesolidaire.fr"), "source page créatrice citée");
     assert.ok(brand.sources.some((s) => s.url === "https://www.youtube.com/watch?v=abc12345"), "source vidéo citée");
     assert.match(brandSummary(brand), /Palette : accent #1c7c6b/);
+    // Preuve de lecture : miniature (repli YouTube), titre, auteur et sujet déduit.
+    assert.ok(brand.video, "vidéo source récupérée");
+    assert.equal(brand.video.title, "Mon documentaire sur les réfugiés");
+    assert.equal(brand.video.authorName, "Claire Solidaire");
+    assert.equal(brand.video.thumbnailUrl, "https://i.ytimg.com/vi/abc12345/hqdefault.jpg");
+    assert.match(brand.video.subject || "", /Humanitaire/i);
+    assert.match(brandSummary(brand), /Vidéo source récupérée/);
   });
 
   await check("marque hors ligne : heuristique depuis la demande (association humanitaire → clean, pas de style générique)", async () => {
@@ -612,7 +620,9 @@ try {
     assert.equal(brief.sounds.length, 0);
     assert.ok(brief.playbook.length >= 4);
     assert.match(brief.summary, /aucune tendance non vérifiée/i);
-    assert.match(brief.musicTip, /TikTok/);
+    // Plus aucune allusion de plateforme dans le format : consigne de publication générique.
+    assert.doesNotMatch(brief.musicTip, /TikTok|Instagram|Reels|Shorts|YouTube/);
+    assert.match(brief.musicTip, /audio original/i);
     assert.match(clippingPlaybook("tiktok")[0], /./);
   });
 
@@ -647,7 +657,7 @@ try {
     assert.equal(brief.sounds[0].title, "Espresso");
     assert.ok(brief.hashtags.includes("#gaming"));
     assert.ok(brief.sources.some((s) => s.url === "https://example.com/tiktok-trends"));
-    assert.match(brief.musicTip, /TikTok/);
+    assert.doesNotMatch(brief.musicTip, /TikTok|Instagram|Reels|Shorts|YouTube/);
     assert.match(brief.musicTip, /publication/i);
   });
 

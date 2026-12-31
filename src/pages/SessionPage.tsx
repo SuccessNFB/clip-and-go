@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
 import { Spinner, usePresence, useToast } from "../lib/ui";
 import type { CampaignDetail, Clip, Project, ProjectAssembly, ProjectLive, StyleId } from "../shared/types";
-import { ACTIVE_CLIP_STATUSES, PLATFORMS, STYLES, engineShort } from "../shared/types";
+import { ACTIVE_CLIP_STATUSES, STYLES, engineShort } from "../shared/types";
 import { VideoPlayer } from "../components/ui/video-player";
 import { ClipioMascot } from "../components/ClipioMascot";
 import LiveStudio from "../components/LiveStudio";
@@ -15,6 +15,7 @@ import { estimateDuration, formatEta } from "../lib/eta";
 import "../components/clip-workspace.css";
 import {
   AlertTriangle,
+  BookOpenText,
   Check,
   Clapperboard,
   Copy,
@@ -32,6 +33,16 @@ import {
 function formatDur(sec: number): string {
   const s = Math.max(0, Math.round(Number(sec) || 0));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** Texte de transcription lisible : élisions et ponctuation recollées (« j 'ai » → « j'ai »). */
+function prettyTranscriptText(raw: string): string {
+  return String(raw || "")
+    .replace(/\s+([’'])/g, "$1")
+    .replace(/([’'])\s+/g, "$1")
+    .replace(/\s+([,.!?;:»])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function formatRetryDate(ms: number): string {
@@ -204,8 +215,8 @@ export default function SessionPage() {
   // Style affiché pour cette session = celui du projet rendu (pas le style actuel de la campagne,
   // qui change après un « Changer de style »).
   const currentStyleId = (project?.style || campaign?.campaign.brief.style || "neon") as StyleId;
-  const platformLabel = PLATFORMS.find((p) => p.id === project?.platform)?.label || "TikTok";
   const styleName = STYLES.find((s) => s.id === currentStyleId)?.name || currentStyleId;
+  const transcript = Array.isArray(project?.transcript) ? project.transcript : [];
 
   async function copyText(text: string, label: string) {
     try {
@@ -337,7 +348,6 @@ export default function SessionPage() {
               {busy && !queued && <Loader2 size={13} className="spin" />} {statusWord}
             </span>
             <span className="sess-pill">{campaign?.campaign.brief?.referenceStyle ? "Style appris" : "Montage sur mesure"}</span>
-            <span className="sess-pill">{platformLabel}</span>
             {eta && (
               <span className="sess-pill sess-pill-eta" title="Estimation selon la taille du projet et l'avancement">
                 <Timer size={13} />
@@ -404,6 +414,27 @@ export default function SessionPage() {
       </header>
 
       {loadError && <p className="sess-warn">{loadError}</p>}
+
+      {transcript.length > 0 && (
+        <details className="sess-transcript" open>
+          <summary>
+            <span>
+              <BookOpenText size={15} /> Transcription complète
+            </span>
+            <small>
+              {transcript.length} segment{transcript.length > 1 ? "s" : ""} · texte intégral analysé par Clipio, sans mots coupés
+            </small>
+          </summary>
+          <div className="sess-transcript-body">
+            {transcript.map((u, i) => (
+              <p key={i}>
+                <span className="sess-transcript-time">{formatDur(u.s)}</span>
+                {prettyTranscriptText(u.text)}
+              </p>
+            ))}
+          </div>
+        </details>
+      )}
 
       {project.status === "error" ? (
         <>

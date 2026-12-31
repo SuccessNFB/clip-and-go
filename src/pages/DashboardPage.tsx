@@ -4,8 +4,9 @@ import { api, ApiError, streamAgentChat, uploadCampaignFile } from "../lib/api";
 import { Icon, useToast } from "../lib/ui";
 import { addBriefFilesToNotes, BRIEF_EXT_RE, prepareLogoFile, sanitizeFileName } from "../lib/files";
 import { findDriveUrl, importDriveIntoCampaign, nonDriveUrl } from "../lib/driveImport";
-import type { AgentChatResponse, AgentConversationState, AgentMemoryProfile, AgentPlan, Campaign, PlatformId, Project, StyleId } from "../shared/types";
-import { DURATIONS, PLATFORMS, STYLES } from "../shared/types";
+import type { AgentChatResponse, AgentConversationState, AgentMemoryProfile, AgentPlan, BrandKit, BrandVideo, Campaign, PlatformId, Project, StyleId } from "../shared/types";
+import { DURATIONS, STYLES } from "../shared/types";
+import { VideoProofCard } from "../components/VideoProofCard";
 import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
 import { ClipioCompanion } from "../components/ClipioCompanion";
 import { PrepDialog, type PrepState } from "../components/PrepDialog";
@@ -26,13 +27,15 @@ interface ChatTurn {
   text: string;
   choices?: { label: string; value: string }[];
   streaming?: boolean;
+  brand?: BrandKit;
+  video?: BrandVideo;
 }
 
 const SUGGESTIONS = [
   "Clips viraux",
   "Podcast 30–60 s",
   "Meilleurs moments",
-  "TikTok néon 20–45 s",
+  "Néon punchy 20–45 s",
 ];
 
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm|mkv|avi|mts|3gp)$/i;
@@ -83,7 +86,8 @@ export default function DashboardPage() {
   const [projectChoice, setProjectChoice] = useState<string>("auto");
   const [newProjectName, setNewProjectName] = useState("");
   const [style, setStyle] = useState<StyleId>("neon");
-  const [platform, setPlatform] = useState<PlatformId>("tiktok");
+  // Plateforme interne (compatibilité API) : plus aucune distinction affichée, un bon clip se publie partout.
+  const [platform] = useState<PlatformId>("tiktok");
   const [durationIdx, setDurationIdx] = useState(1);
   const [language, setLanguage] = useState("auto");
   const [options, setOptions] = useState({ captions: true, hook: true, progress: false, watermark: false });
@@ -571,16 +575,20 @@ export default function DashboardPage() {
     }
 
     const finalText = res.reply || acc;
+    const proof = {
+      ...(res.brand ? { brand: res.brand } : {}),
+      ...(res.video || res.brand?.video ? { video: res.video || res.brand?.video } : {}),
+    };
     if (assistantAdded) {
       setChat((prev) =>
         prev.map((m) =>
-          m.id === assistantId ? { ...m, text: finalText, choices: res.choices, streaming: false } : m,
+          m.id === assistantId ? { ...m, text: finalText, choices: res.choices, streaming: false, ...proof } : m,
         ),
       );
     } else {
       setChat((prev) => [
         ...prev,
-        { id: assistantId, role: "assistant", text: finalText, choices: res.choices },
+        { id: assistantId, role: "assistant", text: finalText, choices: res.choices, ...proof },
       ]);
     }
     if (res.memory) setMemory(res.memory);
@@ -657,8 +665,6 @@ export default function DashboardPage() {
     const parts: string[] = [];
     const st = STYLES.find((s) => s.id === memory.preferences.style);
     if (st) parts.push(st.name);
-    const pl = PLATFORMS.find((p) => p.id === memory.preferences.platform);
-    if (pl) parts.push(pl.label);
     if (memory.preferences.minDur != null || memory.preferences.maxDur != null) {
       parts.push(`${memory.preferences.minDur ?? 20}–${memory.preferences.maxDur ?? 45} s`);
     }
@@ -738,7 +744,7 @@ export default function DashboardPage() {
             tips={[
               "Dépose vidéos, photos et briefs.",
               "Je retiens tes goûts d'une fois sur l'autre.",
-              "Ajuste : style, durée, plateforme.",
+              "Ajuste : style, durée, rythme.",
               "Dis « go » pour lancer les clips.",
             ]}
             actions={[
@@ -779,6 +785,9 @@ export default function DashboardPage() {
                   </span>
                 )}
                 <div className={`home-chat-bubble${m.streaming ? " is-streaming" : ""}`}>
+                  {m.role === "assistant" && !m.streaming && (m.video || m.brand?.video) && (
+                    <VideoProofCard video={m.video || m.brand?.video} compact />
+                  )}
                   <p>{m.text}</p>
                   {m.role === "assistant" && !m.streaming && m.choices && m.choices.length > 0 && (
                     <div className="home-chat-choices">
@@ -880,7 +889,7 @@ export default function DashboardPage() {
         <div className="home-composer-foot">
           <span>
             <span className="home-foot-full">
-              {videoCount > 0 ? `${videoCount} vidéo${videoCount > 1 ? "s" : ""} prête${videoCount > 1 ? "s" : ""}` : "Vidéos, photos et briefs bienvenus"} · ou colle un lien YouTube, TikTok ou Instagram.
+              {videoCount > 0 ? `${videoCount} vidéo${videoCount > 1 ? "s" : ""} prête${videoCount > 1 ? "s" : ""}` : "Vidéos, photos et briefs bienvenus"} · ou colle le lien d'une vidéo.
             </span>
             <span className="home-foot-mobile">
               {videoCount > 0
@@ -956,16 +965,6 @@ export default function DashboardPage() {
             </div>
 
             <div className="home-settings-row">
-              <span className="home-settings-label">Plateforme</span>
-              <div className="home-pills">
-                {PLATFORMS.map((p) => (
-                  <button key={p.id} type="button" className={`home-pill ${platform === p.id ? "on" : ""}`} onClick={() => setPlatform(p.id)}>
-                    {p.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="home-settings-row">
               <span className="home-settings-label">Durée des clips</span>
               <div className="home-pills">
                 {DURATIONS.map((d, i) => (
@@ -997,7 +996,7 @@ export default function DashboardPage() {
               </div>
             </div>
             <p className="home-settings-preview">
-              {currentStyle?.name} · {PLATFORMS.find((p) => p.id === platform)?.label} · tous les passages viraux · {dur.label} · rendu 4K (2160×3840)
+              {currentStyle?.name} · tous les passages viraux · {dur.label} · rendu 4K (2160×3840)
             </p>
           </div>
         )}

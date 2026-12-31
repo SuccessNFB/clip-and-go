@@ -38,8 +38,9 @@ import type {
   BrandKit,
   Campaign,
 } from "../shared/types";
-import { PLATFORMS, STYLES } from "../shared/types";
+import { STYLES } from "../shared/types";
 import { MetalPromptBar } from "../components/ui/metal-prompt-bar";
+import { VideoProofCard } from "../components/VideoProofCard";
 import { ClipioMascot } from "../components/ClipioMascot";
 import { PrepDialog, type PrepState } from "../components/PrepDialog";
 import { AgentActivity } from "../components/AgentActivity";
@@ -139,8 +140,8 @@ function brandNote(brand: BrandKit | null | undefined): string {
 const SUGGESTIONS = [
   {
     icon: <TrendingUp size={15} />,
-    title: "Tendances & sons TikTok",
-    text: "Quelles sont les tendances et les sons TikTok du moment pour un streamer gaming ?",
+    title: "Tendances & sons du moment",
+    text: "Quelles sont les tendances et les sons du moment pour un streamer gaming ?",
   },
   {
     icon: <Palette size={15} />,
@@ -150,7 +151,7 @@ const SUGGESTIONS = [
   {
     icon: <Search size={15} />,
     title: "Analyse un créateur",
-    text: "Analyse cette chaîne YouTube et propose des clips fidèles à ma marque : ",
+    text: "Analyse cette vidéo et propose des clips fidèles à ma marque : ",
   },
 ];
 
@@ -247,8 +248,6 @@ export default function ChatPage() {
     const parts: string[] = [];
     const st = STYLES.find((s) => s.id === memory.preferences.style);
     if (st) parts.push(st.name);
-    const pl = PLATFORMS.find((p) => p.id === memory.preferences.platform);
-    if (pl) parts.push(pl.label);
     if (memory.preferences.minDur != null || memory.preferences.maxDur != null) {
       parts.push(`${memory.preferences.minDur ?? 20}–${memory.preferences.maxDur ?? 45} s`);
     }
@@ -612,7 +611,7 @@ export default function ChatPage() {
       }
       const brandLine = brandNote(proposal.brand);
       const soundLine = proposal.sounds?.length
-        ? `[Son conseillé] ${proposal.sounds[0].title}${proposal.sounds[0].artist ? ` — ${proposal.sounds[0].artist}` : ""} À ajouter dans ${proposal.platformLabel} au moment de publier (pas dans le rendu du clip).`
+        ? `[Son conseillé] ${proposal.sounds[0].title}${proposal.sounds[0].artist ? ` — ${proposal.sounds[0].artist}` : ""} À ajouter au moment de publier (pas dans le rendu du clip).`
         : "";
       notes = [notes, brandLine, soundLine].filter(Boolean).join("\n\n").slice(0, 6000);
 
@@ -915,6 +914,9 @@ export default function ChatPage() {
                         maxHeight={196}
                       />
                     )}
+                    {turn.brand?.video && !turn.streaming && (
+                      <VideoProofCard video={turn.brand.video} />
+                    )}
                     {turn.text ? (
                       <div className={`cs-reply${turn.streaming ? " is-streaming" : ""}`}>
                         <p>{turn.text}</p>
@@ -1080,7 +1082,7 @@ export default function ChatPage() {
                 <Palette size={15} /> Marque
               </h3>
               <p>
-                Colle un lien YouTube/TikTok ou décris ton activité (humanitaire, streamer, jeu vidéo, vidéaste…) : Clipio
+                Colle le lien d'une vidéo ou décris ton activité (humanitaire, streamer, jeu vidéo, vidéaste…) : Clipio
                 identifie la marque, sa palette et son ton, et n'utilise pas un style générique à contresens.
               </p>
             </section>
@@ -1131,7 +1133,6 @@ function ProposalCard({
   // Un projet existant avec vidéos reste lançable ; un nouveau projet exige une source au moment du clic.
   const canLaunch = !blocked && (explicitSource || (proposal.ready && proposal.mode === "existing"));
   const styleMeta = STYLES.find((s) => s.id === proposal.style);
-  const platformMeta = PLATFORMS.find((p) => p.id === proposal.platform);
   return (
     <article
       className="cs-proposal"
@@ -1166,10 +1167,6 @@ function ProposalCard({
             </b>
           </div>
         )}
-        <div className="cs-prop-row">
-          <span>Plateforme</span>
-          <b>{proposal.platformLabel || platformMeta?.label || proposal.platform}</b>
-        </div>
         <div className="cs-prop-row">
           <span>Montage</span>
           <b>{brand ? "Style appris sur tes références · palette de marque" : "Style appris sur tes vidéos de référence"}</b>
@@ -1365,7 +1362,7 @@ function TrendsCard({ trends }: { trends: AgentTrendBrief }) {
       {trends.sounds.length > 0 && (
         <>
           <h4 className="cs-side-sub">
-            <Music2 size={12} /> Sons à ajouter sur {trends.platform === "tiktok" ? "TikTok" : trends.platform === "reels" ? "Reels" : "Shorts"}
+            <Music2 size={12} /> Sons à ajouter au moment de publier
           </h4>
           <ul className="cs-sound-list">
             {trends.sounds.slice(0, 5).map((s) => (
@@ -1463,7 +1460,7 @@ function InsightsCard({
                     <div className="cs-recent-top">
                       <b>{r.title}</b>
                       <small>
-                        {PLATFORMS.find((p) => p.id === r.platform)?.label || r.platform}
+                        {STYLES.find((s) => s.id === r.style)?.name || r.style}
                         {r.clipsCount ? ` · ${r.clipsCount} clip(s)` : ""}
                         {r.status === "done" ? " · rendu prêt" : r.status === "error" ? " · erreur" : r.status ? " · en cours" : ""}
                       </small>

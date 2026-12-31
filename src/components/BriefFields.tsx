@@ -13,7 +13,7 @@ export interface BriefForm {
   strict: boolean;
   /** Champ de compatibilité : la voix-off IA a été retirée. */
   noVoiceover: boolean;
-  /** Liens de vidéos de référence (TikTok, YouTube, Instagram, 3 max). */
+  /** Liens de vidéos de référence (3 max). */
   referenceUrls: string;
   /** Direction artistique Lemo-Opuscar (slug du catalogue) — vide = automatique. */
   da?: string;
@@ -85,12 +85,12 @@ export default function BriefFields({
       )}
 
       <label className="field">
-        <span>Vidéos de référence (TikTok, YouTube, Instagram, 3 max)</span>
+        <span>Vidéos de référence (3 max)</span>
         <textarea
           rows={3}
           value={form.referenceUrls}
           onChange={(e) => onChange({ referenceUrls: e.target.value })}
-          placeholder={"https://www.tiktok.com/@compte/video/...\nhttps://www.youtube.com/shorts/...\nhttps://www.instagram.com/reel/..."}
+          placeholder={"Colle jusqu'à 3 liens de vidéos de référence (une URL par ligne)"}
           maxLength={1800}
         />
       </label>

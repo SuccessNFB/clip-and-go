@@ -189,6 +189,68 @@ try {
     assert.doesNotMatch(third.state.request, /\bgo\b/);
   });
 
+  await check("conversation : « le style est pas bon vu que c'est un jeu » → style corrigé, réponse différente, jamais la même réponse", () => {
+    const ask = "crée un nouveau projet pour https://youtu.be/KRWhgaK8REg, style podcast, 20 à 45 s";
+    const first = buildAgentConversation({ message: ask, hasFiles: false, auto: true }, []);
+    assert.equal(first.action, "clarify");
+    assert.equal(first.plan.style, "clean");
+    assert.ok(!/TikTok|Instagram|Reels|Shorts|YouTube/i.test(first.reply), "aucune allusion de plateforme");
+    const feedback = "Le style est pas bon vu que c'est un jeu";
+    const second = buildAgentConversation(
+      {
+        message: feedback,
+        state: first.state,
+        history: [{ role: "user", text: ask }, { role: "assistant", text: first.reply }],
+        hasFiles: false,
+        auto: true,
+      },
+      [],
+    );
+    assert.equal(second.action, "clarify");
+    assert.equal(second.state.style, "comic", "thème jeu → style BD (Comic Pop)");
+    assert.notEqual(second.reply, first.reply, "la réponse change après un retour négatif");
+    assert.match(second.reply, /Compris, je corrige/);
+    assert.ok((second.state.rejectedStyles || []).includes("clean"), "le style refusé est mémorisé");
+    assert.match(second.state.feedback || "", /c'est un jeu/);
+    assert.ok(!/TikTok|Instagram|Reels|Shorts|YouTube/i.test(second.reply), "aucune allusion de plateforme");
+    assert.equal(second.state.sourceUrl, "https://youtu.be/KRWhgaK8REg");
+
+    const third = buildAgentConversation(
+      {
+        message: "non, le style est toujours pas bon",
+        state: second.state,
+        history: [
+          { role: "user", text: ask },
+          { role: "assistant", text: first.reply },
+          { role: "user", text: feedback },
+          { role: "assistant", text: second.reply },
+        ],
+        hasFiles: false,
+        auto: true,
+      },
+      [],
+    );
+    assert.notEqual(third.state.style, second.state.style, "un autre retour change encore de style");
+    assert.ok(!(third.state.rejectedStyles || []).includes(third.state.style), "jamais un style déjà refusé");
+    assert.ok((third.state.rejectedStyles || []).includes("comic"));
+    assert.notEqual(third.reply, second.reply, "pas de boucle de réponse");
+
+    // Même situation que le tour précédent : Clipio ne répète pas mot pour mot sa réponse.
+    const dup = buildAgentConversation(
+      {
+        message: "fais des clips pour cette vidéo",
+        state: first.state,
+        history: [{ role: "assistant", text: first.reply }],
+        hasFiles: false,
+        auto: true,
+      },
+      [],
+    );
+    assert.equal(dup.action, "clarify");
+    assert.notEqual(dup.reply, first.reply);
+    assert.match(dup.reply, /Le plan est prêt/);
+  });
+
   await check("conversation : plusieurs projets → choix en chat puis lancement sur le projet choisi", () => {
     const campaigns = [camp("c1", "Interview de Julie"), camp("c2", "Autre")];
     const first = buildAgentConversation({ message: "fais des clips pour ces vidéos", hasFiles: true, auto: true }, campaigns);

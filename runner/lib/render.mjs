@@ -1264,19 +1264,55 @@ function round2(n) {
   return Math.round(n * 100) / 100;
 }
 
+/**
+ * Recollé les mots que Whisper a coupés : élisions (« l' » + « image », « j' » + « ai »,
+ * « l » + « 'action »), ponctuation isolée (« ? », « » ») et traits d'union (« -y », « -là »).
+ * Aucun mot affiché n'est ainsi coupé, et aucun groupe ne commence par une apostrophe.
+ */
+const ELISION_HEAD_RE = /^(?:l|d|j|n|m|t|s|c|qu|jusqu|lorsqu|puisqu|quoiqu)$/i;
+const PUNCT_ONLY_RE = /^[.,!?;:…»)\]]+$/;
+export function mergeCaptionWords(words) {
+  const out = [];
+  for (const raw of Array.isArray(words) ? words : []) {
+    const t = String(raw && (raw.t ?? raw.w) != null ? raw.t ?? raw.w : "").trim();
+    if (!t) continue;
+    const w = { t, s: Number(raw.s) || 0, e: Number(raw.e) || 0 };
+    const prev = out[out.length - 1];
+    if (prev) {
+      const prevT = prev.t;
+      const apostrophe = /['’]$/.test(prevT) || /^['’]/.test(t);
+      const hyphen = !apostrophe && (/[-–]$/.test(prevT) || /^[-–]/.test(t));
+      const elision = !apostrophe && !hyphen && ELISION_HEAD_RE.test(prevT) && /^[aeiouyàâäéèêëîïôöùûüh]/i.test(t);
+      const punct = !apostrophe && !hyphen && (PUNCT_ONLY_RE.test(t) || /^[»)\]]/.test(t));
+      if (apostrophe || hyphen || elision || punct) {
+        if (apostrophe) prev.t = `${prevT.replace(/['’]+$/, "")}'${t.replace(/^['’]+/, "")}`;
+        else if (hyphen) prev.t = `${prevT.replace(/[-–]+$/, "")}-${t.replace(/^[-–]+/, "")}`;
+        else if (elision) prev.t = `${prevT}'${t}`;
+        else prev.t = `${prevT}${/^[»)\]]/.test(t) ? " " : ""}${t}`;
+        prev.e = Math.max(prev.e, w.e);
+        continue;
+      }
+    }
+    out.push(w);
+  }
+  return out;
+}
+
 export function buildCaptionGroups(words, duration, options = {}) {
   const maxWords = Math.max(2, Math.min(7, Math.round(Number(options.maxWords) || 4)));
   const maxChars = Math.max(10, Math.min(40, Math.round(Number(options.maxChars) || 22)));
   const maxGap = Math.max(0.3, Math.min(1.2, Number(options.gap) || 0.6));
-  const clean = words
-    .map((w) => ({
-      t: String(w.w || "").trim(),
-      s: Math.max(0, Math.min(duration, Number(w.s) || 0)),
-      e: Math.max(0.05, Math.min(duration, Number(w.e) || 0)),
-    }))
-    .filter((w) => w.t && w.e > 0 && w.s < duration)
-    .map((w) => ({ ...w, e: Math.max(w.e, w.s + 0.08) }))
-    .sort((a, b) => a.s - b.s);
+  const clean = mergeCaptionWords(
+    words
+      .map((w) => ({
+        t: String(w.w || w.t || "").trim(),
+        s: Math.max(0, Math.min(duration, Number(w.s) || 0)),
+        e: Math.max(0.05, Math.min(duration, Number(w.e) || 0)),
+      }))
+      .filter((w) => w.t && w.e > 0 && w.s < duration)
+      .map((w) => ({ ...w, e: Math.max(w.e, w.s + 0.08) }))
+      .sort((a, b) => a.s - b.s),
+  );
 
   const groups = [];
   let cur = [];

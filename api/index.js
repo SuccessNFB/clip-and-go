@@ -1253,17 +1253,12 @@ async function streamBrainChat(cfg, messages, onDelta, opts = {}) {
 function styleName(id) {
   return STYLES.find((s) => s.id === id)?.name || "";
 }
-function platformLabel(id) {
-  return PLATFORMS.find((p) => p.id === id)?.label || "";
-}
 function describeMemory(memory) {
   if (!memory) return "Aucune pr\xE9f\xE9rence apprise pour l'instant.";
   const p = memory.preferences || {};
   const parts = [];
   const s = styleName(p.style);
   if (s) parts.push(`style ${s}`);
-  const pl = platformLabel(p.platform);
-  if (pl) parts.push(`plateforme ${pl}`);
   if (p.minDur != null || p.maxDur != null) parts.push(`dur\xE9e ${p.minDur ?? 20}\u2013${p.maxDur ?? 45} s`);
   if (p.language && p.language !== "auto") parts.push(`langue ${p.language}`);
   const lines = [];
@@ -1286,9 +1281,6 @@ function campaignSummary(campaigns) {
 function listStyles() {
   return STYLES.map((s) => `${s.name} (${s.id})`).join(", ");
 }
-function listPlatforms() {
-  return PLATFORMS.map((p) => p.label).join(", ");
-}
 function listDurations() {
   return DURATIONS.map((d) => d.label).join(", ");
 }
@@ -1297,20 +1289,20 @@ function systemPrompt(ctx) {
   const plan = base.plan;
   const action = base.action;
   const actionRule = {
-    launch: "L'utilisateur a confirm\xE9 le lancement : dis clairement que tu lances maintenant (projet, plateforme, style, dur\xE9e) et que le suivi s'ouvre. N'ajoute pas de question de confirmation.",
+    launch: "L'utilisateur a confirm\xE9 le lancement : dis clairement que tu lances maintenant (projet, style, dur\xE9e) et que le suivi s'ouvre. N'ajoute pas de question de confirmation.",
     choose: "Il faut choisir le projet : demande lequel parmi les projets propos\xE9s (cite les noms exacts, 2 ou 3 maximum), ou propose d'en cr\xE9er un nouveau. Termine par une question courte.",
     clarify: "Une confirmation ou une info manque : si l'utilisateur a pos\xE9 une question ou demand\xE9 un conseil, r\xE9ponds-y vraiment avec ton expertise clipping, puis rattache la proposition. Sinon, demande simplement ce qui manque et invite \xE0 lancer ou ajuster.",
     answer: "R\xE9ponds directement \xE0 l'utilisateur avec ton expertise clipping, sans lancer de montage.",
     reset: "Confirme que la conversation repart de z\xE9ro, en gardant tes souvenirs."
   };
-  return `Tu es Clipio, directeur \xE9ditorial et agent de clipping de CLIP & GO. Tu es un vrai expert du court-forme (TikTok, Instagram Reels, YouTube Shorts) : accroches, r\xE9tention, montage, copy, sons tendance, codes de chaque communaut\xE9. Tu parles fran\xE7ais (ou la langue de l'utilisateur), tutoiement, ton chaleureux, direct et complice, comme un monteur-strat\xE8ge exp\xE9riment\xE9 qui travaille avec la personne. Tu n'es JAMAIS un menu automatique ni une r\xE9ponse pr\xE9faite : tu \xE9coutes vraiment, tu r\xE9ponds au fond de ce qui est dit, tu apportes un conseil concret et tu gardes le fil de la conversation.
+  return `Tu es Clipio, directeur \xE9ditorial et agent de clipping de CLIP & GO. Tu es un vrai expert de la vid\xE9o verticale courte : accroches, r\xE9tention, montage, copy, sons tendance. Un bon clip se publie partout : aucune distinction de plateforme dans le format ni la mise en forme. Tu parles fran\xE7ais (ou la langue de l'utilisateur), tutoiement, ton chaleureux, direct et complice, comme un monteur-strat\xE8ge exp\xE9riment\xE9 qui travaille avec la personne. Tu n'es JAMAIS un menu automatique ni une r\xE9ponse pr\xE9faite : tu \xE9coutes vraiment, tu r\xE9ponds au fond de ce qui est dit, tu apportes un conseil concret et tu gardes le fil de la conversation.
 
 CE QUE FAIT CLIP & GO
-- L'utilisateur d\xE9pose des vid\xE9os, photos/logo, audios ou briefs (txt, md, pdf, docx), colle un lien YouTube, TikTok, Instagram ou .mp4, ou donne le lien d'un dossier Google Drive partag\xE9.
+- L'utilisateur d\xE9pose des vid\xE9os, photos/logo, audios ou briefs (txt, md, pdf, docx), colle le lien d'une vid\xE9o ou d'un fichier .mp4, ou donne le lien d'un dossier Google Drive partag\xE9.
 - Avec un dossier Drive : le moteur l'ouvre en entier (sous-dossiers compris), classe chaque fichier (vid\xE9o \xE0 clipper, CTA, B-roll, brief, logo, musique), lit le texte des briefs ; au lancement il ouvre chaque vid\xE9o (transcription Whisper, analyse) pour d\xE9couper les passages viraux des vid\xE9os principales, ins\xE8re les B-roll en coupes pendant la voix (l'audio principal continue) et ajoute le CTA \xE0 la fin de chaque clip.
 - Tu transcris (Whisper), tu rep\xE8res tous les passages viraux (pas de nombre fixe de clips), tu montes des clips verticaux 4K (2160\xD73840) pr\xEAts \xE0 publier.
 - Layouts disponibles : ${listStyles()}.
-- Plateformes : ${listPlatforms()}. Dur\xE9es : ${listDurations()}.
+- Dur\xE9es : ${listDurations()}.
 - Un projet peut d\xE9j\xE0 contenir des vid\xE9os ; sinon il faut des vid\xE9os ou un lien. Ne pr\xE9tends jamais avoir regard\xE9, transcrit ou produit un clip avant le lancement r\xE9el.
 
 DOSSIER DRIVE FOURNI (d\xE9j\xE0 ouvert par le moteur : contenu r\xE9el des fichiers)
@@ -1336,7 +1328,7 @@ D\xC9CISION DU MOTEUR (faits \xE0 respecter, ce n'est PAS un texte \xE0 recopier
 - ${actionRule[action]}
 - Plan retenu : ${plan.summary}
 - Projet cible : ${base.plan.campaignName || base.plan.createName || "\xE0 d\xE9finir"}
-- Style : ${plan.styleName || plan.style} \xB7 Plateforme : ${plan.platformLabel || plan.platform} \xB7 Dur\xE9e : ${plan.durationLabel || `${plan.minDur}\u2013${plan.maxDur} s`}
+- Style : ${plan.styleName || plan.style} \xB7 Dur\xE9e : ${plan.durationLabel || `${plan.minDur}\u2013${plan.maxDur} s`}
 ${plan.styleReason ? `- Pourquoi ce style : ${plan.styleReason}
 ` : ""}- Proposition pr\xEAte \xE0 lancer : ${ctx.proposalText || plan.summary}
 - L'utilisateur a joint des fichiers : ${ctx.hasFiles ? "oui" : "non"}.
@@ -1348,7 +1340,7 @@ R\xC8GLES DE R\xC9PONSE
 - Si l'utilisateur pose une question (style, dur\xE9e, tendance, son, marque, conseil de clipping, fonctionnement), r\xE9ponds-y vraiment avec un conseil pr\xE9cis et actionnable, puis rattache la proposition de lancement.
 - Si un dossier Drive est fourni : appuie-toi uniquement sur le contenu list\xE9 (vid\xE9os \xE0 clipper, CTA, B-roll, briefs lus, avertissements). Dis concr\xE8tement comment tu vas mixer : passages viraux des vid\xE9os principales d\xE9coup\xE9s en clips, B-roll ins\xE9r\xE9s en coupes pendant la voix sans couper l'audio, CTA ajout\xE9 \xE0 la fin de chaque clip, consignes du brief appliqu\xE9es. Ne pr\xE9tends jamais avoir regard\xE9 les images : le moteur ouvre et transcrit chaque vid\xE9o au lancement.
 - Si une marque a \xE9t\xE9 extraite, nomme-la et montre que tu as compris son univers (cat\xE9gorie, ton, palette) sans r\xE9citer tout le dossier. Ne recommande jamais un style g\xE9n\xE9rique qui contredit la marque.
-- Tendances et sons : ne cite que ce qui figure dans la veille. Si la veille dit \xAB playbook seulement \xBB ou \xAB aucun son confirm\xE9 \xBB, dis-le simplement et donne des conseils de format, sans inventer de musique tendance. Rappelle que le son tendance s'ajoute dans TikTok (ou l'app vis\xE9e) au moment de publier, pas dans le rendu 4K.
+- Tendances et sons : ne cite que ce qui figure dans la veille. Si la veille dit \xAB playbook seulement \xBB ou \xAB aucun son confirm\xE9 \xBB, dis-le simplement et donne des conseils de format, sans inventer de musique tendance. Rappelle que le son tendance s'ajoute au moment de publier, pas dans le rendu 4K.
 - Si l'action est \xAB launch \xBB, dis que tu lances maintenant. Sinon, dis que la proposition est pr\xEAte \xE0 \xEAtre lanc\xE9e (bouton) ou ajust\xE9e. S'il manque une vid\xE9o ou un lien, dis-le clairement.
 - Utilise la m\xE9moire et les apprentissages quand c'est pertinent sans r\xE9citer toute la liste.
 - Ne promets pas de vues, de clients ni de r\xE9sultats garantis. N'invente aucun projet, aucune vid\xE9o, aucun chiffre, aucune source.
@@ -1370,9 +1362,6 @@ function buildClipioMessages(ctx) {
 function validStyle(raw) {
   return STYLES.some((s) => s.id === raw) ? raw : null;
 }
-function validPlatform(raw) {
-  return PLATFORMS.some((p) => p.id === raw) ? raw : null;
-}
 function validNumber(raw, min, max) {
   if (raw == null || raw === "") return null;
   const n = Number(raw);
@@ -1386,11 +1375,11 @@ async function extractMemoryFromMessage(cfg, args) {
   const existingFacts = (args.memory.facts || []).map((f) => f.value.toLowerCase());
   const prompt = `Tu extrais la m\xE9moire durable de Clipio \xE0 partir du message d'un utilisateur (agent de clipping vid\xE9o).
 N'enregistre QUE ce que l'utilisateur dit explicitement et qui sera utile dans les prochaines conversations :
-- pr\xE9f\xE9rences de style (ids possibles : ${STYLES.map((s) => s.id).join(", ")}), de plateforme (${PLATFORMS.map((p) => p.id).join(", ")}), de dur\xE9e (minDur/maxDur en secondes entre 10 et 90), de langue (fr, en, es\u2026), ou de pr\xE9nom ;
+- pr\xE9f\xE9rences de style (ids possibles : ${STYLES.map((s) => s.id).join(", ")}), de dur\xE9e (minDur/maxDur en secondes entre 10 et 90), de langue (fr, en, es\u2026), ou de pr\xE9nom ;
 - consignes durables (\xAB toujours des sous-titres \xBB, \xAB \xE9vite les emojis \xBB, \xAB je publie le matin \xBB\u2026).
 N'invente rien. Ignore les demandes ponctuelles et les confirmations (\xAB go \xBB, \xAB oui \xBB). Ne recopie pas un fait d\xE9j\xE0 connu.
 R\xE9ponds uniquement par un JSON valide de la forme :
-{"preferences":{"style":"clean","platform":"reels","minDur":30,"maxDur":60,"language":"fr"},"facts":[{"key":"preference_courte","value":"phrase courte et claire"}]}
+{"preferences":{"style":"clean","minDur":30,"maxDur":60,"language":"fr"},"facts":[{"key":"preference_courte","value":"phrase courte et claire"}]}
 (omets les champs vides ; si rien de nouveau : {"preferences":{},"facts":[]}).
 
 M\xE9moire actuelle :
@@ -1424,8 +1413,6 @@ Message de l'utilisateur :
   const prefs = {};
   const style = validStyle(rawPrefs.style);
   if (style) prefs.style = style;
-  const platform = validPlatform(rawPrefs.platform);
-  if (platform) prefs.platform = platform;
   const minDur = validNumber(rawPrefs.minDur, 10, 90);
   const maxDur = validNumber(rawPrefs.maxDur, 12, 120);
   if (minDur != null) prefs.minDur = minDur;
@@ -1957,11 +1944,6 @@ var LANG_NAMES = {
   ko: "Korean",
   zh: "Chinese"
 };
-var PLATFORM_GUIDE = {
-  tiktok: "TikTok: caption tr\xE8s courte (1 \xE0 2 lignes), ton parl\xE9 et direct, 3 \xE0 5 hashtags pr\xE9cis li\xE9s au sujet.",
-  reels: "Instagram Reels: caption a\xE9r\xE9e (2 lignes courtes), promesse concr\xE8te, 3 \xE0 5 hashtags pr\xE9cis.",
-  shorts: "YouTube Shorts: titre clair avec le mot-cl\xE9 principal, caption qui reprend l'id\xE9e forte, 3 \xE0 5 hashtags pr\xE9cis."
-};
 var STRONG_HOOK_RE = /\b(actually|the truth is|most people think|biggest mistake|here'?s why|the real reason|nobody tells you|secret|never|always|what if|stop\s+\w+ing|the reason|en vrai|la v[eé]rit[eé]|tout le monde pense|la plus grande erreur|voici pourquoi|le secret|personne ne|arr[eê]te|incroyable|gratuit|concr[eè]tement)\b|[?？]/i;
 var NUMERIC_RE = /(?:\d+(?:[.,]\d+)?\s*(?:%|x\b|k\b|m\b|million|milliard|billion|ans?\b|years?\b|jours?\b|days?\b|euros?\b|dollars?\b|€|\$))|(?:[$€]\s?\d)/i;
 var WEAK_START_RE = /^(?:um+|uh+|ah+|euh+|hum+|hmm+|so|well|okay|ok|yeah|right|bon|ben|bah|alors|du coup|donc|voil[aà]|hello everyone|hey guys|welcome back|salut à tous|bienvenue|aujourd'hui on va|dans cette vidéo|on se retrouve)\b[\s,.:!–-]*/i;
@@ -2010,7 +1992,7 @@ function systemPrompt2(ctx) {
 
 PERFORMANCE FEEDBACK FROM THIS STUDIO (real past launches and user ratings, use it to adjust selection and tone):
 ${ctx.performance}` : "";
-  return `You are the editorial director of an elite short-form clipping studio (TikTok, Instagram Reels, YouTube Shorts). Your job: find the moments in a long video with the HIGHEST viral potential, then write the packaging around them.
+  return `You are the editorial director of an elite vertical short-form clipping studio. Your job: find the moments in a long video with the HIGHEST viral potential, then write the packaging around them. A good clip must work on any platform: no platform-specific format or wording.
 
 You receive a timestamped transcript. Each line looks like: [start-end] spoken text (times in seconds).
 
@@ -2030,9 +2012,9 @@ PACKAGING RULES (writing quality is graded strictly):
 - Write title, hook, caption, description, hashtags and reason ${langName(ctx.language)}.
 - hook: the on-screen opening line, one complete specific sentence, max 55 characters, with the concrete subject in the FIRST 3 WORDS. Choose a bold statement, a surprising number, a concrete mistake, a direct callout or a vivid image taken from the transcript. Never open with a generic question ("Tu savais que...?", "Et si je te disais...?", "Est-ce que...?"), a greeting, "Dans cette vid\xE9o" or a hollow teaser ("Voici ce que personne ne te dit"). The hook must make sense on its own and create a curiosity gap that the clip actually pays off.
 - title: strongest concrete idea or promise, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie. It must be different from the hook (reformulate, do not copy it) and contain a precise word or number from the clip.
-- caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Start with the strongest idea, end on the clip's payoff or punchline (never on a generic CTA like "lien en bio", "abonne-toi", "commente"). Do not include hashtags in caption (they are listed separately).
+- caption: ready-to-post caption, 1 to 2 short lines, spoken and direct tone, concrete promise. Max 220 characters. Start with the strongest idea, end on the clip's payoff or punchline (never on a generic CTA like "lien en bio", "abonne-toi", "commente"). Do not include hashtags in caption (they are listed separately).
 - description: 1 to 2 sentences adding useful context or the concrete lesson (120 to 220 characters).
-- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. Never use #viral, #virales, #fyp, #pourtoi, #tiktok, #reels, #shorts or other platform filler.
+- hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. Never use #viral, #virales, #fyp, #pourtoi or other generic filler tags.
 - Do NOT write a quote field.
 - scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak. Favor funny, human, conversational moments over dry useful ones when both are complete.
 - reason: one short concrete sentence ${langName(ctx.language)} explaining why this clip can perform, tied to what happens in the clip (no generic "moment fort").
@@ -2082,7 +2064,6 @@ async function llmCandidates(env, ctx, window, want) {
   const lines = window.map((u) => `[${clock(u.s)}-${clock(u.e)}] (${round(u.s, 1)}-${round(u.e, 1)}s) ${u.text}`).join("\n");
   const userMsg = `Video title: ${ctx.videoTitle || "Untitled"}
 Video duration: ${clock(ctx.duration)}
-Platform: ${ctx.platform}
 Select up to ${ctx.targetClips ? Math.min(want, Math.max(1, Math.trunc(Number(ctx.targetClips) || want))) : want} strongest viral moments from this excerpt
 Duration range: ${ctx.minDur}-${ctx.maxDur} seconds (hard limit)
 
@@ -2186,6 +2167,7 @@ function scoreExtractive(text, opening, labels, durSec) {
   if (/\b(?:tu|vous|toi|ton|ta|tes|votre|vos)\b/i.test(firstWin)) score += 5;
   if (PATTERN_HOOK_RE.test(hay)) score += 6;
   if (CALLOUT_RE.test(firstWin) || CALLOUT_RE.test(labels.hook)) score += 4;
+  if (/\b(?:montre|explique|r[ée]v[èe]le)\s+comment\b/i.test(labels.hook)) score += 4;
   if (/\b(?:pas|jamais|rien|personne|aucun)\b/i.test(firstWin)) score += 3;
   const cleanHook = /^[A-ZÀ-Ý]/.test(labels.hook) && /[.!?]$/.test(labels.hook) && !labels.hook.includes("\u2026");
   if (cleanHook) score += 5;
@@ -2386,7 +2368,7 @@ function extractLabels(slice, startSec) {
     const medium = candidates.find((t) => t.length <= 88 && t !== hookSrc);
     titleSrc = medium || shortClause(hookSrc, 88);
   }
-  const hook = hookSrc.length <= 60 ? hookSrc : shortClause(hookSrc, 60);
+  const hook = hookSrc.length <= 88 ? hookSrc : shortClause(hookSrc, 88);
   const title = titleSrc.length <= 88 ? titleSrc : shortClause(titleSrc, 88);
   const others = candidates.filter((t) => t !== titleSrc && t !== hookSrc);
   const description = clipSentence(others.length ? others.slice(0, 2).join(" ") : pool[0], 180);
@@ -2405,13 +2387,170 @@ function shortClause(sentence, max) {
   }
   return clipSentence(sentence, max);
 }
+var HOOK_PURPOSE_VERB_SRC = "(?:augmenter|am[\xE9e]liorer|doubler|tripler|gagner|[\xE9e]conomiser|economiser|r[\xE9e]duire|reduire|[\xE9e]viter|eviter|cr[\xE9e]er|creer|lancer|vendre|convaincre|obtenir|attirer|garder|fid[\xE9e]liser|fideliser|comprendre|ma[\xEEi]triser|maitriser|d[\xE9e]velopper|developper|faire|r[\xE9e]ussir|reussir|passer|sortir|vivre|trouver|choisir|utiliser|construire|b[\xE2a]tir|batir|n[\xE9e]gocier|negocier|g[\xE9e]rer|gerer|soigner|perdre|payer|investir|[\xE9e]pargner|epargner|devenir|changer|prot[\xE9e]ger|proteger|calculer|appliquer|mettre|limiter|[\xE9e]liminer|eliminer|d[\xE9e]marrer|demarrer|monter|reprendre|d[\xE9e]crocher|decrocher)";
+var HOOK_PURPOSE_RES = [
+  new RegExp(`\\b(?:comment|montre(?:r)?\\s+comment|apprend(?:re)?\\s+[\xE0a]|apprends?\\s+[\xE0a]|aide(?:r)?\\s+[\xE0a])\\s+(${HOOK_PURPOSE_VERB_SRC}\\b[^.!?;\\n]{2,58})`, "i"),
+  new RegExp(`\\b(?:pour|afin\\s+d(?:e\\s+|['\u2019])|fa[\xE7c]on\\s+de|mani[\xE8e]re\\s+de|moyen\\s+de|permet(?:tre)?\\s+d(?:e\\s+|['\u2019])|objectif\\s+de)\\s*(${HOOK_PURPOSE_VERB_SRC}\\b[^.!?;\\n]{2,58})`, "i")
+];
+var PURPOSE_CUT_WORDS = /* @__PURE__ */ new Set([
+  "quand",
+  "lorsque",
+  "si",
+  "parce",
+  "car",
+  "mais",
+  "donc",
+  "afin",
+  "pour",
+  "avec",
+  "sans",
+  "dans",
+  "sur",
+  "qui",
+  "que",
+  "qu",
+  "o\xF9",
+  "ou",
+  "et",
+  "comme",
+  "surtout",
+  "vraiment",
+  "meme",
+  "m\xEAme",
+  "depuis",
+  "avant",
+  "apr\xE8s",
+  "apres",
+  "pendant",
+  "tandis",
+  "alors",
+  "chez",
+  "vers",
+  "par",
+  "entre",
+  "contre",
+  "selon",
+  "malgr\xE9",
+  "malgre"
+]);
+var PURPOSE_TAIL_WORDS = /* @__PURE__ */ new Set([
+  "et",
+  "mais",
+  "donc",
+  "alors",
+  "parce",
+  "car",
+  "qui",
+  "que",
+  "qu",
+  "pour",
+  "afin",
+  "avec",
+  "sans",
+  "dans",
+  "sur",
+  "au",
+  "aux",
+  "\xE0",
+  "a",
+  "de",
+  "d",
+  "du",
+  "des",
+  "le",
+  "la",
+  "les",
+  "un",
+  "une",
+  "en",
+  "si",
+  "quand",
+  "lorsque",
+  "comme",
+  "plus",
+  "tr\xE8s",
+  "tres",
+  "bien",
+  "tout",
+  "tous",
+  "toute",
+  "toutes",
+  "ce",
+  "cette",
+  "ces",
+  "son",
+  "sa",
+  "ses",
+  "leur",
+  "leurs",
+  "vos",
+  "ton",
+  "ta",
+  "tes",
+  "mon",
+  "ma",
+  "mes",
+  "nos",
+  "notre",
+  "votre"
+]);
+function cleanPurpose(raw, maxLen) {
+  const body = String(raw || "").replace(/[’]/g, "'").replace(/[«»"“”]/g, "").replace(/\s+/g, " ").trim().replace(/^(?:de|d')\s+/i, "").replace(/[.,;:!?…]+$/g, "");
+  const all = body.split(/\s+/).filter(Boolean);
+  const words = [];
+  for (let i = 0; i < all.length; i++) {
+    const plain = all[i].toLowerCase().replace(/[’']/g, "");
+    if (i >= 2 && PURPOSE_CUT_WORDS.has(plain)) break;
+    words.push(all[i]);
+    if (words.length >= 7) break;
+  }
+  while (words.length > 2 && PURPOSE_TAIL_WORDS.has(words[words.length - 1].toLowerCase())) words.pop();
+  let out = "";
+  for (const w of words) {
+    const next = out ? `${out} ${w}` : w;
+    if (next.length > maxLen) break;
+    out = next;
+  }
+  return out.replace(/[,;:.\s]+$/g, "").trim();
+}
+function researchedHook(labels, text, opening, ctx) {
+  const creator = String(ctx.campaign?.brandName || "").replace(/\s+/g, " ").trim().slice(0, 28);
+  if (creator.length < 2) return null;
+  const hay = formatSentence(normalizeFrSpacing(`${opening} ${text}`));
+  if (!hay) return null;
+  let purpose = "";
+  for (const re of HOOK_PURPOSE_RES) {
+    const m = hay.match(re);
+    if (!m || !m[1]) continue;
+    const candidate = cleanPurpose(m[1], 46);
+    if (candidate.split(/\s+/).length >= 2 && candidate.length >= 8) {
+      purpose = candidate;
+      break;
+    }
+  }
+  if (!purpose) return null;
+  const cat = String(ctx.campaign?.brandCategory || "").toLowerCase();
+  const teacher = /(finance|business|[ée]ducation|formation|conseil|podcast|sant[ée]|cuisine|beaut[ée]|voyage)/.test(cat);
+  const lead = `${creator} ${teacher ? "explique comment" : "montre comment"} `;
+  const maxPurpose = 58 - lead.length - 1;
+  if (maxPurpose < 14) return null;
+  purpose = cleanPurpose(purpose, maxPurpose);
+  if (purpose.length < 8 || purpose.split(/\s+/).length < 2) return null;
+  const hook = formatSentence(`${lead}${purpose}`);
+  if (hook.length > 60 || hook.includes("\u2026")) return null;
+  const titleRaw = `Comment ${purpose}`;
+  const title = titleRaw.length <= 60 ? `${titleRaw.charAt(0).toUpperCase()}${titleRaw.slice(1)}` : void 0;
+  return { hook, title };
+}
 function makeWorkingClip(labels, s, e, text, opening, ctx) {
-  const { score: sc, scores } = scoreExtractive(text, opening, labels, e - s);
+  const researched = researchedHook(labels, text, opening, ctx);
+  const finalLabels = researched ? { ...labels, hook: researched.hook, title: researched.title || labels.title } : labels;
+  const { score: sc, scores } = scoreExtractive(text, opening, finalLabels, e - s);
   const copy = copyosExtractCopy({
     clip: {
       idx: 0,
-      title: labels.title,
-      hook: labels.hook,
+      title: finalLabels.title,
+      hook: finalLabels.hook,
       caption: "",
       description: labels.description,
       quote: text,
@@ -2423,15 +2562,17 @@ function makeWorkingClip(labels, s, e, text, opening, ctx) {
     project: { platform: ctx.platform, language: ctx.language, title: ctx.videoTitle },
     round: 0,
     transcript: text,
-    preferHook: labels.hook
+    preferHook: finalLabels.hook
   });
-  const hashtags = copy.hashtags.length ? copy.hashtags : hashFromText(`${labels.title} ${text}`, ctx.platform);
-  const description = copy.description || labels.description;
+  const hashtags = copy.hashtags.length ? copy.hashtags : hashFromText(`${finalLabels.title} ${text}`, ctx.platform);
+  const description = copy.description || finalLabels.description;
+  const finalTitle = researched?.title || copy.title || finalLabels.title;
+  const finalHook = (researched ? finalLabels.hook : copy.hook) || finalLabels.hook;
   return {
     idx: 0,
-    title: copy.title || labels.title,
-    hook: copy.hook || labels.hook,
-    caption: copy.caption || `${copy.hook || labels.hook}
+    title: finalTitle,
+    hook: finalHook,
+    caption: copy.caption || `${finalHook}
 
 ${description}
 
@@ -3328,7 +3469,7 @@ var STYLE_HINTS = [
   { style: "sky", words: ["sky", "ciel", "bleu", "lifestyle"] },
   { style: "cinema", words: ["cinema", "dore", "film", "storytelling", "recit", "story", "documentaire", "docu"] },
   { style: "violet", words: ["violet", "electrique", "creatif"] },
-  { style: "comic", words: ["comic", "bd", "manga", "pop"] }
+  { style: "comic", words: ["comic", "bd", "manga", "pop", "gaming", "gamer", "gameplay", "jeu video", "jeux video"] }
 ];
 var PLATFORM_HINTS = [
   { platform: "reels", words: ["reels", "reel", "instagram", "insta", "ig"] },
@@ -3557,11 +3698,11 @@ function buildAgentPlan(input, campaigns) {
   ];
   let summary;
   if (action === "existing" && target) {
-    summary = `Campagne \xAB ${target.name} \xBB \xB7 ${platformMeta?.label || platform} \xB7 style ${styleMeta?.name || style} \xB7 ${minDur}\u2013${maxDur} s \xB7 tous les passages viraux`;
+    summary = `Campagne \xAB ${target.name} \xBB \xB7 style ${styleMeta?.name || style} \xB7 ${minDur}\u2013${maxDur} s \xB7 tous les passages viraux`;
   } else if (action === "create") {
-    summary = `Nouveau projet \xAB ${createName} \xBB \xB7 ${platformMeta?.label || platform} \xB7 style ${styleMeta?.name || style} \xB7 ${minDur}\u2013${maxDur} s \xB7 tous les passages viraux`;
+    summary = `Nouveau projet \xAB ${createName} \xBB \xB7 style ${styleMeta?.name || style} \xB7 ${minDur}\u2013${maxDur} s \xB7 tous les passages viraux`;
   } else {
-    summary = `Choisissez le projet \xE0 utiliser (ou cr\xE9ez-en un nouveau) \xB7 ${platformMeta?.label || platform} \xB7 style ${styleMeta?.name || style} \xB7 tous les passages viraux`;
+    summary = `Choisissez le projet \xE0 utiliser (ou cr\xE9ez-en un nouveau) \xB7 style ${styleMeta?.name || style} \xB7 ${minDur}\u2013${maxDur} s \xB7 tous les passages viraux`;
   }
   summary += auto ? " \xB7 mode auto" : "";
   return {
@@ -3602,6 +3743,12 @@ var NEGATIVE_LAUNCH_RE = /\b(?:ne\s+(?:lance|go|envoie)|pas\s+(?:maintenant|tout
 var RESET_RE = /^(?:annule|annuler|recommence|reset|efface|oublie|stop|non merci|non|rien)\b[\s!.]*$/i;
 var HELP_RE = /^(?:salut|bonjour|bonsoir|coucou|hey|hello|tu peux|que peux|que sais|comment (?:ca|ça) marche|aide|help|t'es qui|qui es[- ]tu)\b/i;
 var NEW_PROJECT_RE = /\b(?:nouveau|nouvelle)\s+(?:projet|campagne)\b|\b(?:creer|cree|creez)\s+(?:un\s+|une\s+)?(?:nouveau\s+|nouvelle\s+)?(?:projet|campagne)\b|\bautre projet\b/;
+var FEEDBACK_RE = /\b(?:pas bon(?:ne)?|pas top|pas terrible|nul(?:le)?|bof|j'aime pas(?: (?:ca|trop))?|ca colle pas|pas ce style|mauvais style|pas la bonne direction|c'est pas ca|pas du tout|change(?:r)? de style|change(?:r)? la direction|corrige|recommence(?:r)? le style|c'est de la merde)\b/i;
+var GAME_RE = /\b(?:jeu(?:x)?(?: video)?|gaming|gamer|gameplay|game|esport|e-sport|minecraft|fortnite|roblox|valorant|fifa|gta|console|playstation|xbox|nintendo|switch|stream)\b/i;
+var STYLE_ROTATION = ["violet", "comic", "neon", "cinema", "emerald", "clean", "street", "sky", "terracotta", "affiche"];
+function isFeedbackMessage(message) {
+  return FEEDBACK_RE.test(chatNorm(message));
+}
 function chatNorm(s) {
   return norm2(s).replace(/[’]/g, "'");
 }
@@ -3654,7 +3801,7 @@ function buildAgentConversation(input, campaigns) {
     const platformMeta = PLATFORMS.find((x) => x.id === platform2);
     const durationMeta = DURATIONS.find((d) => d.min === minDur2 && d.max === maxDur2);
     const styleName2 = styleMeta?.name || style2;
-    const platformLabel3 = platformMeta?.label || platform2;
+    const platformLabel2 = platformMeta?.label || platform2;
     const durationLabel = durationMeta?.label || `${minDur2} \u2013 ${maxDur2} s`;
     const base = buildAgentPlan(
       {
@@ -3674,11 +3821,11 @@ function buildAgentConversation(input, campaigns) {
     const finalCreateName = action === "create" ? createName2 || state2.createName || defaultName : void 0;
     let summary;
     if (action === "existing" && targetCampaign) {
-      summary = `Projet \xAB ${targetCampaign.name} \xBB \xB7 ${platformLabel3} \xB7 style ${styleName2} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
+      summary = `Projet \xAB ${targetCampaign.name} \xBB \xB7 style ${styleName2} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
     } else if (action === "create") {
-      summary = `Nouveau projet \xAB ${finalCreateName} \xBB \xB7 ${platformLabel3} \xB7 style ${styleName2} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
+      summary = `Nouveau projet \xAB ${finalCreateName} \xBB \xB7 style ${styleName2} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
     } else {
-      summary = `Projet \xE0 choisir \xB7 ${platformLabel3} \xB7 style ${styleName2} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
+      summary = `Projet \xE0 choisir \xB7 style ${styleName2} \xB7 ${minDur2}\u2013${maxDur2} s \xB7 tous les passages viraux`;
     }
     if (state2.sourceUrl) summary += " \xB7 depuis le lien";
     if (state2.driveUrl) summary += " \xB7 depuis le Drive";
@@ -3713,7 +3860,7 @@ function buildAgentConversation(input, campaigns) {
       summary,
       durationLabel,
       styleName: styleName2,
-      platformLabel: platformLabel3
+      platformLabel: platformLabel2
     };
   };
   if (RESET_RE.test(pn)) {
@@ -3737,7 +3884,7 @@ function buildAgentConversation(input, campaigns) {
     };
     return {
       action: "answer",
-      reply: "Salut ! Je suis Clipio. D\xE9pose une ou plusieurs vid\xE9os, colle un lien YouTube, TikTok ou Instagram, ou donne-moi le lien d'un dossier Google Drive partag\xE9 (vid\xE9os, CTA, B-roll, briefs : j'ouvre tout et je classe chaque fichier), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, dur\xE9e. Je te propose un plan, tu peux l'ajuster (\xAB plut\xF4t style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB sur Instagram \xBB), et tu lances quand c'est pr\xEAt avec \xAB go \xBB. Je retiens tes pr\xE9f\xE9rences pour les prochaines fois.",
+      reply: "Salut ! Je suis Clipio. D\xE9pose une ou plusieurs vid\xE9os, colle le lien d'une vid\xE9o, ou donne-moi le lien d'un dossier Google Drive partag\xE9 (vid\xE9os, CTA, B-roll, briefs : j'ouvre tout et je classe chaque fichier), puis dis-moi ce que tu veux en langage naturel : projet, style, dur\xE9e. Je te propose un plan, tu peux l'ajuster (\xAB plut\xF4t style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB plus punchy \xBB), et tu lances quand c'est pr\xEAt avec \xAB go \xBB. Je retiens tes pr\xE9f\xE9rences pour les prochaines fois.",
       plan: composePlan(helpState, campaigns.length ? "choose" : "create", null, defaultName),
       state: prev || { started: false }
     };
@@ -3749,6 +3896,21 @@ function buildAgentConversation(input, campaigns) {
   let language = prev?.language || manualLanguage || rememberedLanguage || "auto";
   const foundStyle = findStyle(pn);
   if (foundStyle && (!firstTurn || !manualStyle)) style = foundStyle;
+  const feedbackNow = FEEDBACK_RE.test(pn);
+  const rejectedBefore = Array.isArray(prev?.rejectedStyles) ? prev.rejectedStyles.filter((s) => STYLES.some((x) => x.id === s)) : [];
+  const rejectedStyles = [...rejectedBefore];
+  const prevStyle = prev?.style || style;
+  let styleChangedByFeedback = false;
+  if (feedbackNow && !foundStyle) {
+    if (!rejectedStyles.includes(style)) rejectedStyles.push(style);
+    const themeStyle = GAME_RE.test(pn) ? "comic" : null;
+    const pool = [...themeStyle ? [themeStyle] : [], ...STYLE_ROTATION];
+    const next = pool.find((s) => s !== style && !rejectedBefore.includes(s));
+    if (next) {
+      style = next;
+      styleChangedByFeedback = next !== prevStyle;
+    }
+  }
   const foundPlatform = findPlatform(pn);
   if (foundPlatform && (!firstTurn || !manualPlatform)) platform = foundPlatform;
   const foundDur = findDurations(message);
@@ -3846,6 +4008,8 @@ function buildAgentConversation(input, campaigns) {
     if (cleaned) request = `${request ? `${request}
 ` : ""}${cleaned}`.slice(0, 1600);
   }
+  const feedback = feedbackNow ? `${prev?.feedback ? `${prev.feedback}
+` : ""}${message}`.slice(0, 800) : prev?.feedback;
   const state = {
     started: true,
     target,
@@ -3858,7 +4022,9 @@ function buildAgentConversation(input, campaigns) {
     language,
     sourceUrl,
     driveUrl,
-    request
+    request,
+    ...feedback ? { feedback } : {},
+    ...rejectedStyles.length ? { rejectedStyles } : {}
   };
   const plan = composePlan(
     state,
@@ -3867,13 +4033,13 @@ function buildAgentConversation(input, campaigns) {
     createName || void 0
   );
   const styleLabel = plan.styleName || style;
-  const platformLabel2 = plan.platformLabel || platform;
+  const platformLabel = plan.platformLabel || platform;
   const durationText = `${minDur}\u2013${maxDur} s`;
   const targetText = target === "existing" && tc ? `le projet \xAB ${tc.name} \xBB` : target === "create" ? `le nouveau projet \xAB ${createName} \xBB` : "un projet";
   if (target === "choose") {
     return {
       action: "choose",
-      reply: `J'ai bien not\xE9 : ${platformLabel2}, style ${styleLabel}, clips de ${durationText}. Dans quel projet je range les clips ? Choisis ci-dessous ou dis-moi \xAB nouveau projet \xBB.`,
+      reply: `J'ai bien not\xE9 : style ${styleLabel}, clips de ${durationText}. Dans quel projet je range les clips ? Choisis ci-dessous ou dis-moi \xAB nouveau projet \xBB.`,
       plan,
       state,
       choices: [
@@ -3900,7 +4066,7 @@ function buildAgentConversation(input, campaigns) {
   if (!mediaAvailable) {
     return {
       action: "clarify",
-      reply: `C'est not\xE9 : ${styleLabel}, ${platformLabel2}, clips de ${durationText} pour ${targetText}. Il me manque juste les vid\xE9os : d\xE9pose-les avec le trombone, colle un lien YouTube, TikTok ou Instagram, ou donne-moi le lien d'un dossier Google Drive partag\xE9, puis dis-moi \xAB go \xBB.`,
+      reply: `C'est not\xE9 : style ${styleLabel}, clips de ${durationText} pour ${targetText}. Il me manque juste les vid\xE9os : d\xE9pose-les avec le trombone, colle le lien d'une vid\xE9o, ou donne-moi le lien d'un dossier Google Drive partag\xE9, puis dis-moi \xAB go \xBB.`,
       plan,
       state
     };
@@ -3911,7 +4077,7 @@ function buildAgentConversation(input, campaigns) {
     const mode = target === "existing" ? "existing" : "create";
     return {
       action: "launch",
-      reply: `C'est parti ! Je lance ${targetText} en ${platformLabel2}, style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : driveUrl ? " depuis ton Drive" : ""}. J'ouvre le suivi de la session.`,
+      reply: `C'est parti ! Je lance ${targetText} en style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : driveUrl ? " depuis ton Drive" : ""}. J'ouvre le suivi de la session.`,
       plan,
       state,
       launch: {
@@ -3920,9 +4086,21 @@ function buildAgentConversation(input, campaigns) {
       }
     };
   }
+  const lastAssistant = Array.isArray(input.history) ? [...input.history].reverse().find((t) => t && t.role === "assistant" && String(t.text || "").trim())?.text || "" : "";
+  const prevStyleName = STYLES.find((s) => s.id === prevStyle)?.name || prevStyle;
+  const suffix = sourceUrl ? " \xB7 depuis ton lien" : driveUrl ? " \xB7 depuis ton Drive" : "";
+  let reply;
+  if (feedbackNow) {
+    reply = styleChangedByFeedback ? `Compris, je corrige : le style ${prevStyleName} ne collait pas. Je repars sur \xAB ${styleLabel} \xBB pour ${targetText}, clips de ${durationText}${suffix}. Je lance ?` : `Bien not\xE9, je corrige la direction : ${targetText} \xB7 style ${styleLabel} \xB7 clips de ${durationText}${suffix}. Dis-moi ce qui cloche encore ou lance avec \xAB go \xBB.`;
+  } else {
+    reply = `J'ai tout ce qu'il me faut : ${targetText} \xB7 style ${styleLabel} \xB7 clips de ${durationText}${suffix}. Je lance ? Tu peux encore ajuster (\xAB style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB plus punchy \xBB).`;
+  }
+  if (lastAssistant && chatNorm(reply) === chatNorm(lastAssistant)) {
+    reply = `Le plan est pr\xEAt : ${targetText} \xB7 style ${styleLabel} \xB7 clips de ${durationText}${suffix}. Dis \xAB go \xBB pour lancer, ou demande-moi un autre style.`;
+  }
   return {
     action: "clarify",
-    reply: `J'ai tout ce qu'il me faut : ${targetText} \xB7 ${platformLabel2} \xB7 style ${styleLabel} \xB7 clips de ${durationText}${sourceUrl ? " \xB7 depuis ton lien" : driveUrl ? " \xB7 depuis ton Drive" : ""}. Je lance ? Tu peux encore ajuster (\xAB style podcast \xBB, \xAB 30 \xE0 60 s \xBB, \xAB sur Instagram \xBB).`,
+    reply,
     plan,
     state,
     choices: [{ label: "Oui, lance les clips", value: "Oui, lance les clips" }]
@@ -6190,7 +6368,7 @@ function emptyMemory() {
 function validStyle2(raw) {
   return STYLES.some((s) => s.id === raw) ? raw : null;
 }
-function validPlatform2(raw) {
+function validPlatform(raw) {
   return PLATFORMS.some((p) => p.id === raw) ? raw : null;
 }
 function validDuration(raw, min, max) {
@@ -6342,7 +6520,7 @@ async function getAgentMemory(env) {
         const v = validStyle2(value);
         if (v) prefs.style = v;
       } else if (key === "pref.platform") {
-        const v = validPlatform2(value);
+        const v = validPlatform(value);
         if (v) prefs.platform = v;
       } else if (key === "pref.minDur") {
         const v = validDuration(value, 10, 90);
@@ -6370,7 +6548,7 @@ function prefEntries(prefs) {
   const out = [];
   const style = validStyle2(prefs.style);
   if (style) out.push({ key: "pref.style", value: style });
-  const platform = validPlatform2(prefs.platform);
+  const platform = validPlatform(prefs.platform);
   if (platform) out.push({ key: "pref.platform", value: platform });
   const min = validDuration(prefs.minDur, 10, 90);
   const max = validDuration(prefs.maxDur, 12, 120);
@@ -6863,7 +7041,7 @@ var CATEGORY_WORDS = [
   ["streamer", /\b(?:streamer|streamers|twitch|kick|streameur|streaming|live|live stream|youtube live|reaction|react)\b/],
   [
     "jeu_video",
-    /\b(?:jeu video|jeux video|gaming|gamer|gamers|gameur|gameurs|esport|e-sport|fortnite|valorant|minecraft|roblox|fps|rpg|speedrun|lets play|let's play|playstation|xbox|nintendo|steam)\b/
+    /\b(?:jeu video|jeux video|jeu(?:x)?|gaming|gamer|gamers|gameur|gameurs|gameplay|game|games|esport|e-sport|fortnite|valorant|minecraft|roblox|fps|rpg|speedrun|lets play|let's play|playstation|xbox|nintendo|steam)\b/
   ],
   [
     "videaste",
@@ -7120,6 +7298,39 @@ R\xE9ponds UNIQUEMENT par un JSON valide :
     confidence: Number.isFinite(confidenceRaw) ? Math.max(0.1, Math.min(1, confidenceRaw)) : fallback?.confidence ?? 0.65
   };
 }
+function youtubeVideoId(url) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./, "").toLowerCase();
+    if (host === "youtu.be") return u.pathname.split("/").filter(Boolean)[0] || null;
+    if (/(?:^|\.)youtube(?:-nocookie)?\.com$/.test(host)) {
+      const v = u.searchParams.get("v");
+      if (v) return v;
+      const m = u.pathname.match(/\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{6,})/);
+      if (m) return m[1];
+    }
+  } catch {
+  }
+  return null;
+}
+function buildVideoProof(url, oembed, brand) {
+  const clean2 = normalizeUrl(url || oembed?.url || "");
+  if (!clean2) return null;
+  const ytId = youtubeVideoId(clean2);
+  const thumb = oembed?.thumbnailUrl || (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : "");
+  const title = compact(oembed?.title || "", 120);
+  const authorName = compact(oembed?.authorName || "", 60);
+  const subject = brand.category && brand.category !== "autre" ? brand.categoryLabel || brand.category : "";
+  if (!title && !authorName && !thumb) return null;
+  return {
+    url: clean2,
+    ...title ? { title } : {},
+    ...authorName ? { authorName } : {},
+    ...thumb ? { thumbnailUrl: thumb } : {},
+    ...oembed?.provider ? { provider: oembed.provider } : {},
+    ...subject ? { subject } : {}
+  };
+}
 async function extractBrandProfile(env, cfg, seed, onProgress) {
   const offline = seed.skipWeb === true || String(env.CLIPIO_RESEARCH_OFFLINE || "") === "1";
   const urls = offline ? [] : Array.from(/* @__PURE__ */ new Set([...seed.urls || [], ...String(seed.message || "").match(/https?:\/\/[^\s<>"']+/gi) || []])).map(normalizeUrl).filter(Boolean).slice(0, 2);
@@ -7152,16 +7363,19 @@ async function extractBrandProfile(env, cfg, seed, onProgress) {
   const evidence = { oembed, pages, results, provider };
   const fallback = buildHeuristicBrand(seed, evidence);
   if (!fallback) return null;
+  let brand = fallback;
   if (cfg) {
     const llmBrand = await synthBrandWithLLM(cfg, seed, evidence, fallback);
-    if (llmBrand) return llmBrand;
+    if (llmBrand) brand = llmBrand;
   }
-  return fallback;
+  const video = buildVideoProof(urls[0] || oembed?.url || "", oembed, brand);
+  return video ? { ...brand, video } : brand;
 }
 function brandSummary(brand) {
   if (!brand) return "Aucune marque identifi\xE9e pour ce tour.";
   const lines = [
     `Marque : ${brand.name} (${brand.categoryLabel || brand.category}) \u2014 confiance ${Math.round((brand.confidence ?? 0.6) * 100)} %.`,
+    brand.video ? `Vid\xE9o source r\xE9cup\xE9r\xE9e : ${brand.video.title || brand.video.url}${brand.video.authorName ? ` de ${brand.video.authorName}` : ""}${brand.video.subject ? ` \u2014 sujet : ${brand.video.subject}` : ""}.` : "",
     brand.tagline ? `Accroche / positionnement : ${brand.tagline}` : "",
     brand.description ? `Description : ${brand.description}` : "",
     brand.tone.length ? `Ton : ${brand.tone.join(", ")}.` : "",
@@ -7229,7 +7443,7 @@ async function writeTrendCache(env, cacheKey, brief) {
   } catch {
   }
 }
-function clippingPlaybook(platform, brand) {
+function clippingPlaybook(_platform, brand) {
   const base = [
     "Accroche dans la premi\xE8re seconde : phrase la plus forte ou question directe, z\xE9ro intro lente.",
     "Garde le format court : 15\u201345 s pour les comptes qui d\xE9marrent, coupe tout ce qui n'apporte pas d'info.",
@@ -7237,33 +7451,19 @@ function clippingPlaybook(platform, brand) {
     "Sous-titres lisibles en gros, mots-cl\xE9s surlign\xE9s, changement de plan ou de texte toutes les 2\u20133 s.",
     "Fin en boucle : la derni\xE8re phrase peut se relier \xE0 la premi\xE8re pour faire tourner la vid\xE9o.",
     "Publie avec une question ou un choix simple en l\xE9gende pour d\xE9clencher les commentaires.",
-    "Hashtags : 3 \xE0 5 max, un large (th\xE9matique plateforme) + deux de niche + un de marque.",
+    "Hashtags : 3 \xE0 5 max, un large (th\xE9matique du sujet) + deux de niche + un de marque.",
     "R\xE9ponds aux commentaires dans l'heure : c'est le signal le plus rentable pour un petit compte.",
     "Teste une variable \xE0 la fois (accroche, dur\xE9e, son) et compare les vues / r\xE9tention \xE0 3 s."
   ];
-  if (platform === "tiktok") {
-    base.push("TikTok : ajoute un son tendance directement dans l'app au moment de publier (le rendu 4K garde l'audio original du rush).");
-    base.push("Sur TikTok, la r\xE9tention \xE0 3 s et le taux de compl\xE9tion comptent plus que le nombre de likes.");
-  } else if (platform === "reels") {
-    base.push("Instagram Reels : privil\xE9gie l'audio original et un texte \xE0 l'\xE9cran qui donne envie de sauvegarder le post.");
-    base.push("Sur Reels, les enregistrements et partages p\xE8sent lourd : termine par une info utile \xE0 garder.");
-  } else {
-    base.push("YouTube Shorts : mets les mots-cl\xE9s importants dans le titre et la premi\xE8re phrase parl\xE9e.");
-    base.push("Sur Shorts, vise la compl\xE9tion et l'abonnement : annonce une suite ou une s\xE9rie.");
-  }
+  base.push("Garde l'audio original du rush : un son tendance s'ajoute au moment de publier s'il sert vraiment le clip.");
+  base.push("La r\xE9tention des 3 premi\xE8res secondes et le taux de compl\xE9tion comptent plus que le nombre de likes.");
   const preset = brand ? categoryPreset(brand.category) : null;
   const vibes = brand?.musicVibe?.length ? brand.musicVibe : preset?.musicVibe || [];
   if (vibes.length) base.push(`Univers musical de la marque : ${vibes.join(", ")}.`);
   return base.slice(0, 12);
 }
-function musicTipFor(platform) {
-  if (platform === "tiktok") {
-    return "Le montage garde l'audio original du rush. Pour utiliser un son tendance, ajoute-le directement dans TikTok au moment de publier le clip (le son est li\xE9 \xE0 la publication, pas au rendu 4K).";
-  }
-  if (platform === "reels") {
-    return "Le montage garde l'audio original. Tu peux ajouter un extrait de son tendance depuis Instagram au moment de publier, si le brief le permet.";
-  }
-  return "Le montage garde l'audio original. Sur Shorts, choisis un son tendance dans l'app au moment de publier si cela sert le clip.";
+function musicTipFor(_platform) {
+  return "Le montage garde l'audio original du rush. Pour utiliser un son tendance, ajoute-le au moment de publier le clip (le son est li\xE9 \xE0 la publication, pas au rendu 4K).";
 }
 function monthYear() {
   try {
@@ -7272,27 +7472,13 @@ function monthYear() {
     return String((/* @__PURE__ */ new Date()).getFullYear());
   }
 }
-function buildQueries(platform, region, categoryLabel, brandName) {
+function buildQueries(_platform, region, categoryLabel, brandName) {
   const my = monthYear();
   const country = region === "FR" ? "France" : region === "US" ? "\xC9tats-Unis" : region;
-  if (platform === "tiktok") {
-    return [
-      `TikTok trending songs music ${my} ${country}`,
-      `TikTok tendances hashtags sons viraux ${my} ${country}`,
-      `${brandName ? `${brandName} ` : categoryLabel ? `${categoryLabel} ` : ""}TikTok trends ${my}`
-    ];
-  }
-  if (platform === "reels") {
-    return [
-      `Instagram Reels trending songs music ${my} ${country}`,
-      `Instagram Reels trends Reels ${my} ${country}`,
-      `${brandName ? `${brandName} ` : categoryLabel ? `${categoryLabel} ` : ""}Instagram Reels trends ${my}`
-    ];
-  }
   return [
-    `YouTube Shorts trending music ${my} ${country}`,
-    `YouTube Shorts trends ${my} ${country}`,
-    `${brandName ? `${brandName} ` : categoryLabel ? `${categoryLabel} ` : ""}YouTube Shorts trends ${my}`
+    `clips viraux vid\xE9os courtes tendances sons musiques ${my} ${country}`,
+    `viral short form video trends hooks sounds ${my} ${country}`,
+    `${brandName ? `${brandName} ` : categoryLabel ? `${categoryLabel} ` : ""}contenus viraux tendances ${my}`
   ];
 }
 function fallbackBrief(platform, region, brand, provider, live, summary, sources = []) {
@@ -7311,12 +7497,11 @@ function fallbackBrief(platform, region, brand, provider, live, summary, sources
     sources
   };
 }
-async function synthTrendsWithLLM(cfg, platform, region, brand, results) {
-  const platformLabel2 = PLATFORMS.find((p) => p.id === platform)?.label || platform;
+async function synthTrendsWithLLM(cfg, _platform, region, brand, results) {
   const material = results.slice(0, 10).map((r, i) => `[${i + 1}] ${r.title} \u2014 ${r.url}
 ${r.content.slice(0, 650)}`).join("\n\n");
   const date = (/* @__PURE__ */ new Date()).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
-  const prompt = `Tu es veilleur de tendances short-form (${platformLabel2}, ${region}), nous sommes le ${date}.
+  const prompt = `Tu es veilleur de tendances de vid\xE9os courtes verticales (${region}), nous sommes le ${date}.
 \xC0 partir UNIQUEMENT des r\xE9sultats de recherche ci-dessous (aucune invention, aucune musique qui n'est pas cit\xE9e dans les sources), pr\xE9pare une veille utile pour Clipio${brand ? `, marque \xAB ${brand.name} \xBB (${brand.categoryLabel || brand.category}, ton ${brand.tone.join(", ") || "libre"})` : ""}.
 
 R\xC9SULTATS DE RECHERCHE :
@@ -7373,7 +7558,7 @@ Limites : 5 tendances, 6 sons, 8 hashtags. Si aucun son n'est cit\xE9 dans les s
   const hashtags = Array.isArray(parsed.hashtags) ? parsed.hashtags.map((h) => String(h ?? "").trim()).filter((h) => /^#[\p{L}\p{N}_]{2,28}$/u.test(h)).slice(0, 10) : [];
   const summary = String(parsed.summary ?? "").replace(/\s+/g, " ").trim().slice(0, 320);
   if (!trends.length && !sounds.length && !summary) return null;
-  return { summary: summary || `Veille ${platformLabel2} du ${date}.`, trends, sounds, hashtags };
+  return { summary: summary || `Veille du ${date}.`, trends, sounds, hashtags };
 }
 async function getTrendBrief(env, cfg, args, onProgress) {
   const platform = PLATFORMS.some((p) => p.id === args.platform) ? args.platform : "tiktok";
@@ -7392,7 +7577,7 @@ async function getTrendBrief(env, cfg, args, onProgress) {
   }
   const offline = String(env.CLIPIO_RESEARCH_OFFLINE || "") === "1";
   const queries = buildQueries(platform, region, preset.key !== "autre" ? preset.label : null, args.brand?.name);
-  onProgress?.("Recherche des tendances et sons du moment", preset.key !== "autre" ? preset.label : PLATFORMS.find((p) => p.id === platform)?.label);
+  onProgress?.("Recherche des tendances et sons du moment", preset.key !== "autre" ? preset.label : "tendances g\xE9n\xE9rales");
   const responses = offline ? [] : await Promise.all(queries.map((q) => webSearch(env, q, { max: 4 })));
   const results = [];
   let provider = "aucun";
@@ -7459,12 +7644,18 @@ async function getTrendBrief(env, cfg, args, onProgress) {
   await writeTrendCache(fullEnv, cacheKey, brief);
   return brief;
 }
+async function refreshDailyTrendBrief(env, cfg) {
+  try {
+    return await getTrendBrief(env, cfg, { platform: "tiktok", force: true, message: "clips viraux du moment" });
+  } catch {
+    return null;
+  }
+}
 function trendBriefText(trends) {
   if (!trends) return "Aucune veille pour ce tour.";
   const lines = [];
-  const label = PLATFORMS.find((p) => p.id === trends.platform)?.label || trends.platform;
   lines.push(
-    `Plateforme ${label} \xB7 r\xE9gion ${trends.region} \xB7 ${trends.live ? `donn\xE9es web r\xE9elles (${trends.provider || "recherche"})` : "playbook seulement, aucune tendance v\xE9rifi\xE9e"}.`
+    `Veille \xB7 r\xE9gion ${trends.region} \xB7 ${trends.live ? `donn\xE9es web r\xE9elles (${trends.provider || "recherche"})` : "playbook seulement, aucune tendance v\xE9rifi\xE9e"}.`
   );
   if (trends.summary) lines.push(`R\xE9sum\xE9 : ${trends.summary}`);
   if (trends.trends.length) {
@@ -7535,7 +7726,7 @@ function emptyInsights() {
 function validStyle4(raw) {
   return STYLES.some((s) => s.id === raw) ? raw : "neon";
 }
-function validPlatform3(raw) {
+function validPlatform2(raw) {
   return PLATFORMS.some((p) => p.id === raw) ? raw : "tiktok";
 }
 function clean(v, max) {
@@ -7550,7 +7741,7 @@ async function recordAgentLaunch(env, input) {
     title: clean(input.title, 110) || "Projet sans titre",
     request: clean(input.request, 600) || void 0,
     style: validStyle4(input.style),
-    platform: validPlatform3(input.platform),
+    platform: validPlatform2(input.platform),
     minDur: Number.isFinite(Number(input.minDur)) ? Math.max(10, Math.min(90, Math.round(Number(input.minDur)))) : void 0,
     maxDur: Number.isFinite(Number(input.maxDur)) ? Math.max(12, Math.min(120, Math.round(Number(input.maxDur)))) : void 0,
     brandName: clean(input.brandName, 80) || void 0,
@@ -7660,11 +7851,7 @@ function buildLessons(launches, rated) {
       return `${name} (${s.top}/${s.total} positifs)`;
     });
     if (styleLines.length) lessons.push(`Styles qui marchent le mieux pour cet utilisateur : ${styleLines.join(", ")}.`);
-    const platformLines = [...byPlatform.entries()].slice(0, 3).map(([id, p]) => {
-      const name = PLATFORMS.find((x) => x.id === id)?.label || id;
-      return `${name} (${p.top}/${p.total} positifs)`;
-    });
-    if (platformLines.length) lessons.push(`Plateformes : ${platformLines.join(", ")}.`);
+    void byPlatform;
     const topSounds = top.map((r) => r.sound || r.launch?.sound || "").filter(Boolean);
     if (topSounds.length) lessons.push(`Sons associ\xE9s aux retours positifs : ${Array.from(new Set(topSounds)).slice(0, 4).join(", ")}.`);
     const avg = (list2, field) => {
@@ -7682,7 +7869,7 @@ function buildLessons(launches, rated) {
     if (Number.isFinite(topAvg) && Number.isFinite(flopAvg) && flopAvg > topAvg + 10) {
       lessons.push(`Les formats plus courts (~${Math.round(topAvg)} s) r\xE9ussissent mieux que les formats plus longs (~${Math.round(flopAvg)} s).`);
     }
-    const notes = rated.filter((r) => r.note && r.note.length >= 8).slice(0, 2).map((r) => `"${r.note}"${r.launch ? ` (${STYLES.find((x) => x.id === r.launch.style)?.name || r.launch.style}, ${PLATFORMS.find((x) => x.id === r.launch.platform)?.label || r.launch.platform})` : ""}`);
+    const notes = rated.filter((r) => r.note && r.note.length >= 8).slice(0, 2).map((r) => `"${r.note}"${r.launch ? ` (${STYLES.find((x) => x.id === r.launch.style)?.name || r.launch.style})` : ""}`);
     if (notes.length) lessons.push(`Retours terrain \xE0 retenir : ${notes.join(" ; ")}.`);
   } else {
     lessons.push(`${launches.length} lancement(s) enregistr\xE9(s), encore aucun retour de performance : demande \xE0 l'utilisateur ce qui a march\xE9 pour apprendre de ses r\xE9sultats.`);
@@ -7702,7 +7889,7 @@ async function getAgentInsights(env) {
       title: clean(r.title, 110) || "Projet sans titre",
       request: r.request ? String(r.request) : void 0,
       style: validStyle4(r.style),
-      platform: validPlatform3(r.platform),
+      platform: validPlatform2(r.platform),
       minDur: r.min_dur != null ? Number(r.min_dur) : void 0,
       maxDur: r.max_dur != null ? Number(r.max_dur) : void 0,
       brandName: r.brand_name ? String(r.brand_name) : void 0,
@@ -7782,9 +7969,8 @@ function insightsText(insights) {
     lines.push("Derniers lancements :");
     for (const r of recent) {
       const st = STYLES.find((s) => s.id === r.style)?.name || r.style;
-      const pl = PLATFORMS.find((p) => p.id === r.platform)?.label || r.platform;
       lines.push(
-        `- ${r.title} \xB7 ${st} \xB7 ${pl}${r.brandName ? ` \xB7 marque ${r.brandName}` : ""}${r.status ? ` \xB7 rendu ${r.status}` : ""}${r.clipsCount ? ` \xB7 ${r.clipsCount} clip(s)` : ""}${r.feedback ? ` \xB7 retour ${r.feedback}` : ""}`
+        `- ${r.title} \xB7 ${st}${r.brandName ? ` \xB7 marque ${r.brandName}` : ""}${r.status ? ` \xB7 rendu ${r.status}` : ""}${r.clipsCount ? ` \xB7 ${r.clipsCount} clip(s)` : ""}${r.feedback ? ` \xB7 retour ${r.feedback}` : ""}`
       );
     }
   }
@@ -7842,16 +8028,33 @@ async function settleWithTimeout(promise, ms) {
     if (timer) clearTimeout(timer);
   }
 }
-function localReply(baseReply, brand, trends, plan, ready, drive) {
+function localReply(baseReply, brand, trends, plan, ready, drive, extra = {}) {
   const parts = [];
-  if (brand) parts.push(`J'ai analys\xE9 ${brand.name} (${brand.categoryLabel || brand.category}) et choisi une direction fid\xE8le \xE0 sa palette.`);
+  const video = extra.video || brand?.video || null;
+  const subject = video?.subject || brand?.categoryLabel || brand?.category || "";
+  if (brand) {
+    if (video && (video.title || video.authorName)) {
+      const title = video.title ? ` \xAB ${video.title} \xBB` : "";
+      const author = video.authorName ? ` de ${video.authorName}` : "";
+      parts.push(
+        `J'ai bien r\xE9cup\xE9r\xE9 la vid\xE9o${title}${author}${subject ? ` (sujet : ${subject})` : ""} : sa miniature et ce que j'en ai compris sont affich\xE9s ci-dessous.`
+      );
+    }
+    if (extra.feedback && extra.styleChanged) {
+      parts.push(
+        `J'ai analys\xE9 ${brand.name} (${brand.categoryLabel || brand.category}) : je change de direction et pars sur le style \xAB ${plan.styleName || plan.style} \xBB, fid\xE8le \xE0 sa palette.`
+      );
+    } else if (!video) {
+      parts.push(`J'ai analys\xE9 ${brand.name} (${brand.categoryLabel || brand.category}) et choisi une direction fid\xE8le \xE0 sa palette.`);
+    }
+  }
   parts.push(baseReply);
   if (drive) {
     parts.push(`J'ai ouvert ton Drive \xAB ${drive.name} \xBB : ${driveCountsLine(drive.counts)}.`);
     if (drive.counts.mains) parts.push("Je d\xE9coupe les passages viraux des vid\xE9os principales, j'ins\xE8re les B-roll en coupes pendant la voix et j'ajoute le CTA \xE0 la fin de chaque clip.");
   }
   if (trends?.live && trends.sounds.length) {
-    parts.push(`Son tendance rep\xE9r\xE9 : ${trends.sounds[0].title} (\xE0 ajouter dans ${plan.platformLabel || plan.platform} \xE0 la publication).`);
+    parts.push(`Son tendance rep\xE9r\xE9 : ${trends.sounds[0].title} (\xE0 ajouter au moment de la publication).`);
   } else if (trends?.live && trends.trends.length) {
     parts.push(`Tendance rep\xE9r\xE9e : ${trends.trends[0].title}.`);
   }
@@ -7971,7 +8174,7 @@ async function runAgentStream(args) {
       "tool",
       `Marque identifi\xE9e : ${brand.name}`,
       "complete",
-      `${brand.categoryLabel || brand.category}${brand.sources.length ? ` \xB7 ${brand.sources.length} source(s)` : ""}`
+      `${brand.categoryLabel || brand.category}${brand.video?.title ? ` \xB7 vid\xE9o \xAB ${brand.video.title.slice(0, 48)} \xBB` : ""}${brand.sources.length ? ` \xB7 ${brand.sources.length} source(s)` : ""}`
     );
   } else {
     activity("brand", "tool", "Marque analys\xE9e", "complete", "Aucune marque pr\xE9cise d\xE9tect\xE9e \u2014 direction au plus juste");
@@ -8061,7 +8264,10 @@ async function runAgentStream(args) {
   const needsProjectChoice = plan.action === "choose";
   const generating = targetCampaign?.status === "generating";
   const ready = sourceReady && !needsProjectChoice && !generating;
-  const missing = generating ? "Ce projet a d\xE9j\xE0 un rendu en cours. Attends la fin ou choisis un autre projet." : needsProjectChoice ? "Choisis un projet existant ci-dessous ou dis \xAB nouveau projet \xBB pour lancer." : sourceReady ? void 0 : driveError && state.driveUrl ? driveError : "Ajoute une vid\xE9o (trombone), colle un lien YouTube, TikTok ou Instagram, ou donne le lien d'un dossier Google Drive partag\xE9, puis relance ou clique sur Lancer.";
+  const prevState = inputWithConv.state;
+  const feedbackTurn = isFeedbackMessage(message);
+  const styleChanged = Boolean(prevState?.started && prevState.style && state.style && prevState.style !== state.style);
+  const missing = generating ? "Ce projet a d\xE9j\xE0 un rendu en cours. Attends la fin ou choisis un autre projet." : needsProjectChoice ? "Choisis un projet existant ci-dessous ou dis \xAB nouveau projet \xBB pour lancer." : sourceReady ? void 0 : driveError && state.driveUrl ? driveError : "Ajoute une vid\xE9o (trombone), colle le lien d'une vid\xE9o, ou donne le lien d'un dossier Google Drive partag\xE9, puis relance ou clique sur Lancer.";
   const proposalTitle = targetCampaign?.name || plan.createName || plan.create?.name || "Nouveau projet";
   const styleMeta = STYLES.find((s) => s.id === plan.style);
   const platformMeta = PLATFORMS.find((p) => p.id === plan.platform);
@@ -8106,7 +8312,7 @@ async function runAgentStream(args) {
     "step",
     ready ? "Proposition pr\xEAte \xE0 lancer" : "Proposition pr\xE9par\xE9e",
     "complete",
-    `${proposal.platformLabel} \xB7 ${proposal.styleName} \xB7 ${proposal.minDur}\u2013${proposal.maxDur} s${brandStyleApplied ? " \xB7 palette marque" : ""}${daMeta ? ` \xB7 DA ${daMeta.name}` : ""}${ready ? "" : " \xB7 source manquante"}`
+    `${proposal.styleName} \xB7 ${proposal.minDur}\u2013${proposal.maxDur} s${brandStyleApplied ? " \xB7 palette marque" : ""}${daMeta ? ` \xB7 DA ${daMeta.name}` : ""}${ready ? "" : " \xB7 source manquante"}`
   );
   emit({
     type: "meta",
@@ -8137,7 +8343,7 @@ async function runAgentStream(args) {
         trendsText: trendBriefText(trends),
         insightsText: insightsText(insights),
         driveText: driveTextForBrain(driveSummary, driveError),
-        proposalText: `${proposal.title} \xB7 ${proposal.platformLabel} \xB7 ${proposal.styleName} \xB7 ${proposal.minDur}\u2013${proposal.maxDur} s${brand ? ` \xB7 marque ${brand.name}` : ""} \xB7 ${ready ? "pr\xEAte \xE0 lancer" : `pas encore pr\xEAte (${missing || "source manquante"})`}`
+        proposalText: `${proposal.title} \xB7 ${proposal.styleName} \xB7 ${proposal.minDur}\u2013${proposal.maxDur} s${brand ? ` \xB7 marque ${brand.name}` : ""}${brand?.video?.title ? ` \xB7 vid\xE9o \xAB ${brand.video.title} \xBB` : ""} \xB7 ${ready ? "pr\xEAte \xE0 lancer" : `pas encore pr\xEAte (${missing || "source manquante"})`}`
       });
       const full = await streamBrainChat(cfg, messages, (text) => {
         if (!text) return;
@@ -8164,7 +8370,11 @@ async function runAgentStream(args) {
     );
   }
   if (!reply.trim()) {
-    reply = localReply(base.reply, brand, trends, plan, ready, driveSummary);
+    reply = localReply(base.reply, brand, trends, plan, ready, driveSummary, {
+      feedback: feedbackTurn,
+      styleChanged,
+      video: brand?.video || null
+    });
     const chunks = splitForLocalStream(reply);
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i];
@@ -8197,6 +8407,7 @@ async function runAgentStream(args) {
     brain: usedBrain ? "live" : "local",
     memory,
     ...brand ? { brand } : {},
+    ...brand?.video ? { video: brand.video } : {},
     ...driveSummary ? { drive: driveSummary } : {},
     ...trends ? { trends } : {},
     proposal,
@@ -8803,7 +9014,7 @@ var RUNNER_STATUSES = ["claimed", "downloading", "transcribing", "analyzing", "r
 var ACTIVE_STATUSES = ["queued", ...RUNNER_STATUSES];
 var RUNNER_OFFLINE_MS = 3 * 60 * 1e3;
 var MAX_ACTIVE_PROJECTS = 6;
-var DEFAULT_QUALITY_MIN = 90;
+var DEFAULT_QUALITY_MIN = 70;
 var AUTOMATION_CRON_HOUR_UTC = 6;
 
 // src/worker/settings.ts
@@ -9697,7 +9908,7 @@ function sanitizeCheckpoint(input, prev = emptyCheckpoint()) {
     firstDuration: o.firstDuration !== void 0 && Number.isFinite(Number(o.firstDuration)) ? Math.max(0, Number(o.firstDuration)) : prev.firstDuration,
     anyCut: o.anyCut !== void 0 ? o.anyCut === true : prev.anyCut,
     qualityEmpty: o.qualityEmpty !== void 0 ? o.qualityEmpty && typeof o.qualityEmpty === "object" ? {
-      minScore: Math.max(0, Math.min(100, Math.round(Number(o.qualityEmpty.minScore)) || 90)),
+      minScore: Math.max(0, Math.min(100, Math.round(Number(o.qualityEmpty.minScore)) || 70)),
       raws: Math.max(0, Math.round(Number(o.qualityEmpty.raws)) || 0)
     } : null : prev.qualityEmpty,
     sessions: o.sessions !== void 0 && Number.isFinite(Number(o.sessions)) ? Math.max(0, Math.round(Number(o.sessions))) : prev.sessions,
@@ -11421,7 +11632,7 @@ function buildDigest(pending, fallbackMin) {
   const campaigns = Array.from(byCampaign.values());
   const totalClips = campaigns.reduce((sum, c) => sum + c.clips.length, 0);
   const withClips = campaigns.filter((c) => c.clips.length > 0);
-  const threshold = fallbackMin || DEFAULT_QUALITY_MIN;
+  const threshold = campaigns.find((c) => c.minScore != null)?.minScore ?? fallbackMin ?? DEFAULT_QUALITY_MIN;
   const title = totalClips > 0 ? `${totalClips} clip${totalClips > 1 ? "s" : ""} pr\xEAt${totalClips > 1 ? "s" : ""} pour ${withClips.length} campagne${withClips.length > 1 ? "s" : ""}` : `Aucun clip au-dessus de ${threshold}/100`;
   const bodyLines = [];
   for (const c of campaigns) {
@@ -11659,8 +11870,15 @@ function registerAutomationRoutes(app2, deps, hooks = {}) {
         console.error("watchdog auto", e);
       }
     }
+    let trendsRefreshed = false;
+    try {
+      const brief = await refreshDailyTrendBrief(c.env, brainConfig(c.env));
+      trendsRefreshed = Boolean(brief?.live);
+    } catch (e) {
+      console.error("veille auto", e);
+    }
     const result = await runAutomation(c.env, deps, { reason: "cron" });
-    return json({ ...result, watchdog });
+    return json({ ...result, watchdog, trendsRefreshed });
   });
   app2.get("/api/automation", async (c) => json(await getAutomationState(c.env)));
   app2.patch("/api/automation", async (c) => {
@@ -13242,15 +13460,19 @@ app.post("/api/runner/projects/:id/analyze", async (c) => {
   const briefRaw = body.brief && typeof body.brief === "object" ? body.brief : null;
   const dbBrief = await campaignBriefForProject(env, row);
   const strict = isStrictBrief(dbBrief) || briefRaw?.strict === true;
-  const campaign = briefRaw ? {
+  const briefSrc = briefRaw || dbBrief || null;
+  const brandKitRaw = (briefRaw?.brandKit ?? dbBrief?.brandKit) && typeof (briefRaw?.brandKit ?? dbBrief?.brandKit) === "object" ? briefRaw?.brandKit ?? dbBrief?.brandKit : null;
+  const campaign = briefSrc ? {
     strict,
-    name: str(briefRaw.name).slice(0, 90) || void 0,
-    notes: str(briefRaw.notes).replace(/\s+/g, " ").trim().slice(0, 2e3) || void 0,
-    cpm: briefRaw.cpm != null && Number.isFinite(Number(briefRaw.cpm)) ? Number(briefRaw.cpm) : null,
-    geo: Array.isArray(briefRaw.geo) ? briefRaw.geo.map((x) => String(x).slice(0, 24)).slice(0, 12) : [],
-    tags: Array.isArray(briefRaw.tags) ? briefRaw.tags.map((x) => String(x).slice(0, 40)).slice(0, 15) : [],
-    forbidden: Array.isArray(briefRaw.forbidden) ? briefRaw.forbidden.map((x) => String(x).slice(0, 140)).slice(0, 20) : [],
-    accounts: Array.isArray(briefRaw.accounts) ? briefRaw.accounts.map((a) => ({ network: str(a?.network).slice(0, 24), handle: str(a?.handle).slice(0, 60) })).filter((a) => a.handle).slice(0, 12) : []
+    name: str(briefSrc.name).slice(0, 90) || void 0,
+    notes: str(briefSrc.notes).replace(/\s+/g, " ").trim().slice(0, 2e3) || void 0,
+    cpm: briefSrc.cpm != null && Number.isFinite(Number(briefSrc.cpm)) ? Number(briefSrc.cpm) : null,
+    geo: Array.isArray(briefSrc.geo) ? briefSrc.geo.map((x) => String(x).slice(0, 24)).slice(0, 12) : [],
+    tags: Array.isArray(briefSrc.tags) ? briefSrc.tags.map((x) => String(x).slice(0, 40)).slice(0, 15) : [],
+    forbidden: Array.isArray(briefSrc.forbidden) ? briefSrc.forbidden.map((x) => String(x).slice(0, 140)).slice(0, 20) : [],
+    accounts: Array.isArray(briefSrc.accounts) ? briefSrc.accounts.map((a) => ({ network: str(a?.network).slice(0, 24), handle: str(a?.handle).slice(0, 60) })).filter((a) => a.handle).slice(0, 12) : [],
+    brandName: str(brandKitRaw?.name).slice(0, 80) || void 0,
+    brandCategory: str(brandKitRaw?.categoryLabel).slice(0, 60) || str(brandKitRaw?.category).slice(0, 60) || void 0
   } : null;
   const clean2 = utterances.filter((u) => u && typeof u.text === "string" && Number.isFinite(Number(u.s)) && Number.isFinite(Number(u.e))).map((u) => ({ s: Math.max(0, Number(u.s)), e: Math.max(0, Number(u.e)), text: String(u.text).slice(0, 2e3) })).slice(0, 3e3);
   if (!clean2.length) return error("Transcription vide.", 400);
@@ -13502,7 +13724,7 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     if (!totalPublished && !allowEmpty) return error("Aucun clip valide \xE0 enregistrer.", 400);
   }
   const rowOptions = safeJsonParse(row.options, {});
-  const qualityThreshold2 = body.minScore != null && Number.isFinite(Number(body.minScore)) ? Math.round(Number(body.minScore)) : int(rowOptions.qualityMin, 90, 0, 100);
+  const qualityThreshold2 = body.minScore != null && Number.isFinite(Number(body.minScore)) ? Math.round(Number(body.minScore)) : int(rowOptions.qualityMin, 70, 0, 100);
   const doneStage = totalPublished === 0 && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold2}/100`.slice(0, 120) : "Clips pr\xEAts";
   stmts.push(
     env.DB.prepare(

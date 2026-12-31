@@ -971,6 +971,10 @@ export interface AgentConversationState {
   driveUrl?: string | null;
   /** Demandes de l'utilisateur (hors confirmations) pour les consignes du brief. */
   request?: string;
+  /** Retours de l'utilisateur sur la direction proposée (ex. « le style est pas bon vu que c'est un jeu »). */
+  feedback?: string;
+  /** Styles déjà refusés : Clipio ne les repropose pas au tour suivant. */
+  rejectedStyles?: StyleId[];
 }
 
 /** Préférences que Clipio a apprises et réutilise d'une conversation à l'autre. */
@@ -1018,6 +1022,17 @@ export interface AgentActivityItem {
   detail?: string;
 }
 
+/** Preuve de lecture de la vidéo source : miniature, titre, auteur et sujet compris. */
+export interface BrandVideo {
+  url: string;
+  title?: string;
+  authorName?: string;
+  thumbnailUrl?: string;
+  provider?: string;
+  /** Thématique / sujet détecté (ex. « Finance / business », « Jeu vidéo / gaming »). */
+  subject?: string;
+}
+
 /** Identité de marque complète extraite d'une vidéo, d'un créateur ou d'un brief. */
 export interface BrandKit {
   name: string;
@@ -1040,6 +1055,8 @@ export interface BrandKit {
   musicVibe: string[];
   sources: { title: string; url: string }[];
   confidence?: number;
+  /** Vidéo réellement récupérée et comprise (miniature + sujet) pour la preuve dans le chat. */
+  video?: BrandVideo;
 }
 
 export interface AgentTrendItem {
@@ -1175,6 +1192,8 @@ export interface AgentChatResponse {
   brain?: "live" | "local";
   /** Identité de marque extraite pour ce tour. */
   brand?: BrandKit;
+  /** Vidéo source récupérée (miniature, titre, auteur, sujet) — preuve affichée dans le chat. */
+  video?: BrandVideo;
   /** Dossier Drive analysé pour ce tour. */
   drive?: DriveSummary | null;
   /** Veille tendances et sons du moment. */

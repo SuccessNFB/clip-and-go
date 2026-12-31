@@ -15,13 +15,6 @@ import {
 } from "../shared/types";
 import "../library-projects.css";
 
-const PLATFORM_FILTERS: { id: "all" | PlatformId; label: string }[] = [
-  { id: "all", label: "Tous" },
-  { id: "tiktok", label: "TikTok" },
-  { id: "reels", label: "Reels" },
-  { id: "shorts", label: "Shorts" },
-];
-
 interface ClipGroup {
   key: string;
   name: string;
@@ -43,7 +36,6 @@ export default function LibraryPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [platform, setPlatform] = useState<"all" | PlatformId>("all");
   const [campaignFilter, setCampaignFilter] = useState("all");
   const [sort, setSort] = useState<"recent" | "score">("recent");
   const [selected, setSelected] = useState<ClipWithProject | null>(null);
@@ -104,7 +96,6 @@ export default function LibraryPage() {
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = (clips || []).filter((c) => {
-      if (platform !== "all" && c.projectPlatform !== platform) return false;
       const info = groupInfo(c);
       if (campaignFilter === "other" && info.campaign) return false;
       if (campaignFilter !== "all" && campaignFilter !== "other" && info.key !== campaignFilter) return false;
@@ -114,7 +105,7 @@ export default function LibraryPage() {
       return haystack.includes(q);
     });
     return [...list].sort((a, b) => (sort === "score" ? b.score - a.score : b.createdAt - a.createdAt));
-  }, [clips, platform, campaignFilter, query, sort, groupInfo]);
+  }, [clips, campaignFilter, query, sort, groupInfo]);
 
   const groups = useMemo<ClipGroup[]>(() => {
     const map = new Map<string, ClipGroup>();
@@ -149,7 +140,6 @@ export default function LibraryPage() {
 
   function resetFilters() {
     setQuery("");
-    setPlatform("all");
     setCampaignFilter("all");
     setSort("recent");
   }
@@ -166,7 +156,7 @@ export default function LibraryPage() {
 
   const total = clips?.length ?? 0;
   const shown = filtered.length;
-  const hasFilters = platform !== "all" || campaignFilter !== "all" || query.trim() !== "";
+  const hasFilters = campaignFilter !== "all" || query.trim() !== "";
   const loading = clips === null;
   const totalDuration = (clips || []).reduce((sum, c) => sum + clipDuration(c), 0);
   const bestScore = (clips || []).reduce((best, c) => Math.max(best, c.score || 0), 0);
@@ -247,20 +237,6 @@ export default function LibraryPage() {
               {campaignOptions.hasOther ? <option value="other">Projets hors campagne</option> : null}
             </select>
 
-            <div className="ax-seg" role="group" aria-label="Plateforme">
-              {PLATFORM_FILTERS.map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  className={`ax-seg-btn ${platform === f.id ? "is-active" : ""}`}
-                  aria-pressed={platform === f.id}
-                  onClick={() => setPlatform(f.id)}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-
             <div className="ax-seg ax-seg-end" role="group" aria-label="Tri">
               <button
                 type="button"
@@ -315,7 +291,7 @@ export default function LibraryPage() {
             <Icon name="search" size={30} />
           </span>
           <h2>Aucun clip avec ces filtres</h2>
-          <p>Changez la recherche, la campagne ou la plateforme pour retrouver vos clips.</p>
+          <p>Changez la recherche ou la campagne pour retrouver vos clips.</p>
           <button type="button" className="btn btn-soft" onClick={resetFilters}>
             <Icon name="refresh" size={16} /> Réinitialiser les filtres
           </button>
@@ -325,7 +301,6 @@ export default function LibraryPage() {
           {groups.map((g) => {
             const style = g.styleId ? STYLES.find((s) => s.id === g.styleId) : undefined;
             const totalDur = g.clips.reduce((sum, c) => sum + clipDuration(c), 0);
-            const platformForTag = g.platform || g.clips[0]?.projectPlatform;
             const avg = g.clips.length ? Math.round(g.clips.reduce((s, c) => s + (c.score || 0), 0) / g.clips.length) : 0;
             return (
               <section key={g.key} className="ax-shelf" aria-label={g.name}>
@@ -343,8 +318,7 @@ export default function LibraryPage() {
                     <h2>{g.name}</h2>
                     <p>
                       {g.clips.length} clip{g.clips.length > 1 ? "s" : ""} · {formatDuration(totalDur)} · score moyen{" "}
-                      {avg || "-"}
-                      {platformForTag ? ` · ${platformForTag === "reels" ? "Reels" : platformForTag === "shorts" ? "Shorts" : "TikTok"}` : ""}{" "}
+                      {avg || "-"}{" "}
                       · {timeAgo(g.createdAt)}
                     </p>
                   </div>

@@ -127,7 +127,7 @@ export function sanitizeCheckpoint(input: unknown, prev: CampaignCheckpoint = em
       o.qualityEmpty !== undefined
         ? o.qualityEmpty && typeof o.qualityEmpty === "object"
           ? {
-              minScore: Math.max(0, Math.min(100, Math.round(Number((o.qualityEmpty as Record<string, unknown>).minScore)) || 90)),
+              minScore: Math.max(0, Math.min(100, Math.round(Number((o.qualityEmpty as Record<string, unknown>).minScore)) || 70)),
               raws: Math.max(0, Math.round(Number((o.qualityEmpty as Record<string, unknown>).raws)) || 0),
             }
           : null

@@ -5,7 +5,6 @@ import { Icon, formatDuration, timeAgo, useToast } from "../lib/ui";
 import AutomationPanel from "../components/AutomationPanel";
 import { campaignEmptyThreshold, pickCampaignSessionId } from "../lib/campaignState";
 import {
-  PLATFORMS,
   type AutomationState,
   type Campaign,
   type CampaignGeneration,
@@ -27,10 +26,6 @@ const STATUS_EMPTY = { label: "Aucun clip retenu", cls: "pill-warn" };
 function clipDuration(c: ClipWithProject): number {
   if (c.durationSec && c.durationSec > 0) return c.durationSec;
   return Math.max(0, (c.endSec || 0) - (c.startSec || 0));
-}
-
-function platformLabel(id?: string | null): string {
-  return PLATFORMS.find((p) => p.id === id)?.label || "-";
 }
 
 export default function CampaignsPage() {
@@ -140,19 +135,6 @@ export default function CampaignsPage() {
     const totalDuration = clips.reduce((sum, c) => sum + clipDuration(c), 0);
     const active = (campaigns || []).filter((c) => c.status === "generating").length;
     const avgScore = totalClips ? clips.reduce((sum, c) => sum + (c.score || 0), 0) / totalClips : null;
-    const platformCounts = new Map<string, number>();
-    for (const c of campaigns || []) {
-      const p = c.brief?.platform;
-      if (p) platformCounts.set(p, (platformCounts.get(p) || 0) + 1);
-    }
-    let topPlatform: string | null = null;
-    let topCount = 0;
-    for (const [p, n] of platformCounts) {
-      if (n > topCount) {
-        topPlatform = p;
-        topCount = n;
-      }
-    }
     return [
       {
         icon: "layers",
@@ -183,12 +165,6 @@ export default function CampaignsPage() {
         value: avgScore != null ? `${Math.round(avgScore)}` : "-",
         label: "Score moyen",
         hint: avgScore != null ? "potentiel viral /100" : "en attente de clips",
-      },
-      {
-        icon: "globe",
-        value: topPlatform ? platformLabel(topPlatform).replace("Instagram ", "") : "-",
-        label: "Plateforme n°1",
-        hint: topPlatform ? `${topCount} campagne${topCount > 1 ? "s" : ""}` : "aucune campagne",
       },
     ];
   }, [campaigns, clips, projects.length]);

@@ -39,7 +39,7 @@ const STYLE_HINTS: { style: StyleId; words: string[] }[] = [
   { style: "sky", words: ["sky", "ciel", "bleu", "lifestyle"] },
   { style: "cinema", words: ["cinema", "dore", "film", "storytelling", "recit", "story", "documentaire", "docu"] },
   { style: "violet", words: ["violet", "electrique", "creatif"] },
-  { style: "comic", words: ["comic", "bd", "manga", "pop"] },
+  { style: "comic", words: ["comic", "bd", "manga", "pop", "gaming", "gamer", "gameplay", "jeu video", "jeux video"] },
 ];
 
 const PLATFORM_HINTS: { platform: PlatformId; words: string[] }[] = [
@@ -290,13 +290,14 @@ export function buildAgentPlan(input: AgentPlanInput, campaigns: Campaign[]): Ag
     "Contrôle qualité",
   ];
 
+  // Résumé sans distinction de plateforme : le même clip peut être publié partout.
   let summary: string;
   if (action === "existing" && target) {
-    summary = `Campagne « ${target.name} » · ${platformMeta?.label || platform} · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s · tous les passages viraux`;
+    summary = `Campagne « ${target.name} » · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s · tous les passages viraux`;
   } else if (action === "create") {
-    summary = `Nouveau projet « ${createName} » · ${platformMeta?.label || platform} · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s · tous les passages viraux`;
+    summary = `Nouveau projet « ${createName} » · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s · tous les passages viraux`;
   } else {
-    summary = `Choisissez le projet à utiliser (ou créez-en un nouveau) · ${platformMeta?.label || platform} · style ${styleMeta?.name || style} · tous les passages viraux`;
+    summary = `Choisissez le projet à utiliser (ou créez-en un nouveau) · style ${styleMeta?.name || style} · ${minDur}–${maxDur} s · tous les passages viraux`;
   }
   summary += auto ? " · mode auto" : "";
 
@@ -346,6 +347,18 @@ const HELP_RE =
   /^(?:salut|bonjour|bonsoir|coucou|hey|hello|tu peux|que peux|que sais|comment (?:ca|ça) marche|aide|help|t'es qui|qui es[- ]tu)\b/i;
 const NEW_PROJECT_RE =
   /\b(?:nouveau|nouvelle)\s+(?:projet|campagne)\b|\b(?:creer|cree|creez)\s+(?:un\s+|une\s+)?(?:nouveau\s+|nouvelle\s+)?(?:projet|campagne)\b|\bautre projet\b/;
+// Retour négatif sur la direction proposée (« le style est pas bon », « c'est nul », « ça colle pas »…).
+const FEEDBACK_RE =
+  /\b(?:pas bon(?:ne)?|pas top|pas terrible|nul(?:le)?|bof|j'aime pas(?: (?:ca|trop))?|ca colle pas|pas ce style|mauvais style|pas la bonne direction|c'est pas ca|pas du tout|change(?:r)? de style|change(?:r)? la direction|corrige|recommence(?:r)? le style|c'est de la merde)\b/i;
+// Thème « jeu / gaming » : pilote le style quand l'utilisateur corrige (« c'est un jeu »).
+const GAME_RE =
+  /\b(?:jeu(?:x)?(?: video)?|gaming|gamer|gameplay|game|esport|e-sport|minecraft|fortnite|roblox|valorant|fifa|gta|console|playstation|xbox|nintendo|switch|stream)\b/i;
+const STYLE_ROTATION: StyleId[] = ["violet", "comic", "neon", "cinema", "emerald", "clean", "street", "sky", "terracotta", "affiche"];
+
+/** Vrai si le message est un retour négatif sur la proposition (style, direction…). */
+export function isFeedbackMessage(message: string): boolean {
+  return FEEDBACK_RE.test(chatNorm(message));
+}
 
 function chatNorm(s: string): string {
   return norm(s).replace(/[’]/g, "'");
@@ -447,13 +460,14 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
       campaigns,
     );
     const finalCreateName = action === "create" ? createName || state.createName || defaultName : undefined;
+    // Résumé sans plateforme : un bon clip se publie partout, seul le style et la durée comptent.
     let summary: string;
     if (action === "existing" && targetCampaign) {
-      summary = `Projet « ${targetCampaign.name} » · ${platformLabel} · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
+      summary = `Projet « ${targetCampaign.name} » · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
     } else if (action === "create") {
-      summary = `Nouveau projet « ${finalCreateName} » · ${platformLabel} · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
+      summary = `Nouveau projet « ${finalCreateName} » · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
     } else {
-      summary = `Projet à choisir · ${platformLabel} · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
+      summary = `Projet à choisir · style ${styleName} · ${minDur}–${maxDur} s · tous les passages viraux`;
     }
     if (state.sourceUrl) summary += " · depuis le lien";
     if (state.driveUrl) summary += " · depuis le Drive";
@@ -520,7 +534,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     return {
       action: "answer",
       reply:
-        "Salut ! Je suis Clipio. Dépose une ou plusieurs vidéos, colle un lien YouTube, TikTok ou Instagram, ou donne-moi le lien d'un dossier Google Drive partagé (vidéos, CTA, B-roll, briefs : j'ouvre tout et je classe chaque fichier), puis dis-moi ce que tu veux en langage naturel : projet, style, plateforme, durée. Je te propose un plan, tu peux l'ajuster (« plutôt style podcast », « 30 à 60 s », « sur Instagram »), et tu lances quand c'est prêt avec « go ». Je retiens tes préférences pour les prochaines fois.",
+        "Salut ! Je suis Clipio. Dépose une ou plusieurs vidéos, colle le lien d'une vidéo, ou donne-moi le lien d'un dossier Google Drive partagé (vidéos, CTA, B-roll, briefs : j'ouvre tout et je classe chaque fichier), puis dis-moi ce que tu veux en langage naturel : projet, style, durée. Je te propose un plan, tu peux l'ajuster (« plutôt style podcast », « 30 à 60 s », « plus punchy »), et tu lances quand c'est prêt avec « go ». Je retiens tes préférences pour les prochaines fois.",
       plan: composePlan(helpState, campaigns.length ? "choose" : "create", null, defaultName),
       state: prev || { started: false },
     };
@@ -536,6 +550,25 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
 
   const foundStyle = findStyle(pn);
   if (foundStyle && (!firstTurn || !manualStyle)) style = foundStyle;
+  // Retour négatif (« le style est pas bon vu que c'est un jeu ») : on change vraiment de style
+  // au lieu de répéter la même proposition ; le style refusé n'est pas reproposé.
+  const feedbackNow = FEEDBACK_RE.test(pn);
+  const rejectedBefore: StyleId[] = Array.isArray(prev?.rejectedStyles)
+    ? prev.rejectedStyles.filter((s) => STYLES.some((x) => x.id === s))
+    : [];
+  const rejectedStyles: StyleId[] = [...rejectedBefore];
+  const prevStyle: StyleId = prev?.style || style;
+  let styleChangedByFeedback = false;
+  if (feedbackNow && !foundStyle) {
+    if (!rejectedStyles.includes(style)) rejectedStyles.push(style);
+    const themeStyle: StyleId | null = GAME_RE.test(pn) ? "comic" : null;
+    const pool: StyleId[] = [...(themeStyle ? [themeStyle] : []), ...STYLE_ROTATION];
+    const next = pool.find((s) => s !== style && !rejectedBefore.includes(s));
+    if (next) {
+      style = next;
+      styleChangedByFeedback = next !== prevStyle;
+    }
+  }
   const foundPlatform = findPlatform(pn);
   if (foundPlatform && (!firstTurn || !manualPlatform)) platform = foundPlatform;
   const foundDur = findDurations(message);
@@ -651,6 +684,9 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     if (cleaned) request = `${request ? `${request}\n` : ""}${cleaned}`.slice(0, 1600);
   }
 
+  const feedback = feedbackNow
+    ? `${prev?.feedback ? `${prev.feedback}\n` : ""}${message}`.slice(0, 800)
+    : prev?.feedback;
   const state: AgentConversationState = {
     started: true,
     target,
@@ -664,6 +700,8 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     sourceUrl,
     driveUrl,
     request,
+    ...(feedback ? { feedback } : {}),
+    ...(rejectedStyles.length ? { rejectedStyles } : {}),
   };
 
   const plan = composePlan(
@@ -685,7 +723,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
   if (target === "choose") {
     return {
       action: "choose",
-      reply: `J'ai bien noté : ${platformLabel}, style ${styleLabel}, clips de ${durationText}. Dans quel projet je range les clips ? Choisis ci-dessous ou dis-moi « nouveau projet ».`,
+      reply: `J'ai bien noté : style ${styleLabel}, clips de ${durationText}. Dans quel projet je range les clips ? Choisis ci-dessous ou dis-moi « nouveau projet ».`,
       plan,
       state,
       choices: [
@@ -719,7 +757,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
   if (!mediaAvailable) {
     return {
       action: "clarify",
-      reply: `C'est noté : ${styleLabel}, ${platformLabel}, clips de ${durationText} pour ${targetText}. Il me manque juste les vidéos : dépose-les avec le trombone, colle un lien YouTube, TikTok ou Instagram, ou donne-moi le lien d'un dossier Google Drive partagé, puis dis-moi « go ».`,
+      reply: `C'est noté : style ${styleLabel}, clips de ${durationText} pour ${targetText}. Il me manque juste les vidéos : dépose-les avec le trombone, colle le lien d'une vidéo, ou donne-moi le lien d'un dossier Google Drive partagé, puis dis-moi « go ».`,
       plan,
       state,
     };
@@ -736,7 +774,7 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
     const mode: "existing" | "create" = target === "existing" ? "existing" : "create";
     return {
       action: "launch",
-      reply: `C'est parti ! Je lance ${targetText} en ${platformLabel}, style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : driveUrl ? " depuis ton Drive" : ""}. J'ouvre le suivi de la session.`,
+      reply: `C'est parti ! Je lance ${targetText} en style ${styleLabel}, clips de ${durationText}${sourceUrl ? " depuis ton lien" : driveUrl ? " depuis ton Drive" : ""}. J'ouvre le suivi de la session.`,
       plan,
       state,
       launch: {
@@ -747,9 +785,26 @@ export function buildAgentConversation(input: AgentChatInput, campaigns: Campaig
   }
 
   // 5. Tout est prêt mais l'utilisateur n'a pas encore confirmé : Clipio propose et demande « go ».
+  // Après un retour négatif, la réponse change réellement (style corrigé) au lieu de se répéter.
+  const lastAssistant = Array.isArray(input.history)
+    ? [...input.history].reverse().find((t) => t && t.role === "assistant" && String(t.text || "").trim())?.text || ""
+    : "";
+  const prevStyleName = STYLES.find((s) => s.id === prevStyle)?.name || prevStyle;
+  const suffix = sourceUrl ? " · depuis ton lien" : driveUrl ? " · depuis ton Drive" : "";
+  let reply: string;
+  if (feedbackNow) {
+    reply = styleChangedByFeedback
+      ? `Compris, je corrige : le style ${prevStyleName} ne collait pas. Je repars sur « ${styleLabel} » pour ${targetText}, clips de ${durationText}${suffix}. Je lance ?`
+      : `Bien noté, je corrige la direction : ${targetText} · style ${styleLabel} · clips de ${durationText}${suffix}. Dis-moi ce qui cloche encore ou lance avec « go ».`;
+  } else {
+    reply = `J'ai tout ce qu'il me faut : ${targetText} · style ${styleLabel} · clips de ${durationText}${suffix}. Je lance ? Tu peux encore ajuster (« style podcast », « 30 à 60 s », « plus punchy »).`;
+  }
+  if (lastAssistant && chatNorm(reply) === chatNorm(lastAssistant)) {
+    reply = `Le plan est prêt : ${targetText} · style ${styleLabel} · clips de ${durationText}${suffix}. Dis « go » pour lancer, ou demande-moi un autre style.`;
+  }
   return {
     action: "clarify",
-    reply: `J'ai tout ce qu'il me faut : ${targetText} · ${platformLabel} · style ${styleLabel} · clips de ${durationText}${sourceUrl ? " · depuis ton lien" : driveUrl ? " · depuis ton Drive" : ""}. Je lance ? Tu peux encore ajuster (« style podcast », « 30 à 60 s », « sur Instagram »).`,
+    reply,
     plan,
     state,
     choices: [{ label: "Oui, lance les clips", value: "Oui, lance les clips" }],
