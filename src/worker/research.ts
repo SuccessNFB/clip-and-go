@@ -51,6 +51,8 @@ export interface BrandSeed {
   fileNames?: string[];
   campaignName?: string;
   campaignNotes?: string;
+  /** Détection locale uniquement (sans recherche web) : lancement rapide et hors réseau. */
+  skipWeb?: boolean;
 }
 
 interface Evidence {
@@ -853,7 +855,7 @@ export async function extractBrandProfile(
   seed: BrandSeed,
   onProgress?: (label: string, meta?: string) => void,
 ): Promise<BrandKit | null> {
-  const offline = String(env.CLIPIO_RESEARCH_OFFLINE || "") === "1";
+  const offline = seed.skipWeb === true || String(env.CLIPIO_RESEARCH_OFFLINE || "") === "1";
   const urls = offline
     ? []
     : Array.from(new Set([...(seed.urls || []), ...(String(seed.message || "").match(/https?:\/\/[^\s<>"']+/gi) || [])]))

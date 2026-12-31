@@ -834,6 +834,7 @@ export async function createCampaignGeneration(
         campaignName: String(row.name || ""),
         campaignNotes: brief.notes || "",
         fileNames: (nameRows || []).map((f) => String(f.name || "")).filter(Boolean),
+        skipWeb: true,
       });
       if (detected) {
         activeBrief = { ...brief, brandKit: detected };

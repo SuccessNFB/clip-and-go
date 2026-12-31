@@ -174,8 +174,10 @@ export function planFastAssetSelection({
     .map((name, order) => ({ name, order, score: scoreMusicForClip(name, selectedText, brief?.brandKit) }))
     .sort((a, b) => b.score - a.score || a.order - b.order)
     .map((x) => x.name);
+  const favSet = new Set(Array.isArray(brief?.favorites) ? brief.favorites : []);
   const brollPool = (Array.isArray(sets?.brolls) ? sets.brolls : []).map((f) => ({
     ...f,
+    favorite: favSet.has(f.name),
     path: campDir ? `${campDir.replace(/\/+$/, "")}/raw/${f.name}` : `raw/${f.name}`,
   }));
   const brollNames = [];
@@ -183,6 +185,8 @@ export function planFastAssetSelection({
     const talk = talksByName?.get ? talksByName.get(cl.sourceName) : talksByName?.[cl.sourceName];
     const ranked = rankBrollFiles(clipTextWithWords(cl, talk), brollPool);
     // Deux B-rolls pertinents max par clip, uniquement quand le nom correspond vraiment au contenu.
+    // À pertinence égale, les B-rolls favoris (étoile) passent devant.
+    ranked.sort((a, b) => b.score - a.score || Number(Boolean(b.file?.favorite)) - Number(Boolean(a.file?.favorite)));
     for (const item of ranked.slice(0, 2)) {
       if (item?.file?.name && !brollNames.includes(item.file.name)) brollNames.push(item.file.name);
       if (brollNames.length >= maxBroll) break;

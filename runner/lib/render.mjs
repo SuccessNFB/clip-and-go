@@ -306,6 +306,8 @@ function applyVariedTypography(tokens, idx, clip) {
 export function clipSpeechEnd(clip, sourceDuration = 0) {
   const start = Number(clip?.startSec) || 0;
   const baseEnd = Number(clip?.endSec) || start + 1;
+  const dur = Number(sourceDuration) || 0;
+  const limit = dur > 0 ? dur : Infinity;
   const words = Array.isArray(clip?.words) ? clip.words.filter((w) => w && Number.isFinite(Number(w.s))) : [];
   let lastWordEnd = baseEnd;
   for (const w of words) {
@@ -313,17 +315,30 @@ export function clipSpeechEnd(clip, sourceDuration = 0) {
     const e = Number(w.e);
     if (s < baseEnd + 0.02 && e > start) lastWordEnd = Math.max(lastWordEnd, e);
   }
-  // Marge après le dernier mot : 0,35 s minimum, jusqu'à 0,55 s si aucun mot ne suit.
-  let end = Math.max(baseEnd, Math.min(baseEnd + SPEECH_TAIL_SEC, Math.max(baseEnd + 0.38, lastWordEnd + 0.3)));
-  const nextStarts = words.map((w) => Number(w.s)).filter((s) => s > baseEnd + 0.01);
-  if (nextStarts.length) {
-    const nextStart = Math.min(...nextStarts);
-    const capped = Math.min(end, Math.max(baseEnd, nextStart - 0.05));
-    end = capped < baseEnd + 0.12 ? Math.min(baseEnd + 0.12, nextStart - 0.02) : capped;
+  // Cible : 0,55 s de marge après la fin, et toujours au moins 0,25 s après le dernier mot.
+  let end = Math.min(limit, Math.max(baseEnd + SPEECH_TAIL_SEC, lastWordEnd + 0.25, baseEnd));
+  const nextWords = words.filter((w) => Number(w.s) > baseEnd + 0.01).sort((a, b) => Number(a.s) - Number(b.s));
+  if (nextWords.length) {
+    const next = nextWords[0];
+    const nextStart = Number(next.s);
+    if (nextStart < end) {
+      const before = nextStart - 0.04;
+      if (before >= lastWordEnd + 0.1) {
+        // Silence suffisant avant le mot suivant : on s'y arrête proprement.
+        end = Math.min(limit, before);
+      } else {
+        // Le mot suivant colle : on l'inclut en entier s'il tient dans la marge, sinon on s'arrête avant.
+        const nextEnd = Number(next.e);
+        if (Number.isFinite(nextEnd) && nextEnd <= limit && nextEnd <= baseEnd + SPEECH_TAIL_SEC + 0.3) {
+          end = Math.min(limit, nextEnd + 0.12);
+        } else {
+          end = Math.min(limit, Math.max(lastWordEnd + 0.1, before));
+        }
+      }
+    }
   }
-  const dur = Number(sourceDuration) || 0;
-  if (dur > 0) end = Math.min(dur, Math.max(baseEnd, end));
-  return { start, end: Math.max(baseEnd, end) };
+  end = Math.min(limit, Math.max(lastWordEnd + 0.08, baseEnd, end));
+  return { start, end };
 }
 
 // Couleur de texte lisible sur chaque accent (badges, pastilles du filigrane).
@@ -504,7 +519,9 @@ export function resolveReferenceTokens(profile, brand = null, typography = null)
   // Typographie : choix explicite du brief, sinon police de marque, sinon accord éditorial par défaut
   // (titre Bebas Neue condensé + sous-titres Inter lisibles). Les polices plus expressives
   // (Playfair, DM Serif, Caveat) s'appliquent au titre ET aux sous-titres quand elles sont choisies.
-  const explicitKey = fontMeta(typography) ? typography : fontMeta(brand?.font) ? brand.font : null;
+  // Seule une typographie explicitement choisie fige la police ; l'image de marque auto-détectée
+  // ne doit pas imposer la même police à tous les clips (variété par clip).
+  const explicitKey = fontMeta(typography) ? typography : null;
   const titleKey = explicitKey || "condensed";
   const capKey = explicitKey || "sans";
   const tMeta = fontMeta(titleKey);
@@ -776,13 +793,14 @@ const SEMANTIC_GROUPS = [
   ["technologie", "ia", "ai", "robot", "code", "coding", "internet", "application", "appli", "digital", "innovation", "data"],
 ];
 
-function conceptOf(token) {
-  const t = String(token || "");
-  for (let i = 0; i < SEMANTIC_GROUPS.length; i++) {
-    if (SEMANTIC_GROUPS[i].includes(t)) return `g:${i}`;
-  }
-  return `t:${t}`;
+function normalizeBrollToken(t) {
+  return String(t || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
 }
+const SEMANTIC_GROUPS_NORM = SEMANTIC_GROUPS.map((g) => g.map(normalizeBrollToken));
+const SEMANTIC_ALL_NORM = new Set(SEMANTIC_GROUPS_NORM.flat());
 
 const BROLL_STOP = new Set([
   "video", "videos", "broll", "roll", "clip", "clips", "final", "export", "render", "img", "image", "photo",
@@ -793,21 +811,28 @@ const BROLL_STOP = new Set([
   "for", "with", "this", "that", "from", "your", "you", "are", "was", "were", "have", "has", "not", "but", "all",
 ]);
 
-function brollNameTokens(name) {
-  return String(name || "")
+function brollTokensFrom(text) {
+  return normalizeBrollToken(text)
     .replace(/\.[a-z0-9]{2,5}$/i, "")
-    .toLowerCase()
-    .split(/[^a-z0-9àâäéèêëîïôöùûüç]+/i)
+    .split(/[^a-z0-9]+/)
     .map((t) => t.trim())
-    .filter((t) => t.length >= 4 && !/^\d+$/.test(t) && !BROLL_STOP.has(t));
+    .filter((t) => t.length >= 2 && !/^\d+$/.test(t) && !BROLL_STOP.has(t) && (t.length >= 4 || SEMANTIC_ALL_NORM.has(t)));
+}
+
+function brollNameTokens(name) {
+  return brollTokensFrom(String(name || "").replace(/\.[a-z0-9]{2,5}$/i, ""));
 }
 
 function clipTextTokens(text) {
-  return String(text || "")
-    .toLowerCase()
-    .split(/[^a-z0-9àâäéèêëîïôöùûüç]+/i)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 4 && !/^\d+$/.test(t) && !BROLL_STOP.has(t));
+  return brollTokensFrom(text);
+}
+
+function conceptOf(token) {
+  const t = normalizeBrollToken(token);
+  for (let i = 0; i < SEMANTIC_GROUPS_NORM.length; i++) {
+    if (SEMANTIC_GROUPS_NORM[i].includes(t)) return `g:${i}`;
+  }
+  return `t:${t}`;
 }
 
 function brollScore(file, clipTokens) {
@@ -841,7 +866,12 @@ export function rankBrollFiles(clipText, files) {
     .map((file) => ({ file, score: brollScore(file, tokens) }))
     // Pertinence stricte : au moins un mot-clé exact (ou synonyme) commun, pas un simple préfixe.
     .filter((x) => x.score >= 2)
-    .sort((a, b) => b.score - a.score || String(a.file.name || "").localeCompare(String(b.file.name || "")));
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        Number(Boolean(b.file.favorite)) - Number(Boolean(a.file.favorite)) ||
+        String(a.file.name || "").localeCompare(String(b.file.name || "")),
+    );
 }
 
 /**
@@ -1037,10 +1067,12 @@ export async function joinCtaToBase({ base, cta, ctaMeta, workDir, idx, log = ()
   const filter =
     `[0:v]fps=${OUT_FPS},setsar=1,format=yuv420p[v0];` +
     `[1:v]fps=${OUT_FPS},setsar=1,format=yuv420p[v1];` +
-    `[0:a]aresample=48000,aformat=channel_layouts=stereo,afade=t=out:st=${Math.max(0, offset).toFixed(3)}:d=${fade.toFixed(3)}[a0];` +
-    `[1:a]aresample=48000,aformat=channel_layouts=stereo,afade=t=in:st=0:d=${fade.toFixed(3)}[a1];` +
+    // Audio : la base garde son volume jusqu'au bout (la fin de parole n'est jamais fondue),
+    // le CTA arrive en fondu par-dessus la fin de la base.
+    `[0:a]aresample=48000,aformat=channel_layouts=stereo,apad=pad_dur=${total.toFixed(3)}[a0];` +
+    `[1:a]aresample=48000,aformat=channel_layouts=stereo,afade=t=in:st=0:d=${fade.toFixed(3)},adelay=${Math.round(offset * 1000)}|${Math.round(offset * 1000)}[a1];` +
     `[v0][v1]xfade=transition=fade:duration=${fade.toFixed(3)}:offset=${offset.toFixed(3)}[v];` +
-    `[a0][a1]acrossfade=d=${fade.toFixed(3)}:c1=tri:c2=tri[a]`;
+    `[a0][a1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[a]`;
   await run("ffmpeg", [
     "-y", "-hide_banner", "-loglevel", "error",
     "-i", base, "-i", ctaBase,
@@ -1762,11 +1794,12 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   // Plus de style préfait : le montage est toujours sobre ("ref"), teinté par la vidéo de référence,
   // la palette de marque et la typographie choisie (Anton, Bebas, Playfair, DM Serif, Caveat, Inter).
   const effectiveStyle = "ref";
-  const explicitType = typography || brand?.typography || brand?.font || null;
-  let tok = resolveReferenceTokens(styleProfile, brand, explicitType);
-  if (!explicitType) tok = applyVariedTypography(tok, typeSeed, clip);
   const idx = clip.idx;
   const typeSeed = clip.typographySeed ?? idx;
+  // L'image de marque auto-détectée n'impose pas de police : seule la typographie explicite compte.
+  const explicitType = typography || brand?.typography || null;
+  let tok = resolveReferenceTokens(styleProfile, brand, explicitType);
+  if (!explicitType) tok = applyVariedTypography(tok, typeSeed, clip);
   const timed = clipSpeechEnd(clip, meta?.duration || 0);
   const start = timed.start;
   const end = timed.end;

@@ -1557,7 +1557,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
           ? sfxCuesForClip(sfxBank, dur, {
               keywordAt,
               brollAt: brollWindows.map((w) => w.at),
-              ctaAt: ctaForClip ? Math.max(0.6, dur - 0.08) : undefined,
+              ctaAt: ctaForClip ? Math.max(0.6, dur - 0.3) : undefined,
             })
           : [],
       };
@@ -2226,7 +2226,7 @@ async function processCampaignJob(project) {
               ? sfxCuesForClip(sfxBank, dur, {
                   keywordAt: keywordCueAt(words, speech.start, speech.end),
                   brollAt: brollWindows.map((w) => w.at),
-                  ctaAt: ctaForClip ? Math.max(0.6, dur - 0.08) : undefined,
+                  ctaAt: ctaForClip ? Math.max(0.6, dur - 0.3) : undefined,
                 })
               : [],
           };
@@ -2785,7 +2785,7 @@ async function processClipEditJob(project) {
       sfx: brief.sfx
         ? sfxCuesForClip(sfxBank, duration, {
             keywordAt: keywordCueAt(cut.words, cut.startSec, cut.endSec),
-            ctaAt: media.ctaForClip ? Math.max(0.6, duration - 0.08) : undefined,
+            ctaAt: media.ctaForClip ? Math.max(0.6, duration - 0.3) : undefined,
           })
         : [],
     };

@@ -4332,7 +4332,7 @@ R\xE9ponds UNIQUEMENT par un JSON valide :
   };
 }
 async function extractBrandProfile(env, cfg, seed, onProgress) {
-  const offline = String(env.CLIPIO_RESEARCH_OFFLINE || "") === "1";
+  const offline = seed.skipWeb === true || String(env.CLIPIO_RESEARCH_OFFLINE || "") === "1";
   const urls = offline ? [] : Array.from(/* @__PURE__ */ new Set([...seed.urls || [], ...String(seed.message || "").match(/https?:\/\/[^\s<>"']+/gi) || []])).map(normalizeUrl).filter(Boolean).slice(0, 2);
   const oembedList = (await Promise.all(urls.map((u) => fetchOEmbed(u)))).filter(Boolean);
   const oembed = oembedList[0] || null;
@@ -7660,7 +7660,8 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
         message: String(brief.notes || "").slice(0, 900) || String(row.name || ""),
         campaignName: String(row.name || ""),
         campaignNotes: brief.notes || "",
-        fileNames: (nameRows || []).map((f) => String(f.name || "")).filter(Boolean)
+        fileNames: (nameRows || []).map((f) => String(f.name || "")).filter(Boolean),
+        skipWeb: true
       });
       if (detected) {
         activeBrief = { ...brief, brandKit: detected };
@@ -10019,6 +10020,11 @@ app.post("/api/runner/projects/:id/progress", async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const row = await runnerProject(c.env, id);
   if (!row) return error("Projet introuvable.", 404);
+  if (row.source_type === "campaign" && row.campaign_id) {
+    const camp = await c.env.DB.prepare("SELECT brief FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first();
+    const campBrief = safeJsonParse(camp?.brief, {});
+    if (campBrief.paused === true) return json({ ok: true, paused: true });
+  }
   const allowed = ["downloading", "transcribing", "analyzing", "rendering"];
   const status = allowed.includes(str(body.status)) ? str(body.status) : null;
   const progress = clamp(int(body.progress, Number(row.progress ?? 0), 0, 99), 0, 99);
@@ -10328,6 +10334,12 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
   const env = c.env;
   const row = await runnerProject(env, id);
   if (!row) return error("Projet introuvable.", 404);
+  let pausedCampaign = false;
+  if (row.source_type === "campaign" && row.campaign_id) {
+    const campRow = await env.DB.prepare("SELECT brief FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first();
+    const campBrief = safeJsonParse(campRow?.brief, {});
+    if (campBrief.paused === true) pausedCampaign = true;
+  }
   const body = await c.req.json().catch(() => ({}));
   const rendered = Array.isArray(body.clips) ? body.clips : [];
   const now = nowMs();
@@ -10348,8 +10360,10 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
   const doneStage = totalPublished === 0 && allowEmpty ? `Aucun clip au-dessus de ${qualityThreshold2}/100`.slice(0, 120) : "Clips pr\xEAts";
   stmts.push(
     env.DB.prepare(
-      "UPDATE projects SET status='done', progress=100, stage=?, error=NULL, lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?"
-    ).bind(doneStage, body.durationSec != null ? Number(body.durationSec) : null, now, id)
+      pausedCampaign ? "UPDATE projects SET status='error', stage='Campagne mise en pause.', error='Campagne mise en pause.', lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?" : "UPDATE projects SET status='done', progress=100, stage=?, error=NULL, lease_until=NULL, duration_sec=COALESCE(?, duration_sec), updated_at=? WHERE id=?"
+    ).bind(
+      ...pausedCampaign ? [body.durationSec != null ? Number(body.durationSec) : null, now, id] : [doneStage, body.durationSec != null ? Number(body.durationSec) : null, now, id]
+    )
   );
   await env.DB.batch(stmts);
   await deleteProjectCheckpoint(env, id);
@@ -10357,7 +10371,9 @@ app.post("/api/runner/projects/:id/complete", async (c) => {
     const camp = await env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(String(row.campaign_id)).first();
     if (camp) {
       const slug = String(camp.slug);
-      await env.DB.prepare("UPDATE campaigns SET status='done', error=NULL, updated_at=? WHERE id=?").bind(now, String(camp.id)).run();
+      if (!pausedCampaign) {
+        await env.DB.prepare("UPDATE campaigns SET status='done', error=NULL, updated_at=? WHERE id=?").bind(now, String(camp.id)).run();
+      }
       const brief = safeJsonParse(camp.brief, {});
       const strictBrief = isStrictBrief(brief);
       const { results: clipRows } = await env.DB.prepare("SELECT * FROM clips WHERE project_id = ? AND video_url IS NOT NULL ORDER BY idx ASC").bind(id).all();
