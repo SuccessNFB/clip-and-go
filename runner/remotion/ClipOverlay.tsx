@@ -346,8 +346,33 @@ const StyleAccents: React.FC<{
   }
 
   if (styleId === "ref") {
-    // Style appris sur une vidéo de référence : cadre fin et lignes d'accent, sans motif préfabriqué.
+    // Style appris sur une vidéo de référence : décor sobre, varié d'un clip à l'autre
+    // (cadre et lignes, lignes seules, angles) pour que deux clips ne se ressemblent pas.
     const lw = interpolate(enter, [0, 1], [0, 148], CLAMP);
+    const variant = Number(tokens.decorVariant) || 0;
+    if (variant === 1) {
+      return (
+        <>
+          <div style={{ position: "absolute", right: 48, top: 58, width: lw, height: 10, borderRadius: 10, background: tokens.accent, opacity: 0.95 }} />
+          <div style={{ position: "absolute", left: 48, bottom: 116, width: 10, height: lw, borderRadius: 10, background: tokens.accent, opacity: 0.9 }} />
+          <div style={{ position: "absolute", right: 54, bottom: 118, width: 14, height: 14, borderRadius: 999, background: tokens.accent, opacity: enter * 0.9 }} />
+          {sweep}
+        </>
+      );
+    }
+    if (variant === 2) {
+      const bar = Math.max(18, Math.round(lw * 0.55));
+      const opacity = enter * 0.9;
+      return (
+        <>
+          <div style={{ position: "absolute", left: 40, top: 44, width: bar, height: bar, borderLeft: `6px solid ${tokens.accent}`, borderTop: `6px solid ${tokens.accent}`, borderRadius: "8px 0 0 0", opacity }} />
+          <div style={{ position: "absolute", right: 40, top: 44, width: bar, height: bar, borderRight: `6px solid ${tokens.accent}`, borderTop: `6px solid ${tokens.accent}`, borderRadius: "0 8px 0 0", opacity }} />
+          <div style={{ position: "absolute", left: 40, bottom: 44, width: bar, height: bar, borderLeft: `6px solid ${tokens.accent}`, borderBottom: `6px solid ${tokens.accent}`, borderRadius: "0 0 0 8px", opacity }} />
+          <div style={{ position: "absolute", right: 40, bottom: 44, width: bar, height: bar, borderRight: `6px solid ${tokens.accent}`, borderBottom: `6px solid ${tokens.accent}`, borderRadius: "0 0 8px 0", opacity }} />
+          {sweep}
+        </>
+      );
+    }
     return (
       <>
         <div style={{ position: "absolute", inset: 34, border: `2px solid ${withAlpha(tokens.accent, 0.5)}`, borderRadius: 26, opacity: enter * 0.9 }} />

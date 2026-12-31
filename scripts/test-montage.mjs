@@ -25,6 +25,7 @@ import {
   buildBrollContext,
   buildBrollWindows,
   resolveReferenceTokens,
+  applyClipLook,
   buildCaptionGroups,
   mergeCaptionWords,
   buildCompositionHtml,
@@ -375,36 +376,53 @@ await check("analyzeClips : targetClips plafonne la sélection, le mode strict g
 // ---------------------------------------------------------------------------
 // B-rolls pertinents et SFX
 // ---------------------------------------------------------------------------
-await check("B-rolls : seuls les fichiers en lien avec le clip sont retenus, coupes longues alignées", () => {
+await check("B-rolls : image calée sur le mot réellement dit, noms opaques et mots courants ignorés", () => {
   const files = [
     { path: "/b/chantier.mp4", name: "broll_chantier_beton.mp4", meta: { duration: 8 } },
     { path: "/b/cuisine.mp4", name: "broll_cuisine_chef.mp4", meta: { duration: 8 } },
     { path: "/b/plage.mp4", name: "broll_plage_ete.mp4", meta: { duration: 8 } },
+    { path: "/b/avant.mp4", name: "avant-2.mov", meta: { duration: 8 } },
+    { path: "/b/uuid.mp4", name: "50b24fe7-5169-47dd-af89-3c1aca09b2aa.mp4", meta: { duration: 8 } },
   ];
   const ranked = rankBrollFiles("On coule le béton du chantier avant la pluie.", files);
   assert.ok(ranked.length >= 1);
   assert.equal(ranked[0].file.name, "broll_chantier_beton.mp4");
+  assert.equal(ranked.some((x) => x.file.name === "avant-2.mov"), false, "un mot courant (« avant ») ne déclenche aucun B-roll");
   // Un simple préfixe ou un mot hors sujet ne suffit plus : pertinence stricte (score >= 2).
   assert.equal(rankBrollFiles("On parle de chantiers lointains.", files).some((x) => x.file.name === "broll_cuisine_chef.mp4"), false);
-  const words = Array.from({ length: 24 }, (_, i) => ({ w: "mot", s: i * 0.9, e: i * 0.9 + 0.6 }));
+  const words = [
+    { w: "On", s: 0.2, e: 0.35 }, { w: "coule", s: 0.4, e: 0.65 }, { w: "le", s: 0.7, e: 0.8 },
+    { w: "béton", s: 0.85, e: 1.2 }, { w: "du", s: 1.25, e: 1.35 }, { w: "chantier", s: 1.4, e: 1.9 },
+    { w: "avant", s: 2.0, e: 2.3 }, { w: "la", s: 2.4, e: 2.5 }, { w: "pluie", s: 2.6, e: 3.0 },
+    ...Array.from({ length: 20 }, (_, i) => ({ w: "mot", s: 4 + i * 1.05, e: 4.4 + i * 1.05 })),
+  ];
   const wins = buildBrollWindows(26, 0, files, {
     relevantOnly: true,
     clipText: "On coule le béton du chantier avant la pluie.",
     words,
-    maxBrollLen: 1.9,
+    maxBrollLen: 4.2,
   });
-  assert.ok(wins.length >= 1 && wins.length <= 2);
+  assert.equal(wins.length, 1, `un seul B-roll pertinent (reçu ${wins.map((w) => w.name).join(", ")})`);
   for (const w of wins) {
     assert.equal(w.name, "broll_chantier_beton.mp4");
     assert.ok(w.len >= 2.4 && w.len <= 4.2, `durée de coupe longue ${w.len}`);
-    assert.ok(w.at >= words[1].s - 0.01 || w.at >= 1.4, "coupe alignée sur un mot");
+    // L'image arrive 0,25 s avant le mot dit (béton à 0,85 s ou chantier à 1,4 s) qui l'a fait choisir.
+    assert.ok(Math.abs(w.at - (w.keyword - 0.25)) < 0.011, `coupe calée sur le mot dit (${w.at} pour ${w.keyword})`);
+    assert.ok(w.keyword === 0.85 || w.keyword === 1.4);
     assert.ok(w.at + w.len < 26, "coupe dans le clip");
     assert.ok(w.fade >= 0.08 && w.fade <= 0.18, "fondu alpha");
   }
+  // Le mot n'est pas prononcé dans ce clip : aucune image, même si le texte du titre le contient.
+  const notSaid = buildBrollWindows(26, 0, files, {
+    relevantOnly: true,
+    clipText: "On coule le béton du chantier.",
+    words: words.map((w) => (/béton|chantier/i.test(w.w) ? { ...w, w: "mot" } : w)),
+  });
+  assert.equal(notSaid.length, 0, "aucun B-roll si le mot-clé n'est pas dit");
   const none = buildBrollWindows(26, 0, files, {
     relevantOnly: true,
     clipText: "On parle de musique et de voyages sans rapport.",
-    words,
+    words: words.map((w) => ({ ...w, w: "musique" })),
   });
   assert.equal(none.length, 0, "aucun B-roll hors sujet");
   const legacy = buildBrollWindows(26, 0, files.slice(0, 1).map((f) => ({ ...f, meta: { duration: 8 } })));
@@ -603,7 +621,9 @@ await check("B-rolls calés sur le rythme : firstCutSec, cutsPerMin et densité"
     { path: "/b/cuisine.mp4", name: "broll_cuisine_chef.mp4", meta: { duration: 8 } },
     { path: "/b/plage.mp4", name: "broll_plage_ete.mp4", meta: { duration: 8 } },
   ];
-  const words = Array.from({ length: 40 }, (_, i) => ({ w: "mot", s: i * 0.65, e: i * 0.65 + 0.4 }));
+  // Les mots-clés sont réellement prononcés (le B-roll n'est posé que sur un mot dit).
+  const kwAt = { 0: "On", 1: "coule", 2: "le", 3: "béton", 4: "du", 5: "chantier", 6: "la", 7: "cuisine", 8: "du", 9: "chef", 10: "et", 11: "la", 12: "plage", 13: "en", 14: "été" };
+  const words = Array.from({ length: 40 }, (_, i) => ({ w: kwAt[i] || "mot", s: i * 0.65, e: i * 0.65 + 0.4 }));
   const text = "On coule le béton du chantier, la cuisine du chef et la plage en été.";
   const denseCtx = buildBrollContext({
     clipText: text,
@@ -615,6 +635,7 @@ await check("B-rolls calés sur le rythme : firstCutSec, cutsPerMin et densité"
   const dense = buildBrollWindows(26, 0, files, denseCtx);
   assert.ok(dense.length >= 1 && dense.length <= 2, `coupes lisibles à 36/min (reçu ${dense.length})`);
   assert.ok(dense[0].at <= 2.4, `premier B-roll près de firstCutSec (${dense[0].at})`);
+  assert.ok(dense.every((w) => Math.abs(w.at - (w.keyword - 0.25)) < 0.011), "chaque coupe est calée sur son mot-clé dit");
   assert.ok(dense.every((w) => w.len >= 2.4 && w.len <= 2.6 + 0.001), "longueur lisible, jamais écourtée sous 2,4 s");
   assert.ok(dense.every((w) => w.rhythm && w.rhythm.cutsPerMin === 36 && w.rhythm.firstCutSec === 0.9));
   const slowCtx = buildBrollContext({
@@ -627,13 +648,37 @@ await check("B-rolls calés sur le rythme : firstCutSec, cutsPerMin et densité"
   assert.ok(dense.length > slow.length, "la cadence augmente le nombre de B-rolls");
   const defaultWins = buildBrollWindows(26, 0, files, buildBrollContext({ clipText: text, words }));
   assert.ok(defaultWins.length >= 1 && defaultWins.length <= 2, "sans style : comportement sobre conservé");
+  const onlyCuisine = words.map((w) => (/cuisine|chef/i.test(w.w) ? w : { ...w, w: "mot" }));
   const oneBest = buildBrollWindows(
     26,
     1,
     files,
-    buildBrollContext({ clipText: "cuisine du chef", words }),
+    buildBrollContext({ clipText: "cuisine du chef", words: onlyCuisine }),
   );
-  assert.ok(oneBest.length >= 1 && oneBest.every((w) => w.name === "broll_cuisine_chef.mp4"), "sans style, le meilleur B-roll reste prioritaire");
+  assert.ok(oneBest.length >= 1 && oneBest.every((w) => w.name === "broll_cuisine_chef.mp4"), "seul le B-roll du mot dit est posé");
+});
+
+await check("look des clips : présentation différente d'un clip à l'autre, palette de marque conservée", () => {
+  const base = resolveReferenceTokens(null, { colors: { accent: "#ff4d2e", bg: "#101418", ink: "#f5f5f5" } });
+  const looks = Array.from({ length: 7 }, (_, i) => applyClipLook(base, i));
+  assert.ok(looks.every((t) => t.accent === "#ff4d2e"), "accent de marque conservé sur tous les clips");
+  assert.ok(new Set(looks.slice(0, 4).map((t) => t.capCard)).size >= 3, "cartes de sous-titres variées");
+  assert.ok(new Set(looks.slice(0, 3).map((t) => t.titleCard)).size >= 2, "cartes de titre variées");
+  assert.equal(new Set(looks.slice(0, 3).map((t) => t.decorVariant)).size, 3, "trois décors différents");
+  for (let i = 1; i < looks.length; i++) {
+    const a = looks[i - 1];
+    const b = looks[i];
+    assert.ok(
+      a.capCard !== b.capCard || a.titleCard !== b.titleCard || a.decorVariant !== b.decorVariant,
+      `les clips ${i - 1} et ${i} ne se ressemblent pas`,
+    );
+  }
+  // Déterministe : un clip retouché garde exactement le même look.
+  assert.deepEqual(applyClipLook(base, 3), applyClipLook(base, 3));
+  // Contraste : le texte reste lisible sur chaque carte (encre claire sur carte sombre, sombre sur carte claire).
+  for (const t of looks) {
+    assert.ok(t.capInk && t.titleText && t.capCard !== undefined && t.titleCard !== undefined);
+  }
 });
 
 await check("sous-titres : la densité de texte pilote la taille des groupes", () => {

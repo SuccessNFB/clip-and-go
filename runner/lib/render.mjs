@@ -301,6 +301,111 @@ function applyVariedTypography(tokens, idx, clip) {
 }
 
 /**
+ * Look d'un clip : même palette de marque, mais présentation différente d'un clip à l'autre
+ * (carte de sous-titres, carte de titre, décor). Sans ça, tous les clips d'un projet sortaient
+ * avec exactement le même habillage. Déterministe : un clip retouché garde son look.
+ */
+export function applyClipLook(tokens, idx = 0) {
+  const tok = tokens && typeof tokens === "object" ? { ...tokens } : {};
+  const n = Math.max(0, Math.trunc(Number(idx) || 0));
+  const accent = brandHex(tok.accent) || "#ff5a36";
+  const onAccent = brandHex(tok.onAccent) || readableInk(accent);
+  const lightInk = "#f7f5ef";
+  const darkInk = "#111111";
+  const bg = brandHex(tok.titleCard) || "#141210";
+  // Fond de marque clair : on garde quand même une carte sombre pour le contraste.
+  const cardDark = brandLum(bg) < 0.5 ? bg : "#141210";
+  const cardLight = brandLum(bg) < 0.5 ? lightInk : bg;
+  const inkOnDark = readableInk(cardDark, lightInk);
+  const inkOnLight = readableInk(cardLight, darkInk);
+  const accentIsLight = brandLum(accent) > 0.45;
+
+  // Titre : carte sombre (0), sans carte avec ombre (1), carte accent (2).
+  const titleLook = n % 3;
+  if (titleLook === 1) {
+    Object.assign(tok, {
+      titleCard: null,
+      titleText: inkOnDark,
+      titleShadow: true,
+      titleCardBorder: null,
+      titleCardShadow: "none",
+      titleRotate: 0,
+    });
+  } else if (titleLook === 2) {
+    Object.assign(tok, {
+      titleCard: accent,
+      titleText: onAccent,
+      titleShadow: false,
+      titleCardBorder: null,
+      titleCardShadow: "0 18px 44px rgba(0,0,0,.30)",
+      titleRotate: Number(tok.titleRotate) || -0.6,
+    });
+  } else {
+    Object.assign(tok, {
+      titleCard: cardDark,
+      titleText: inkOnDark,
+      titleShadow: false,
+      titleCardBorder: null,
+      titleCardShadow: "0 18px 44px rgba(0,0,0,.34)",
+      titleRotate: Number(tok.titleRotate) || 0,
+    });
+  }
+
+  // Sous-titres : carte sombre (0), texte net sans carte (1), carte accent (2), carte claire (3).
+  const capLook = n % 4;
+  if (capLook === 1) {
+    Object.assign(tok, {
+      capCard: null,
+      capInk: inkOnDark,
+      capStroke: "#0b0b0b",
+      capShadow: false,
+      activeBg: accent,
+      activeText: onAccent,
+      hl: accent,
+      capBorder: null,
+      capCardShadow: "none",
+    });
+  } else if (capLook === 2) {
+    Object.assign(tok, {
+      capCard: accent,
+      capInk: onAccent,
+      capStroke: null,
+      capShadow: false,
+      activeBg: cardDark,
+      activeText: inkOnDark,
+      capBorder: null,
+      capCardShadow: "0 12px 32px rgba(0,0,0,.28)",
+      hl: accentIsLight ? darkInk : lightInk,
+    });
+  } else if (capLook === 3) {
+    Object.assign(tok, {
+      capCard: cardLight,
+      capInk: inkOnLight,
+      capStroke: null,
+      capShadow: false,
+      activeBg: accent,
+      activeText: onAccent,
+      capBorder: null,
+      capCardShadow: "0 12px 32px rgba(0,0,0,.32)",
+      hl: accent,
+    });
+  } else {
+    Object.assign(tok, {
+      capCard: cardDark,
+      capInk: readableInk(cardDark, lightInk),
+      capStroke: null,
+      capShadow: false,
+      activeBg: accent,
+      activeText: onAccent,
+      capBorder: null,
+      hl: accent,
+    });
+  }
+  tok.decorVariant = n % 3;
+  return tok;
+}
+
+/**
  * Fin de parole sûre d'un clip : inclut la fin du dernier mot et une marge de silence
  * (sans empiéter sur le mot suivant), pour qu'aucune phrase ne soit coupée avant sa fin.
  */
@@ -774,42 +879,59 @@ export function pickRotating(list, idx) {
   return arr[Math.abs(n) % arr.length];
 }
 
-// Groupes sémantiques pour rapprocher un nom de B-roll du vocabulaire du clip.
+// Groupes sémantiques resserrés : uniquement des choses qu'un plan nommé ainsi montre vraiment.
+// (Avant, « vente » ou « équipe » rapprochaient un B-roll « bureau » : rapport trop vague.)
 const SEMANTIC_GROUPS = [
-  ["argent", "money", "finance", "banque", "bank", "cash", "billet", "euro", "dollar", "crypto", "bourse", "invest", "investir", "salaire", "paye"],
-  ["business", "bureau", "office", "entreprise", "startup", "reunion", "meeting", "travail", "work", "laptop", "ordi", "ordinateur", "client", "vente", "sales", "marketing", "equipe", "team"],
-  ["sport", "gym", "muscu", "musculation", "fitness", "running", "course", "foot", "football", "basket", "boxe", "training", "entrainement", "workout", "stade", "salle"],
-  ["voyage", "travel", "plage", "beach", "mer", "avion", "plane", "aeroport", "ville", "city", "road", "route", "montagne", "nature", "paysage", "hotel"],
-  ["cuisine", "food", "resto", "restaurant", "manger", "repas", "plat", "cafe", "coffee", "petitdejeuner", "chef", "gastronomie"],
-  ["maison", "home", "salon", "chambre", "cuisine", "appartement", "interieur", "deco", "canape", "maison"],
-  ["motivation", "inspiration", "inspirant", "mindset", "depassement", "effort", "discipline", "objectif", "reve", "ambition", "reussite", "success", "victoire", "win"],
-  ["coaching", "coach", "podcast", "micro", "studio", "interview", "talk", "conseil", "formation", "mentor", "accompagnement", "expert", "debrief", "scene"],
-  ["materiel", "setup", "camera", "micro", "laptop", "telephone", "phone", "smartphone", "tech", "ordinateur", "ecran", "screen", "clavier", "bureau"],
-  ["calme", "zen", "nature", "foret", "arbre", "soleil", "sun", "matin", "morning", "lofi", "chill", "detente", "respiration", "meditation"],
-  ["fete", "soiree", "party", "club", "danse", "dance", "concert", "amis", "friends", "verre", "musique", "music", "dj"],
+  ["argent", "money", "finance", "banque", "bank", "cash", "billet", "euro", "dollar", "crypto", "bitcoin", "bourse", "salaire", "paye", "paie", "monnaie", "lingot", "portefeuille", "wallet"],
+  ["bureau", "office", "entreprise", "startup", "reunion", "meeting", "travail", "work", "laptop", "ordi", "ordinateur", "clavier", "desk"],
+  ["telephone", "phone", "smartphone", "mobile", "tablette", "tablet", "appel", "call"],
+  ["sport", "gym", "muscu", "musculation", "fitness", "running", "course", "foot", "football", "basket", "boxe", "training", "entrainement", "workout", "stade", "halteres", "pompes"],
+  ["voyage", "travel", "plage", "beach", "mer", "avion", "plane", "aeroport", "valise", "bagage"],
+  ["ville", "city", "route", "road", "voiture", "car", "taxi", "uber", "bus", "train", "metro", "velo", "bike"],
+  ["montagne", "nature", "foret", "arbre", "paysage", "parc", "jardin", "campagne"],
+  ["cuisine", "food", "repas", "plat", "manger", "chef", "gastronomie", "restaurant", "resto", "recette", "cafe", "coffee"],
+  ["maison", "home", "salon", "chambre", "appartement", "interieur", "deco", "canape", "lit"],
+  ["motivation", "inspiration", "mindset", "discipline", "objectif", "ambition", "reussite", "success", "victoire"],
+  ["coaching", "coach", "podcast", "micro", "studio", "interview", "talk", "formation", "mentor"],
+  ["camera", "appareil", "photo", "shooting", "tournage", "plateau", "lumiere"],
+  ["calme", "zen", "meditation", "respiration", "detente", "lofi", "chill"],
+  ["fete", "soiree", "party", "club", "danse", "dance", "concert", "musique", "music", "dj", "amis", "friends"],
   ["humour", "rire", "funny", "drole", "blague", "meme", "sourire", "smile", "comedy"],
-  ["emotion", "piano", "triste", "larme", "espoir", "hope", "coeur", "heart", "famille", "family", "enfant", "child", "histoire", "story"],
-  ["sante", "medecin", "docteur", "hopital", "pharmacie", "corps", "sommeil", "sleep", "mental", "stress", "energie", "vitamine"],
-  ["beaute", "mode", "fashion", "maquillage", "makeup", "cheveux", "vetement", "style", "skincare", "parfum", "miroir"],
-  ["technologie", "ia", "ai", "robot", "code", "coding", "internet", "application", "appli", "digital", "innovation", "data"],
+  ["famille", "family", "enfant", "child", "bebe", "couple"],
+  ["sante", "medecin", "docteur", "hopital", "pharmacie", "sommeil", "sleep", "mental", "stress", "energie"],
+  ["beaute", "mode", "fashion", "maquillage", "makeup", "cheveux", "skincare", "parfum", "miroir", "vetement"],
+  ["technologie", "ia", "ai", "robot", "code", "coding", "internet", "application", "appli", "digital", "innovation", "data", "ecran"],
+  ["shopping", "achat", "achats", "magasin", "boutique", "colis", "livraison", "carton", "commande"],
 ];
 
+/** Minuscules, sans accents, pluriel simple retiré : « chantiers » et « chantier » se rejoignent. */
 function normalizeBrollToken(t) {
-  return String(t || "")
+  const s = String(t || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
+  return s.length >= 5 && /[sx]$/.test(s) ? s.slice(0, -1) : s;
 }
 const SEMANTIC_GROUPS_NORM = SEMANTIC_GROUPS.map((g) => g.map(normalizeBrollToken));
 const SEMANTIC_ALL_NORM = new Set(SEMANTIC_GROUPS_NORM.flat());
 
+// Mots trop courants ou noms de fichiers opaques : jamais un indice de contenu pour un B-roll.
 const BROLL_STOP = new Set([
-  "video", "videos", "broll", "roll", "clip", "clips", "final", "export", "render", "img", "image", "photo",
+  "video", "videos", "broll", "brolls", "roll", "clip", "clips", "final", "export", "render", "img", "image", "photo",
   "movie", "file", "fichier", "sequence", "scene", "plan", "shot", "footage", "stock", "media", "mov", "mp4",
   "avec", "pour", "dans", "les", "des", "une", "sur", "pas", "que", "qui", "quoi", "mais", "donc", "nous", "vous",
   "ils", "elles", "cette", "comme", "plus", "moins", "tres", "bien", "tout", "tous", "toute", "toutes", "faire",
-  "fait", "etre", "avoir", "sans", "avec", "leur", "leurs", "mon", "mes", "ton", "tes", "son", "ses", "the", "and",
+  "fait", "etre", "avoir", "sans", "leur", "leurs", "mon", "mes", "ton", "tes", "son", "ses", "the", "and",
   "for", "with", "this", "that", "from", "your", "you", "are", "was", "were", "have", "has", "not", "but", "all",
+  "avant", "apres", "cours", "chat", "nouveau", "nouvelle", "vieux", "vieille", "jour", "nuit", "temps", "fois",
+  "chose", "truc", "gens", "monde", "part", "point", "cote", "face", "haut", "bas", "gauche", "droite", "grand",
+  "grande", "petit", "petite", "bon", "bonne", "mauvais", "mauvaise", "premier", "premiere", "dernier", "derniere",
+  "prochain", "prochaine", "seul", "seule", "autre", "meme", "aussi", "encore", "deja", "jamais", "toujours",
+  "souvent", "parfois", "peut", "peuvent", "peux", "veux", "veut", "sais", "sait", "savent", "savoir", "vois", "voit",
+  "voir", "dis", "dit", "disent", "dire", "fais", "font", "faisons", "allez", "aller", "vais", "vont", "prend",
+  "prendre", "donne", "donner", "mets", "mettre", "parle", "parler", "pense", "penser", "crois", "croire", "trouve",
+  "trouver", "comprends", "comprendre", "moment", "annee", "semaine", "heure", "minute", "seconde", "pourcent",
+  "debut", "milieu", "voila", "oui", "salut", "bonjour", "merci",
 ]);
 
 function brollTokensFrom(text) {
@@ -836,24 +958,26 @@ function conceptOf(token) {
   return `t:${t}`;
 }
 
-function brollScore(file, clipTokens) {
-  const nameTokens = brollNameTokens(file.name || file.path);
-  const clipConcepts = new Set(clipTokens.map(conceptOf));
+/** Score d'un B-roll contre un ensemble de mots : 2 par mot (ou synonyme proche) commun. */
+function brollHitTokens(file, clipTokens) {
+  const nameTokens = Array.from(new Set(brollNameTokens(file.name || file.path)));
+  const tokenSet = new Set(clipTokens.map((t) => normalizeBrollToken(t)));
+  const conceptSet = new Set(clipTokens.map(conceptOf));
+  const hits = [];
   let score = 0;
   for (const nt of nameTokens) {
-    if (clipTokens.includes(nt)) {
+    if (tokenSet.has(nt)) {
       score += 2;
+      hits.push(nt);
       continue;
     }
-    if (clipConcepts.has(conceptOf(nt))) {
+    const c = conceptOf(nt);
+    if (c.startsWith("g:") && conceptSet.has(c)) {
       score += 2;
-      continue;
-    }
-    for (const ct of clipTokens) {
-      if (nt.length >= 5 && ct.length >= 5 && (nt.startsWith(ct) || ct.startsWith(nt))) score += 1;
+      hits.push(nt);
     }
   }
-  return score;
+  return { score, hits, nameTokens };
 }
 
 /**
@@ -864,8 +988,8 @@ export function rankBrollFiles(clipText, files) {
   const tokens = clipTextTokens(clipText || "");
   if (!tokens.length) return [];
   return (files || [])
-    .map((file) => ({ file, score: brollScore(file, tokens) }))
-    // Pertinence stricte : au moins un mot-clé exact (ou synonyme) commun, pas un simple préfixe.
+    .map((file) => ({ file, score: brollHitTokens(file, tokens).score }))
+    // Pertinence stricte : au moins un mot-clé exact (ou synonyme proche) commun.
     .filter((x) => x.score >= 2)
     .sort(
       (a, b) =>
@@ -916,11 +1040,26 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
   const base = Math.max(0, Number(clipIdx) || 0);
 
   if (context && context.relevantOnly) {
-    const clipTokens = clipTextTokens(context.clipText || "");
-    if (!clipTokens.length) return [];
+    // Un B-roll doit illustrer ce qui est DIT : on ne travaille que sur les mots réellement
+    // prononcés dans le clip, avec leur instant. Sans paroles datées, aucun B-roll (plutôt rien
+    // qu'une image au hasard).
+    const spoken = (Array.isArray(context.words) ? context.words : [])
+      .map((w) => ({
+        t: String(w?.w ?? w?.t ?? "").trim(),
+        s: Number(w?.s),
+      }))
+      .filter((w) => w.t && Number.isFinite(w.s) && w.s >= 0)
+      .sort((a, b) => a.s - b.s)
+      .map((w) => ({ ...w, tokens: brollTokensFrom(w.t) }))
+      .filter((w) => w.tokens.length);
+    if (!spoken.length) return [];
+    const clipTokens = Array.from(new Set(spoken.flatMap((w) => w.tokens)));
     const ranked = files
-      .map((file) => ({ file, score: brollScore(file, clipTokens) }))
-      // Aucun B-roll hors sujet : un vrai mot-clé (ou synonyme) commun est obligatoire.
+      .map((file) => {
+        const hit = brollHitTokens(file, clipTokens);
+        return { file, score: hit.score, nameTokens: hit.nameTokens };
+      })
+      // Aucun B-roll hors sujet : un mot (ou un synonyme proche) réellement dit est obligatoire.
       .filter((x) => x.score >= 2)
       .sort(
         (a, b) =>
@@ -929,7 +1068,9 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
           String(a.file.name || "").localeCompare(String(b.file.name || "")),
       );
     if (!ranked.length) return [];
-    const words = Array.isArray(context.words) ? context.words : [];
+    // Rotation entre clips : le 2e clip commence par le 2e meilleur B-roll pertinent.
+    const rot = base % ranked.length;
+    const ordered = [...ranked.slice(rot), ...ranked.slice(0, rot)];
     const pacing = referencePacing({
       cutsPerMin: context.cutsPerMin,
       firstCutSec: context.firstCutSec,
@@ -937,88 +1078,71 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
       shotLengthSec: context.maxBrollLen,
     });
     const hasRhythm = Boolean(pacing.hasRhythm);
-    // Rotation parmi les meilleurs B-rolls pertinents pour varier d'un clip à l'autre. Quand la
-    // cadence apprise est active et qu'un seul B-roll ressort trop fort, on complète avec les
-    // autres B-rolls pertinents pour vraiment enchaîner plusieurs coupes. Sans style, la
-    // sélection sobre d'origine est conservée.
-    const top = ranked.filter((x) => x.score >= Math.max(0.6 * ranked[0].score, 1));
-    if (hasRhythm && top.length < Math.min(ranked.length, 3)) {
-      for (const item of ranked) {
-        if (!top.includes(item)) top.push(item);
-        if (top.length >= Math.min(ranked.length, 3)) break;
-      }
-    }
     const minLen = 2.4;
     const maxLen = Math.max(minLen, Math.min(6, Number(context.maxBrollLen) || 4.2));
-    let slots;
-    if (hasRhythm) {
-      // Cadence apprise : la 1re coupe donne le premier B-roll. Les plans restent longs
-      // (2,4 s minimum, 4 à 6 s en général) pour être lisibles et pertinents.
-      const maxSlots = Math.max(1, Math.min(duration >= 42 ? 3 : 2, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls) || pacing.maxBrolls));
-      const interval = pacing.cutIntervalSec || 2.5;
-      const firstAnchor = pacing.firstCutSec && pacing.firstCutSec < duration - 3.2
-        ? Math.max(0.8, pacing.firstCutSec)
-        : Math.max(0.9, Math.min(duration * 0.2, interval));
-      const cadenceCount = Math.ceil(Math.max(1, duration - 3 - firstAnchor) / Math.max(maxLen + 2.5, interval * 2, 6)) + 1;
-      const count = Math.max(1, Math.min(maxSlots, top.length, cadenceCount));
-      const span = Math.max(0, duration - 3 - firstAnchor);
-      slots = Array.from({ length: count }, (_, k) => {
-        const at = count === 1 ? firstAnchor : firstAnchor + (span * k) / (count - 1);
-        const len = Math.min(maxLen, Math.max(minLen, maxLen * (k % 2 ? 0.88 : 1)));
-        return { at, len };
-      });
-    } else {
-      const maxSlots = Math.max(1, Math.min(duration >= 42 ? 3 : 2, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls || 2) || 2));
-      const defaultSlots = duration >= 26
-        ? [{ frac: 0.16, len: 4.4 }, { frac: 0.58, len: 4.0 }]
-        : [{ frac: 0.18, len: 3.6 }];
-      if (maxSlots >= 3 && duration >= 42) defaultSlots.push({ frac: 0.8, len: 3.4 });
-      slots = defaultSlots.map((s) => ({
-        at: Math.min(duration - 3, duration * s.frac),
-        len: Math.max(minLen, Math.min(maxLen, s.len)),
-      }));
-    }
-    const poolCount = Math.max(1, Math.min(slots.length, top.length));
-    const pool = [];
-    for (let i = 0; i < poolCount; i++) pool.push(top[(base + i) % top.length].file);
+    const maxSlots = Math.max(1, Math.min(duration >= 42 ? 3 : 2, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls || 2) || 2));
+    // Ancres : les coupes se répartissent dans le clip, mais toujours sur un mot-clé dit.
+    const firstAnchor = hasRhythm && pacing.firstCutSec && pacing.firstCutSec < duration - 3.2
+      ? pacing.firstCutSec
+      : duration * (maxSlots === 1 ? 0.35 : 0.28);
+    const anchors = maxSlots === 1
+      ? [firstAnchor]
+      : maxSlots === 2
+        ? [firstAnchor, duration * 0.68]
+        : [firstAnchor, duration * 0.52, duration * 0.8];
+    const slotLen = Math.min(maxLen, hasRhythm ? maxLen : duration >= 26 ? 4.0 : 3.6);
     const out = [];
     const used = new Set();
-    for (let k = 0; k < slots.length && k < pool.length; k++) {
-      const file = pool[k];
+    for (const cand of ordered) {
+      if (out.length >= maxSlots) break;
+      const file = cand.file;
       if (used.has(file.path)) continue;
       const bDur = Number(file.meta?.duration || 0);
-      const len = Math.max(minLen, Math.min(slots[k].len, maxLen, duration - 2.4, bDur - 0.1));
-      if (len < minLen || bDur < minLen + 0.05) continue;
-      let at = slots[k].at;
-      const minAt = out.length ? out[out.length - 1].at + out[out.length - 1].len + 0.5 : 0.4;
-      // Aligne la coupe sur le début d'un mot proche pour éviter de trancher une phrase.
-      const wanted = words.filter((w) => w && Number.isFinite(w.s));
-      if (wanted.length) {
-        let best = null;
-        for (const w of wanted) {
-          if (w.s < Math.max(0.5, minAt) || w.s + len > duration - 0.8) continue;
-          const d = Math.abs(w.s - at);
-          if (d <= 1.6 && (!best || d < best.d)) best = { w, d };
-        }
-        if (best) at = best.w.s;
+      if (bDur < minLen + 0.05) continue;
+      // Instants où un mot qui a fait choisir ce B-roll est prononcé.
+      const nameTokens = new Set(cand.nameTokens);
+      const nameConcepts = new Set([...nameTokens].map(conceptOf).filter((c) => c.startsWith("g:")));
+      const times = Array.from(
+        new Set(
+          spoken
+            .filter((w) =>
+              w.tokens.some(
+                (t) => nameTokens.has(t) || (conceptOf(t).startsWith("g:") && nameConcepts.has(conceptOf(t))),
+              ),
+            )
+            .map((w) => Math.round(w.s * 100) / 100),
+        ),
+      ).sort((a, b) => a - b);
+      if (!times.length) continue;
+      const anchor = anchors[Math.min(out.length, anchors.length - 1)];
+      let best = null;
+      for (const t of times) {
+        // L'image arrive juste avant le mot (0,25 s) et ne tranche jamais la fin du clip.
+        const at = Math.max(0.35, t - 0.25);
+        const len = Math.min(slotLen, maxLen, bDur - 0.1, duration - at - 0.5);
+        if (len < minLen || at + len > duration - 0.3) continue;
+        if (out.some((w) => at < w.at + w.len + 0.6 && at + len > w.at - 0.6)) continue;
+        const dist = Math.abs(at - anchor);
+        if (!best || dist < best.dist) best = { at, len, dist, t };
       }
-      at = Math.max(minAt, Math.min(duration - len - 0.8, at));
-      if (at + len > duration - 0.3) continue;
-      const maxOff = Math.max(0, bDur - len - 0.05);
-      const offset = maxOff > 0 ? (base * 1.7 + k * 3.1) % maxOff : 0;
+      if (!best) continue;
+      const maxOff = Math.max(0, bDur - best.len - 0.05);
+      const offset = maxOff > 0 ? (base * 1.7 + out.length * 3.1) % maxOff : 0;
       used.add(file.path);
       out.push({
         path: file.path,
         name: file.name,
-        at: Math.round(at * 100) / 100,
-        len: Math.round(len * 100) / 100,
+        at: Math.round(best.at * 100) / 100,
+        len: Math.round(best.len * 100) / 100,
         offset: Math.round(offset * 100) / 100,
         duration: bDur,
         fade: 0.14,
-        reason: "mot-clé",
+        reason: "mot-clé dit",
+        keyword: best.t,
         rhythm: hasRhythm ? { cutsPerMin: pacing.cutsPerMin, firstCutSec: pacing.firstCutSec, textDensity: pacing.textDensity } : null,
       });
     }
+    out.sort((a, b) => a.at - b.at);
     return out;
   }
 
@@ -1842,6 +1966,8 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   const explicitType = typography || brand?.typography || null;
   let tok = resolveReferenceTokens(styleProfile, brand, explicitType);
   if (!explicitType) tok = applyVariedTypography(tok, typeSeed, clip);
+  // Présentation propre à ce clip (cartes, décor) : deux clips du même projet ne se ressemblent pas.
+  tok = applyClipLook(tok, idx);
   // Direction artistique Lemo-Opuscar (complément) : couche visuelle + étalonnage, tokens intacts.
   const daLayer = da ? buildOpuscarLayer(da, { brandAccent: brand?.colors?.accent || "" }) : null;
   if (daLayer) log(`direction artistique Lemo-Opuscar : ${daLayer.name} (${daLayer.slug})`);

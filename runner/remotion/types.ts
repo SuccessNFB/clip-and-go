@@ -66,6 +66,8 @@ export interface ThemeTokens {
   // Rythme appris (profil de référence) : entrée du titre, décor et cadence des coupes.
   titleInSec?: number;
   decorFactor?: number;
+  /** Variante de décor par clip (0, 1 ou 2) : évite que tous les clips se ressemblent. */
+  decorVariant?: number;
   textDensity?: "high" | "medium" | "low";
   cutIntervalSec?: number;
   firstCutSec?: number;
