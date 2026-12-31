@@ -39,6 +39,8 @@ export interface MediaLibraryProps {
   onClearLogo: () => void | Promise<void>;
   onReadBriefs: () => void | Promise<void>;
   onSetCategory: (file: CampaignFile, category: MediaCategoryId | null) => void | Promise<void>;
+  favorites?: string[];
+  onToggleFavorite?: (file: CampaignFile) => void | Promise<void>;
 }
 
 /** Médiathèque du projet : une catégorie par onglet, 24 fichiers affichés à la fois, aperçu au clic. */
@@ -54,9 +56,13 @@ export default function MediaLibrary({
   onClearLogo,
   onReadBriefs,
   onSetCategory,
+  favorites = [],
+  onToggleFavorite,
 }: MediaLibraryProps) {
   const { categories, counts, total } = useMemo(() => categorizeCampaignFiles(files, brief), [files, brief]);
+  const favSet = useMemo(() => new Set((favorites || []).map(String)), [favorites]);
   const [active, setActive] = useState<MediaCategoryId>("talks");
+  const [favOnly, setFavOnly] = useState(false);
   const [query, setQuery] = useState("");
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [preview, setPreview] = useState<CampaignFile | null>(null);
@@ -84,7 +90,7 @@ export default function MediaLibrary({
 
   useEffect(() => {
     setLimit(PAGE_SIZE);
-  }, [active, query]);
+  }, [active, query, favOnly]);
 
   useEffect(() => {
     if (!preview) return;
@@ -198,8 +204,19 @@ export default function MediaLibrary({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files, brief]);
 
-  const def = MEDIA_CATEGORIES.find((c) => c.id === active) || MEDIA_CATEGORIES[0];
-  const list = categories[def.id] || [];
+  const defaultDef = MEDIA_CATEGORIES.find((c) => c.id === active) || MEDIA_CATEGORIES[0];
+  const def = favOnly
+    ? {
+        ...defaultDef,
+        id: "favorites" as const,
+        label: "Favoris",
+        hint: "Vos médias étoilés, toutes catégories confondues. Cliquez sur l'étoile pour retirer un favori.",
+        icon: "star",
+        empty: "Aucun favori pour l'instant. Cliquez sur l'étoile d'un média pour le retrouver ici.",
+      }
+    : defaultDef;
+  const favFiles = files.filter((f) => favSet.has(f.name));
+  const list = favOnly ? favFiles : categories[defaultDef.id] || [];
   const q = query.trim().toLowerCase();
   const filtered = q ? list.filter((f) => f.name.toLowerCase().includes(q)) : list;
   const visible = filtered.slice(0, limit);
@@ -251,14 +268,27 @@ export default function MediaLibrary({
             key={c.id}
             type="button"
             className={`ax-media-tab ${active === c.id ? "is-active" : ""}`}
-            aria-pressed={active === c.id}
-            onClick={() => setActive(c.id)}
+            aria-pressed={!favOnly && active === c.id}
+            onClick={() => {
+              setFavOnly(false);
+              setActive(c.id);
+            }}
           >
             <Icon name={c.icon} size={15} />
             <span>{c.label}</span>
             <b>{counts[c.id]}</b>
           </button>
         ))}
+        <button
+          type="button"
+          className={`ax-media-tab ax-media-tab-fav ${favOnly ? "is-active" : ""}`}
+          aria-pressed={favOnly}
+          onClick={() => setFavOnly(true)}
+        >
+          <Icon name="star" size={15} />
+          <span>Favoris</span>
+          <b>{favFiles.length}</b>
+        </button>
       </div>
 
       <div className="ax-media-bar">
@@ -281,7 +311,7 @@ export default function MediaLibrary({
               <Spinner size={13} /> {ocrNote}
             </span>
           ) : null}
-          {def.id === "consignes" && hasDocs ? (
+          {!favOnly && def.id === "consignes" && hasDocs ? (
             <button
               type="button"
               className="btn btn-outline btn-sm"
@@ -305,8 +335,21 @@ export default function MediaLibrary({
           {visible.map((f) => {
             const thumb = thumbFor(f);
             const isLogo = f.name === logoName;
+            const isFav = favSet.has(f.name);
             return (
               <li key={f.id} className="ax-media-card">
+                {onToggleFavorite ? (
+                  <button
+                    type="button"
+                    className={`ax-media-fav ${isFav ? "is-on" : ""}`}
+                    aria-pressed={isFav}
+                    aria-label={isFav ? `Retirer ${f.name} des favoris` : `Ajouter ${f.name} aux favoris`}
+                    title={isFav ? "Retirer des favoris" : "Ajouter aux favoris"}
+                    onClick={() => void onToggleFavorite(f)}
+                  >
+                    <Icon name="star" size={17} />
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="ax-media-open"
@@ -501,6 +544,16 @@ export default function MediaLibrary({
               ) : null}
 
               <div className="ax-media-actions">
+                {onToggleFavorite ? (
+                  <button
+                    type="button"
+                    className={`btn ${favSet.has(preview.name) ? "btn-primary" : "btn-soft"}`}
+                    aria-pressed={favSet.has(preview.name)}
+                    onClick={() => void onToggleFavorite(preview)}
+                  >
+                    <Icon name="star" size={15} /> {favSet.has(preview.name) ? "Favori · retirer" : "Ajouter aux favoris"}
+                  </button>
+                ) : null}
                 <a className="btn btn-primary" href={fileUrl(preview)} target="_blank" rel="noreferrer">
                   <Icon name="external" size={15} /> Ouvrir le fichier
                 </a>

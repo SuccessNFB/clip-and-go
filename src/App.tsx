@@ -15,6 +15,7 @@ const LibraryPage = lazy(() => import("./pages/LibraryPage"));
 const CampaignsPage = lazy(() => import("./pages/CampaignsPage"));
 const NewCampaignPage = lazy(() => import("./pages/NewCampaignPage"));
 const CampaignPage = lazy(() => import("./pages/CampaignPage"));
+const CampaignMediaPage = lazy(() => import("./pages/CampaignMediaPage"));
 
 const pageLoader = (
   <div className="full-loader">
@@ -72,6 +73,7 @@ export default function App() {
           <Route path="/studio/campaigns" element={<CampaignsPage />} />
           <Route path="/studio/campaigns/new" element={<NewCampaignPage />} />
           <Route path="/studio/campaigns/:id" element={<CampaignPage />} />
+          <Route path="/studio/campaigns/:id/media" element={<CampaignMediaPage />} />
           <Route path="/studio/session/:id" element={<SessionPage />} />
           <Route path="/studio/projects/:id" element={<SessionPage />} />
           <Route path="/studio/create" element={<Navigate to="/studio" replace />} />

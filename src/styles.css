@@ -3039,8 +3039,15 @@ select {
   gap: 18px;
   min-width: 0;
 }
+.cf-layout-single {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 860px;
+}
 .cf-layout-side {
   min-width: 0;
+}
+.cf-media-page .cf-folder {
+  padding-bottom: 26px;
 }
 .cf-recap {
   display: flex;

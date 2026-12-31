@@ -421,6 +421,10 @@ export async function runAutomation(
       skippedCampaigns.push({ id, name, reason: "brief illisible" });
       continue;
     }
+    if (brief.paused === true) {
+      skippedCampaigns.push({ id, name, reason: "campagne en pause" });
+      continue;
+    }
     // Talks suivants : si tous les talks ont déjà leurs clips, on ne relance pas la campagne.
     const unclipped = await unclippedCampaignMainVideos(env, id, brief as unknown as Record<string, unknown>);
     if (!unclipped.length) {
@@ -578,8 +582,12 @@ export function registerAutomationRoutes(
   app.post("/api/automation/campaigns/:id", async (c) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => ({}))) as { active?: boolean };
-    const exists = await c.env.DB.prepare("SELECT id FROM campaigns WHERE id = ?").bind(id).first<Row>();
+    const exists = await c.env.DB.prepare("SELECT id, brief FROM campaigns WHERE id = ?").bind(id).first<Row>();
     if (!exists) return error("Campagne introuvable.", 404);
+    if (body.active === true) {
+      const brief = safeJsonParse<CampaignBrief | null>(exists.brief, null);
+      if (brief?.paused === true) return error("Campagne en pause : reprenez-la avant de l'activer pour l'agent automatique.");
+    }
     const state = await setCampaignAutomation(c.env, id, body.active === true);
     return json({ ok: true, state });
   });

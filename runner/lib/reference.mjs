@@ -352,7 +352,7 @@ export function mergeReferenceProfiles(profiles) {
 /** Télécharge une vidéo de référence (max 720p, 45 s utiles) puis analyse son montage. */
 export async function analyzeReferenceUrl(rawUrl, { dir, log = () => {} } = {}) {
   const url = normalizeReferenceUrl(rawUrl);
-  if (!url) throw new Error("Lien de référence invalide : utilisez une URL YouTube, TikTok, Shorts, Reels ou Facebook en https.");
+  if (!url) throw new Error("Lien de référence invalide : utilisez une URL TikTok, YouTube ou Instagram en https.");
   const base = path.join(dir, "ref");
   const args = [
     "--no-playlist", "--no-warnings", "--no-progress", "--max-filesize", "90M",

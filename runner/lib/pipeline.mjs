@@ -7,6 +7,94 @@
 import { resolveRawFile } from "./campaign.mjs";
 import { rankBrollFiles } from "./render.mjs";
 
+// Humeurs musicales : mots-clés du nom du fichier audio et du texte du clip.
+const MOOD_GROUPS = {
+  lifestyle: ["lifestyle", "lofi", "lo-fi", "chill", "calme", "detente", "soleil", "sun", "summer", "ete", "matin", "morning", "cafe", "coffee", "quotidien", "vlog", "aesthetic", "soft", "douce", "douceur", "journee", "balade", "nature", "walk", "cooking", "cuisine", "maison", "home"],
+  coaching: ["coaching", "coach", "podcast", "talk", "voix", "voice", "studio", "micro", "conseil", "interview", "formation", "lecon", "masterclass", "debrief", "mentor", "accompagnement", "expert"],
+  motivation: ["motivation", "motivate", "motivating", "epic", "heroic", "inspirant", "inspiration", "punchy", "energique", "energetic", "power", "victoire", "win", "gym", "sport", "running", "training", "workout", "fight", "boxe", "intense", "depassement", "objectif", "discipline"],
+  business: ["business", "finance", "money", "argent", "corporate", "startup", "success", "reussite", "ambition", "pro", "professionnel", "marche", "bourse", "crypto", "vente", "sales", "marketing", "client", "entreprise"],
+  humour: ["funny", "humour", "comedy", "drole", "meme", "playful", "ludique", "cartoon", "quirky", "comic", "rire", "blague", "detente"],
+  emotion: ["emotion", "emotional", "piano", "triste", "sad", "melancolique", "reflexion", "story", "histoire", "touchant", "espoir", "hope", "cinema", "cinematique", "sensibles", "larmes"],
+  soiree: ["party", "fete", "soiree", "club", "dance", "dancefloor", "electro", "techno", "house", "afro", "amapiano", "groove", "funk", "disco", "tiktok", "trend", "viral"],
+  tension: ["suspense", "tension", "mystere", "mystery", "dark", "sombre", "trap", "drill", "rap", "hiphop", "street", "agressif", "hard", "urbain"],
+};
+
+function normalizeTokens(text) {
+  return String(text || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3);
+}
+
+/** Humeurs dominantes d'un texte de clip (titre, accroche, transcription). */
+export function inferClipMoods(text) {
+  const tokens = normalizeTokens(text);
+  const counts = [];
+  for (const [mood, words] of Object.entries(MOOD_GROUPS)) {
+    let n = 0;
+    for (const t of tokens) {
+      for (const w of words) {
+        if (t === w || (w.length >= 5 && (t.startsWith(w) || w.startsWith(t)))) n += 1;
+      }
+    }
+    counts.push([mood, n]);
+  }
+  counts.sort((a, b) => b[1] - a[1]);
+  const best = counts.filter(([, n]) => n > 0).slice(0, 2).map(([m]) => m);
+  return best;
+}
+
+/** Humeurs reconnues dans le nom d'une musique (ex. « coaching-live.mp3 »). */
+export function musicNameMoods(name) {
+  const tokens = normalizeTokens(String(name || "").replace(/\.[a-z0-9]{2,5}$/i, ""));
+  const moods = [];
+  for (const [mood, words] of Object.entries(MOOD_GROUPS)) {
+    for (const t of tokens) {
+      if (words.some((w) => t === w || (w.length >= 5 && (t.startsWith(w) || w.startsWith(t))))) {
+        if (!moods.includes(mood)) moods.push(mood);
+        break;
+      }
+    }
+  }
+  return moods;
+}
+
+/** Score d'une musique pour un texte de clip : humeurs communes + mots du nom + univers de marque. */
+export function scoreMusicForClip(name, clipText, brand = null, used = new Set()) {
+  const clipMoods = inferClipMoods(clipText);
+  const fileMoods = musicNameMoods(name);
+  let score = 0;
+  for (const m of fileMoods) {
+    if (clipMoods.includes(m)) score += 6;
+  }
+  const clipTokens = new Set(normalizeTokens(clipText));
+  let tokenHits = 0;
+  for (const t of normalizeTokens(String(name || "").replace(/\.[a-z0-9]{2,5}$/i, ""))) {
+    if (t.length >= 4 && clipTokens.has(t)) tokenHits++;
+  }
+  score += Math.min(6, tokenHits * 2);
+  const vibes = Array.isArray(brand?.musicVibe) ? brand.musicVibe : [];
+  for (const v of vibes) {
+    const vt = normalizeTokens(v);
+    if (vt.some((t) => normalizeTokens(name).includes(t))) score += 2;
+  }
+  if (used.has(name)) score -= 1;
+  return score;
+}
+
+/** Classe les musiques du projet pour un clip et choisit la plus adaptée (rotation en cas d'égalité). */
+export function pickMusicForClip(clipText, musicItems, { idx = 0, brand = null, used = null } = {}) {
+  const list = Array.isArray(musicItems) ? musicItems.filter((m) => m?.path) : [];
+  if (!list.length) return null;
+  const scored = list.map((item) => ({ item, score: scoreMusicForClip(item.name, clipText, brand, used || new Set()) }));
+  const bestScore = Math.max(...scored.map((s) => s.score));
+  const top = scored.filter((s) => s.score === bestScore);
+  // Parmi les meilleures, rotation par index de clip pour varier d'un clip à l'autre.
+  return top[Math.abs(Math.trunc(Number(idx) || 0)) % top.length].item;
+}
+
 /** Noms des musiques du brief (musique principale + musiques multiples), sans doublon. */
 export function campaignMusicNames(brief) {
   const names = [];
@@ -64,14 +152,28 @@ export function planFastAssetSelection({
   talksByName,
   brief,
   campDir = "",
-  maxBroll = 8,
+  maxBroll = 12,
   maxCta = 2,
+  audioNames = null,
 } = {}) {
   const ctaNames = (Array.isArray(sets?.ctas) ? sets.ctas : [])
     .slice(0, Math.max(0, maxCta))
     .map((f) => f.name)
     .filter(Boolean);
-  const musicNames = campaignMusicNames(brief);
+  // Toutes les musiques du projet (pas une musique unique imposée) : classées selon les
+  // humeurs des clips sélectionnés, puis téléchargées en nombre limité pour être analysées.
+  const allAudio = [];
+  for (const n of [...(Array.isArray(audioNames) ? audioNames : []), ...campaignMusicNames(brief)]) {
+    const name = String(n || "").trim();
+    if (name && !allAudio.includes(name)) allAudio.push(name);
+  }
+  const selectedText = (Array.isArray(selected) ? selected : [])
+    .map((cl) => clipTextWithWords(cl, talksByName?.get ? talksByName.get(cl.sourceName) : talksByName?.[cl.sourceName]))
+    .join(" ");
+  const audioRanked = allAudio
+    .map((name, order) => ({ name, order, score: scoreMusicForClip(name, selectedText, brief?.brandKit) }))
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .map((x) => x.name);
   const brollPool = (Array.isArray(sets?.brolls) ? sets.brolls : []).map((f) => ({
     ...f,
     path: campDir ? `${campDir.replace(/\/+$/, "")}/raw/${f.name}` : `raw/${f.name}`,
@@ -80,12 +182,14 @@ export function planFastAssetSelection({
   for (const cl of Array.isArray(selected) ? selected : []) {
     const talk = talksByName?.get ? talksByName.get(cl.sourceName) : talksByName?.[cl.sourceName];
     const ranked = rankBrollFiles(clipTextWithWords(cl, talk), brollPool);
-    for (const item of ranked.slice(0, 1)) {
+    // Deux B-rolls pertinents max par clip, uniquement quand le nom correspond vraiment au contenu.
+    for (const item of ranked.slice(0, 2)) {
       if (item?.file?.name && !brollNames.includes(item.file.name)) brollNames.push(item.file.name);
+      if (brollNames.length >= maxBroll) break;
     }
     if (brollNames.length >= maxBroll) break;
   }
-  return { ctaNames, musicNames, brollNames };
+  return { ctaNames, musicNames: audioRanked, brollNames };
 }
 
 /**
@@ -93,14 +197,16 @@ export function planFastAssetSelection({
  * téléchargements réussis sont retenus (pas de fichier partiel réutilisé), les CTA et B-rolls
  * doivent durer au moins 0,8 s, et les musiques sont parcourues dans l'ordre jusqu'à en obtenir 2.
  */
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
 export async function resolveFastAssets({
   plan,
   ensureRaw,
   hasRaw = () => true,
   probe,
   maxCta = 2,
-  maxMusic = 2,
-  maxBroll = 8,
+  maxMusic = 8,
+  maxBroll = 12,
   onError = () => {},
 } = {}) {
   const ctaAssets = [];
@@ -125,6 +231,7 @@ export async function resolveFastAssets({
       onError("musique", name, e);
     }
   }
+  // Les musiques sont analysées plus tard (durée, niveau, énergie) avant d'être assignées.
   const brollAssets = [];
   for (const name of (plan?.brollNames || []).slice(0, Math.max(0, maxBroll))) {
     if (!hasRaw(name)) continue;
@@ -132,7 +239,9 @@ export async function resolveFastAssets({
       const p = await ensureRaw(name);
       if (!p) continue;
       const meta = await probe(p);
-      if (Number(meta?.duration || 0) >= 0.8) brollAssets.push({ name, path: p, meta });
+      // Un B-roll doit pouvoir tenir au moins 2,4 secondes à l'écran.
+      if (Number(meta?.duration || 0) >= 2.4) brollAssets.push({ name, path: p, meta });
+      else onError("B-roll", name, new Error(`trop court (${round2(Number(meta?.duration || 0))} s, minimum 2,4 s)`));
     } catch (e) {
       onError("B-roll", name, e);
     }

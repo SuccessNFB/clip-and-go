@@ -1,6 +1,7 @@
 // Effets sonores (SFX) des clips : banque synthétisée localement avec FFmpeg (aucun réseau,
 // aucun téléchargement, reproductible et rapide). Cinq effets courts : whoosh, pop, tick,
-// impact, riser. Les cues sont contextuels et discrets (jamais plus de 5 par clip).
+// impact, riser. Les cues sont contextuels, avec un vrai hook sonore à l'ouverture et un
+// marquage des B-rolls / CTA (jamais plus de 8 par clip).
 
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -75,24 +76,29 @@ export function sfxCuesForClip(bank, duration, opts = {}) {
     const b = bank?.[kind];
     if (!b?.path) return;
     const t = Math.round(Math.max(0.04, Math.min(dur - 0.12, Number(at) || 0)) * 100) / 100;
-    // Pas deux effets à moins de 0,22 s pour garder un mix propre.
-    if (used.some((u) => Math.abs(u - t) < 0.22)) return;
+    // Pas deux effets à moins de 0,09 s pour garder un mix propre sans écraser le hook.
+    if (used.some((u) => Math.abs(u - t) < 0.09)) return;
     used.push(t);
     cues.push({ path: b.path, at: t, gain, kind });
   };
-  push("whoosh", 0.06, 0.26);
-  push("pop", Math.min(1.2, Math.max(0.5, dur * 0.32)), 0.2);
+  // Hook sonore marqué dès l'ouverture : impact + whoosh + pop sur l'arrivée du titre.
+  push("impact", 0.08, 0.5);
+  push("whoosh", 0.2, 0.44);
+  push("pop", Math.min(1.4, Math.max(0.42, dur * 0.28)), 0.4);
+  // Tick sur le premier chiffre ou mot-clé porteur.
   const kw = Number(opts.keywordAt);
-  if (Number.isFinite(kw) && kw > 0.6 && kw < dur - 0.6) push("tick", kw, 0.15);
+  if (Number.isFinite(kw) && kw > 0.55 && kw < dur - 0.5) push("tick", kw, 0.3);
+  // Riser puis impact à l'arrivée du CTA.
   const ctaAt = Number(opts.ctaAt);
-  if (Number.isFinite(ctaAt) && ctaAt > 0.8 && ctaAt < dur - 0.25) {
-    push("riser", Math.max(0.3, ctaAt - 0.72), 0.17);
-    push("impact", ctaAt, 0.23);
+  if (Number.isFinite(ctaAt) && ctaAt > 0.8 && ctaAt < dur - 0.2) {
+    push("riser", Math.max(0.3, ctaAt - 0.74), 0.3);
+    push("impact", ctaAt, 0.48);
   }
-  const brolls = Array.isArray(opts.brollAt) ? opts.brollAt.slice(0, 2) : [];
-  for (const at of brolls) {
-    const t = Number(at);
-    if (Number.isFinite(t) && t > 0.3 && t < dur - 0.4) push("tick", t, 0.12);
+  // Tick / whoosh sur chaque entrée de B-roll (coupes longues et lisibles).
+  const brolls = Array.isArray(opts.brollAt) ? opts.brollAt.slice(0, 3) : [];
+  for (let i = 0; i < brolls.length; i++) {
+    const t = Number(brolls[i]);
+    if (Number.isFinite(t) && t > 0.35 && t < dur - 0.4) push(i === 0 ? "whoosh" : "tick", t, i === 0 ? 0.34 : 0.28);
   }
-  return cues.slice(0, 5);
+  return cues.slice(0, 8);
 }

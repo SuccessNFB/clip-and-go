@@ -261,6 +261,71 @@ function fontMeta(key) {
   return FONT_META[String(key || "")] || null;
 }
 
+/** Polices auto variées d'un clip à l'autre (titre, sous-titres, mots-clés). */
+const AUTO_TITLE_FONTS = ["display", "condensed", "editorial", "sans", "serif", "script"];
+const AUTO_CAPTION_FONTS = ["sans", "condensed", "display", "serif"];
+const AUTO_KEY_FONTS = ["editorial", "serif", "display", "condensed", "sans"];
+
+function hashText(text) {
+  let h = 0;
+  const s = String(text || "");
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 1000003;
+  return Math.abs(h);
+}
+
+/** Applique une typographie automatique variée : titre, sous-titres et mots-clés diffèrent. */
+function applyVariedTypography(tokens, idx, clip) {
+  const seed = (Math.abs(Math.trunc(Number(idx) || 0)) * 5 + hashText(`${clip.hook || ""} ${clip.title || ""}`)) % AUTO_TITLE_FONTS.length;
+  const titleKey = AUTO_TITLE_FONTS[seed];
+  const capCandidates = AUTO_CAPTION_FONTS.filter((k) => k !== titleKey);
+  const capKey = capCandidates[seed % capCandidates.length];
+  const keyCandidates = AUTO_KEY_FONTS.filter((k) => k !== titleKey);
+  const keyKey = keyCandidates[seed % keyCandidates.length];
+  const tMeta = fontMeta(titleKey) || FONT_META.display;
+  const cMeta = fontMeta(capKey) || FONT_META.sans;
+  const kMeta = fontMeta(keyKey) || FONT_META.editorial;
+  return {
+    ...tokens,
+    titleFamily: titleKey,
+    titleWeight: tMeta.weight,
+    titleUppercase: tMeta.uppercase,
+    titleTracking: tMeta.tracking,
+    titleScale: tMeta.scale,
+    capFont: capKey,
+    capWeight: cMeta.capWeight,
+    keyFont: keyKey,
+    keyWeight: kMeta.weight,
+    keyScale: 1.14,
+  };
+}
+
+/**
+ * Fin de parole sûre d'un clip : inclut la fin du dernier mot et une marge de silence
+ * (sans empiéter sur le mot suivant), pour qu'aucune phrase ne soit coupée avant sa fin.
+ */
+export function clipSpeechEnd(clip, sourceDuration = 0) {
+  const start = Number(clip?.startSec) || 0;
+  const baseEnd = Number(clip?.endSec) || start + 1;
+  const words = Array.isArray(clip?.words) ? clip.words.filter((w) => w && Number.isFinite(Number(w.s))) : [];
+  let lastWordEnd = baseEnd;
+  for (const w of words) {
+    const s = Number(w.s);
+    const e = Number(w.e);
+    if (s < baseEnd + 0.02 && e > start) lastWordEnd = Math.max(lastWordEnd, e);
+  }
+  // Marge après le dernier mot : 0,35 s minimum, jusqu'à 0,55 s si aucun mot ne suit.
+  let end = Math.max(baseEnd, Math.min(baseEnd + SPEECH_TAIL_SEC, Math.max(baseEnd + 0.38, lastWordEnd + 0.3)));
+  const nextStarts = words.map((w) => Number(w.s)).filter((s) => s > baseEnd + 0.01);
+  if (nextStarts.length) {
+    const nextStart = Math.min(...nextStarts);
+    const capped = Math.min(end, Math.max(baseEnd, nextStart - 0.05));
+    end = capped < baseEnd + 0.12 ? Math.min(baseEnd + 0.12, nextStart - 0.02) : capped;
+  }
+  const dur = Number(sourceDuration) || 0;
+  if (dur > 0) end = Math.min(dur, Math.max(baseEnd, end));
+  return { start, end: Math.max(baseEnd, end) };
+}
+
 // Couleur de texte lisible sur chaque accent (badges, pastilles du filigrane).
 const ON_ACCENT = {
   neon: "#08090c",
@@ -691,6 +756,34 @@ export function pickRotating(list, idx) {
   return arr[Math.abs(n) % arr.length];
 }
 
+// Groupes sémantiques pour rapprocher un nom de B-roll du vocabulaire du clip.
+const SEMANTIC_GROUPS = [
+  ["argent", "money", "finance", "banque", "bank", "cash", "billet", "euro", "dollar", "crypto", "bourse", "invest", "investir", "salaire", "paye"],
+  ["business", "bureau", "office", "entreprise", "startup", "reunion", "meeting", "travail", "work", "laptop", "ordi", "ordinateur", "client", "vente", "sales", "marketing", "equipe", "team"],
+  ["sport", "gym", "muscu", "musculation", "fitness", "running", "course", "foot", "football", "basket", "boxe", "training", "entrainement", "workout", "stade", "salle"],
+  ["voyage", "travel", "plage", "beach", "mer", "avion", "plane", "aeroport", "ville", "city", "road", "route", "montagne", "nature", "paysage", "hotel"],
+  ["cuisine", "food", "resto", "restaurant", "manger", "repas", "plat", "cafe", "coffee", "petitdejeuner", "chef", "gastronomie"],
+  ["maison", "home", "salon", "chambre", "cuisine", "appartement", "interieur", "deco", "canape", "maison"],
+  ["motivation", "inspiration", "inspirant", "mindset", "depassement", "effort", "discipline", "objectif", "reve", "ambition", "reussite", "success", "victoire", "win"],
+  ["coaching", "coach", "podcast", "micro", "studio", "interview", "talk", "conseil", "formation", "mentor", "accompagnement", "expert", "debrief", "scene"],
+  ["materiel", "setup", "camera", "micro", "laptop", "telephone", "phone", "smartphone", "tech", "ordinateur", "ecran", "screen", "clavier", "bureau"],
+  ["calme", "zen", "nature", "foret", "arbre", "soleil", "sun", "matin", "morning", "lofi", "chill", "detente", "respiration", "meditation"],
+  ["fete", "soiree", "party", "club", "danse", "dance", "concert", "amis", "friends", "verre", "musique", "music", "dj"],
+  ["humour", "rire", "funny", "drole", "blague", "meme", "sourire", "smile", "comedy"],
+  ["emotion", "piano", "triste", "larme", "espoir", "hope", "coeur", "heart", "famille", "family", "enfant", "child", "histoire", "story"],
+  ["sante", "medecin", "docteur", "hopital", "pharmacie", "corps", "sommeil", "sleep", "mental", "stress", "energie", "vitamine"],
+  ["beaute", "mode", "fashion", "maquillage", "makeup", "cheveux", "vetement", "style", "skincare", "parfum", "miroir"],
+  ["technologie", "ia", "ai", "robot", "code", "coding", "internet", "application", "appli", "digital", "innovation", "data"],
+];
+
+function conceptOf(token) {
+  const t = String(token || "");
+  for (let i = 0; i < SEMANTIC_GROUPS.length; i++) {
+    if (SEMANTIC_GROUPS[i].includes(t)) return `g:${i}`;
+  }
+  return `t:${t}`;
+}
+
 const BROLL_STOP = new Set([
   "video", "videos", "broll", "roll", "clip", "clips", "final", "export", "render", "img", "image", "photo",
   "movie", "file", "fichier", "sequence", "scene", "plan", "shot", "footage", "stock", "media", "mov", "mp4",
@@ -719,11 +812,19 @@ function clipTextTokens(text) {
 
 function brollScore(file, clipTokens) {
   const nameTokens = brollNameTokens(file.name || file.path);
+  const clipConcepts = new Set(clipTokens.map(conceptOf));
   let score = 0;
   for (const nt of nameTokens) {
+    if (clipTokens.includes(nt)) {
+      score += 2;
+      continue;
+    }
+    if (clipConcepts.has(conceptOf(nt))) {
+      score += 2;
+      continue;
+    }
     for (const ct of clipTokens) {
-      if (nt === ct) score += 2;
-      else if (nt.length >= 5 && ct.length >= 5 && (nt.startsWith(ct) || ct.startsWith(nt))) score += 1;
+      if (nt.length >= 5 && ct.length >= 5 && (nt.startsWith(ct) || ct.startsWith(nt))) score += 1;
     }
   }
   return score;
@@ -738,7 +839,8 @@ export function rankBrollFiles(clipText, files) {
   if (!tokens.length) return [];
   return (files || [])
     .map((file) => ({ file, score: brollScore(file, tokens) }))
-    .filter((x) => x.score > 0)
+    // Pertinence stricte : au moins un mot-clé exact (ou synonyme) commun, pas un simple préfixe.
+    .filter((x) => x.score >= 2)
     .sort((a, b) => b.score - a.score || String(a.file.name || "").localeCompare(String(b.file.name || "")));
 }
 
@@ -757,11 +859,12 @@ export function rankBrollFiles(clipText, files) {
 export function buildBrollContext({ clipText = "", words = [], styleProfile = null, maxBrollLen = null } = {}) {
   const pacing = referencePacing(styleProfile);
   const shotLen = Number(styleProfile?.shotLengthSec);
+  // B-rolls longs et lisibles : 2,4 à 6 s (4,2 s par défaut). Un plan court ne sert plus de B-roll.
   const len = maxBrollLen != null
-    ? Number(maxBrollLen)
+    ? Math.max(2.4, Math.min(6, Number(maxBrollLen) || 4.2))
     : Number.isFinite(shotLen) && shotLen > 0
-      ? Math.max(1.1, Math.min(2.6, shotLen))
-      : 1.9;
+      ? Math.max(2.6, Math.min(5.6, shotLen))
+      : 4.2;
   return {
     relevantOnly: true,
     clipText,
@@ -776,7 +879,7 @@ export function buildBrollContext({ clipText = "", words = [], styleProfile = nu
 }
 
 export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
-  const files = (brollFiles || []).filter((b) => b && b.path && Number(b.meta?.duration || 0) >= 0.8);
+  const files = (brollFiles || []).filter((b) => b && b.path && Number(b.meta?.duration || 0) >= 2.4);
   if (!files.length || !Number.isFinite(duration) || duration < 10) return [];
   const base = Math.max(0, Number(clipIdx) || 0);
 
@@ -785,8 +888,14 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
     if (!clipTokens.length) return [];
     const ranked = files
       .map((file) => ({ file, score: brollScore(file, clipTokens) }))
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score || String(a.file.name || "").localeCompare(String(b.file.name || "")));
+      // Aucun B-roll hors sujet : un vrai mot-clé (ou synonyme) commun est obligatoire.
+      .filter((x) => x.score >= 2)
+      .sort(
+        (a, b) =>
+          b.score - a.score ||
+          Number(b.file.meta?.duration || 0) - Number(a.file.meta?.duration || 0) ||
+          String(a.file.name || "").localeCompare(String(b.file.name || "")),
+      );
     if (!ranked.length) return [];
     const words = Array.isArray(context.words) ? context.words : [];
     const pacing = referencePacing({
@@ -807,34 +916,37 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
         if (top.length >= Math.min(ranked.length, 3)) break;
       }
     }
-    const maxLen = Math.max(1.2, Math.min(2.6, Number(context.maxBrollLen) || 1.9));
+    const minLen = 2.4;
+    const maxLen = Math.max(minLen, Math.min(6, Number(context.maxBrollLen) || 4.2));
     let slots;
     if (hasRhythm) {
-      // Cadence apprise : la 1re coupe donne le premier B-roll, cutsPerMin donne l'espacement
-      // et le nombre de coupes (borné par la densité de texte et la durée du clip).
-      const maxSlots = Math.max(1, Math.min(4, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls) || pacing.maxBrolls));
+      // Cadence apprise : la 1re coupe donne le premier B-roll. Les plans restent longs
+      // (2,4 s minimum, 4 à 6 s en général) pour être lisibles et pertinents.
+      const maxSlots = Math.max(1, Math.min(duration >= 42 ? 3 : 2, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls) || pacing.maxBrolls));
       const interval = pacing.cutIntervalSec || 2.5;
-      const firstAnchor = pacing.firstCutSec && pacing.firstCutSec < duration - 2.4
-        ? pacing.firstCutSec
-        : Math.max(0.8, Math.min(duration * 0.22, interval));
-      const cadenceCount = Math.ceil(Math.max(1, duration - 2.4 - firstAnchor) / Math.max(interval * 2, 4.5)) + 1;
+      const firstAnchor = pacing.firstCutSec && pacing.firstCutSec < duration - 3.2
+        ? Math.max(0.8, pacing.firstCutSec)
+        : Math.max(0.9, Math.min(duration * 0.2, interval));
+      const cadenceCount = Math.ceil(Math.max(1, duration - 3 - firstAnchor) / Math.max(maxLen + 2.5, interval * 2, 6)) + 1;
       const count = Math.max(1, Math.min(maxSlots, top.length, cadenceCount));
-      const span = Math.max(0, duration - 2.4 - firstAnchor);
+      const span = Math.max(0, duration - 3 - firstAnchor);
       slots = Array.from({ length: count }, (_, k) => {
         const at = count === 1 ? firstAnchor : firstAnchor + (span * k) / (count - 1);
-        const len = Math.min(maxLen, Math.max(1.2, maxLen * (k % 2 ? 0.9 : 1)));
+        const len = Math.min(maxLen, Math.max(minLen, maxLen * (k % 2 ? 0.88 : 1)));
         return { at, len };
       });
     } else {
-      const maxSlots = Math.max(1, Math.min(3, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls || 2) || 2));
-      const defaultSlots = duration >= 24 ? [{ frac: 0.22, len: 1.8 }, { frac: 0.6, len: 1.6 }] : [{ frac: 0.22, len: 1.7 }];
-      if (maxSlots >= 3 && duration >= 24) defaultSlots.push({ frac: 0.82, len: 1.5 });
+      const maxSlots = Math.max(1, Math.min(duration >= 42 ? 3 : 2, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls || 2) || 2));
+      const defaultSlots = duration >= 26
+        ? [{ frac: 0.16, len: 4.4 }, { frac: 0.58, len: 4.0 }]
+        : [{ frac: 0.18, len: 3.6 }];
+      if (maxSlots >= 3 && duration >= 42) defaultSlots.push({ frac: 0.8, len: 3.4 });
       slots = defaultSlots.map((s) => ({
-        at: Math.min(duration - 2.4, duration * s.frac),
-        len: Math.min(maxLen, s.len),
+        at: Math.min(duration - 3, duration * s.frac),
+        len: Math.max(minLen, Math.min(maxLen, s.len)),
       }));
     }
-    const poolCount = Math.max(1, Math.min(hasRhythm ? slots.length : Math.min(3, top.length), top.length));
+    const poolCount = Math.max(1, Math.min(slots.length, top.length));
     const pool = [];
     for (let i = 0; i < poolCount; i++) pool.push(top[(base + i) % top.length].file);
     const out = [];
@@ -843,10 +955,10 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
       const file = pool[k];
       if (used.has(file.path)) continue;
       const bDur = Number(file.meta?.duration || 0);
-      const len = Math.max(0.9, Math.min(slots[k].len, maxLen, duration - 2.4, bDur - 0.1));
-      if (len < 0.9) continue;
+      const len = Math.max(minLen, Math.min(slots[k].len, maxLen, duration - 2.4, bDur - 0.1));
+      if (len < minLen || bDur < minLen + 0.05) continue;
       let at = slots[k].at;
-      const minAt = out.length ? out[out.length - 1].at + out[out.length - 1].len + 0.35 : 0.4;
+      const minAt = out.length ? out[out.length - 1].at + out[out.length - 1].len + 0.5 : 0.4;
       // Aligne la coupe sur le début d'un mot proche pour éviter de trancher une phrase.
       const wanted = words.filter((w) => w && Number.isFinite(w.s));
       if (wanted.length) {
@@ -854,7 +966,7 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
         for (const w of wanted) {
           if (w.s < Math.max(0.5, minAt) || w.s + len > duration - 0.8) continue;
           const d = Math.abs(w.s - at);
-          if (d <= 1.4 && (!best || d < best.d)) best = { w, d };
+          if (d <= 1.6 && (!best || d < best.d)) best = { w, d };
         }
         if (best) at = best.w.s;
       }
@@ -878,7 +990,7 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
     return out;
   }
 
-  const slots = duration >= 26 ? [{ frac: 0.18, len: 2.2 }, { frac: 0.62, len: 2 }] : [{ frac: 0.18, len: 2.2 }];
+  const slots = duration >= 26 ? [{ frac: 0.18, len: 4.2 }, { frac: 0.6, len: 3.8 }] : [{ frac: 0.18, len: 3.6 }];
   const out = [];
   // Indice de pool basé sur 2 emplacements par clip (et non sur les emplacements du clip courant),
   // pour qu'un clip court après un clip long ne reprenne pas le 2e B-roll du clip précédent.
@@ -919,7 +1031,7 @@ export async function joinCtaToBase({ base, cta, ctaMeta, workDir, idx, log = ()
   const ctaBase = path.join(workDir, `cta-base-${idx}.mp4`);
   await prepareBaseClip({ source: cta, meta: ctaMeta, start: 0, end: ctaDur, out: ctaBase, ensureAudio: true, log, scale });
   const out = path.join(workDir, `base-cta-${idx}.mp4`);
-  const fade = Math.min(0.3, Math.max(0.15, Math.round(ctaDur * 0.12 * 100) / 100));
+  const fade = Math.min(0.2, Math.max(0.12, Math.round(ctaDur * 0.08 * 100) / 100));
   const offset = Math.max(0, baseDur - fade);
   const total = Math.max(baseDur + 0.1, baseDur + ctaDur - fade);
   const filter =
@@ -1283,7 +1395,12 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
   const titleCardCss = tok.titleCard
     ? `#titleCard{display:inline-block;padding:${titlePad};border-radius:${titleRadius}px;background:${tok.titleCard};${tok.titleCardBorder ? `border:${tok.titleCardBorder};` : ""}box-shadow:${tok.titleCardShadow ?? "0 16px 0 rgba(0,0,0,.28)"};transform:rotate(${titleRotate}deg);}`
     : `#titleCard{display:inline-block;padding:0 12px;${titleRotate ? `transform:rotate(${titleRotate}deg);` : ""}}`;
+  const keyMeta = fontMeta(tok.keyFont) || titleMeta || FONT_META.editorial;
+  const keyFamily = keyMeta.stack;
+  const keyWeight = tok.keyWeight ?? keyMeta.weight;
+  const keyScale = tok.keyScale ?? 1.14;
   const titleInnerCss = `#titleInner{font-family:${titleFamily};font-weight:${titleWeight};font-size:${titleSize}px;line-height:.98;text-align:center;color:${tok.titleText};letter-spacing:${titleTracking}px;${titleUpper}${titleShadowCss}${titleSkewCss}}`;
+  const hookFlashCss = `#hookFlash{position:absolute;top:0;left:0;right:0;height:18px;background:${tok.hl};z-index:40;transform-origin:left center;pointer-events:none;opacity:0;box-shadow:0 0 42px ${tok.hl};}`;
   const barW = tok.barW ?? (sid === "street" ? 232 : 152);
   const barH = tok.barH ?? (sid === "street" ? 16 : 12);
   const barCss = tok.bar
@@ -1308,7 +1425,7 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
     groups,
     titleFont: title.fontSize,
     capScale: tok.capScale ?? 1,
-    titleIn: tok.titleInSec ?? 0.42,
+    titleIn: Math.min(0.3, tok.titleInSec ?? 0.3),
     decorFactor: tok.decorFactor ?? 1,
     textDensity: tok.textDensity ?? "medium",
     cutIntervalSec: tok.cutIntervalSec ?? 0,
@@ -1335,18 +1452,20 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
 html,body{margin:0;padding:0;width:1080px;height:1920px;overflow:hidden;background:#000;}
 #cdg-root{position:relative;width:1080px;height:1920px;overflow:hidden;background:#000;font-family:'Inter',sans-serif;}
 .clip{position:absolute;top:0;left:0;width:1080px;height:1920px;}
-#bgvideo{object-fit:cover;z-index:0;}
+#bgvideo{object-fit:cover;z-index:0;transform-origin:50% 46%;will-change:transform;}
+${hookFlashCss}
 #shade{z-index:1;pointer-events:none;background:linear-gradient(180deg, rgba(0,0,0,${tok.shadeTop}) 0%, rgba(0,0,0,0) 24%, rgba(0,0,0,0) 54%, rgba(0,0,0,${tok.shadeBottom}) 100%);}
 #ui{z-index:2;pointer-events:none;}
 #titleWrap{position:absolute;top:${titleTop}px;left:54px;right:54px;display:flex;justify-content:center;z-index:30;opacity:0;transform-origin:50% 50%;}
 ${titleCardCss}
 ${titleInnerCss}
 #titleInner .tl{display:block;}
-#titleInner .hl{color:${tok.hl};}
+#titleInner .hl{color:${tok.hl};font-family:${keyFamily};font-weight:${keyWeight};font-size:${keyScale}em;}
 ${barCss}
 #capWrap{position:absolute;left:0;right:0;bottom:${captionsBottom}px;display:flex;justify-content:center;padding:0 40px;z-index:35;opacity:0;}
 #capBox{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;${capBoxFontCss}font-size:84px;line-height:1.02;text-align:center;${capMeta.uppercase ? "text-transform:uppercase;" : ""}max-width:1000px;${capCardCss}}
 #capBox .w{display:inline-block;color:${capInk};${capStrokeCss}${capTextShadowCss}padding:4px 10px 8px;margin:2px 3px;transform-origin:50% 60%;will-change:transform;border-radius:${capWordRadius}px;}
+#capBox .w.key{font-family:${keyFamily};font-weight:${keyWeight};color:${tok.hl};font-size:1.07em;}
 #capBox .w.on{background:${tok.activeBg};color:${tok.activeText};-webkit-text-stroke:0px transparent;text-shadow:none;box-shadow:${tok.capActiveShadow === "none" ? "none" : (tok.capActiveShadow ?? "0 10px 0 rgba(0,0,0,.3)")};padding:4px 18px 8px;}
 #safe{display:none;}
 ${deco ? deco.css : ""}
@@ -1356,6 +1475,7 @@ ${deco ? deco.css : ""}
 <div id="cdg-root" data-composition-id="clip" data-start="0" data-duration="${D}" data-width="1080" data-height="1920" data-fps="30" data-root="true">
   <video id="bgvideo" class="clip" src="assets/base.mp4" playsinline data-start="0" data-duration="${D}" data-track-index="0" data-has-audio="true" data-volume="1"></video>
   <div id="shade" class="clip" data-start="0" data-duration="${D}" data-track-index="1"></div>
+  <div id="hookFlash"></div>
   <div id="ui" class="clip" data-start="0" data-duration="${D}" data-track-index="2">
     ${deco ? deco.html : ""}
     ${showTitle ? `<div id="titleWrap"><div id="titleCard"><div id="titleInner">${title.html}</div><div id="titleBar"></div></div></div>` : ""}
@@ -1371,12 +1491,16 @@ window.__timelines = window.__timelines || {};
   var titleWrap = document.getElementById("titleWrap");
   var capWrap = document.getElementById("capWrap");
   var capBox = document.getElementById("capBox");
+  var hookFlash = document.getElementById("hookFlash");
+  var bgVideo = document.getElementById("bgvideo");
   var currentGroup = -2;
   var wordEls = [];
   var decoEls = [].slice.call(document.querySelectorAll("[data-in]"));
+  var KEY_RE = /[0-9]|^(?:jamais|toujours|secret|argent|erreur|peur|r[eê]ve|libert[eé]|million|milliard|gratuit|rapide|facile|meilleur|pire|vrai|v[eé]rit[eé]|stop|maintenant|aujourd'hui|why|how|never|always|money|secret|free|best|worst)$/i;
 
   function clamp01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
   function easeOut(x) { x = clamp01(x); return 1 - Math.pow(1 - x, 3); }
+  function easeOutBack(x) { x = clamp01(x); var c1 = 1.70158; var c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); }
 
   function setGroup(gi) {
     if (gi === currentGroup) return;
@@ -1391,7 +1515,11 @@ window.__timelines = window.__timelines || {};
     capBox.style.fontSize = Math.round(fs * (DATA.capScale || 1)) + "px";
     for (var i = 0; i < g.words.length; i++) {
       var el = document.createElement("span");
-      el.className = "w";
+      var rawWord = String(g.words[i].t || "");
+      var cleanWord = rawWord.replace(/^[^0-9A-Za-zÀ-ÿ]+|[^0-9A-Za-zÀ-ÿ]+$/g, "");
+      var isKey = KEY_RE.test(cleanWord) || cleanWord.length >= 9;
+      el.className = isKey ? "w key" : "w";
+      el.setAttribute("data-key", isKey ? "1" : "0");
       el.textContent = g.words[i].t;
       capBox.appendChild(el);
       wordEls.push(el);
@@ -1407,11 +1535,22 @@ window.__timelines = window.__timelines || {};
       var dd = (parseFloat(de.getAttribute("data-in")) || 0) * decorFactor;
       de.style.setProperty("--e", easeOut(clamp01((t - dd) / decorDur)).toFixed(3));
     }
+    if (hookFlash) {
+      var fp = clamp01(t / 0.48);
+      hookFlash.style.opacity = String(t < 0.5 ? 0.95 : 0);
+      hookFlash.style.transform = "scaleX(" + (1 - easeOut(fp)).toFixed(3) + ")";
+    }
+    if (bgVideo) {
+      var zp = easeOut(clamp01(t / 0.9));
+      bgVideo.style.transform = "scale(" + (1.07 - 0.07 * zp).toFixed(4) + ")";
+    }
     if (TITLE_ON && titleWrap) {
-      var titleIn = Math.max(0.22, Number(DATA.titleIn) || 0.42);
-      var e = easeOut(clamp01(t / titleIn));
-      titleWrap.style.opacity = String(clamp01(t / (titleIn * 0.57)));
-      titleWrap.style.transform = "translateY(" + ((1 - e) * -38).toFixed(2) + "px) scale(" + (1.1 - 0.1 * e).toFixed(4) + ")";
+      var titleIn = Math.max(0.16, Math.min(0.32, Number(DATA.titleIn) || 0.3));
+      var e = easeOutBack(clamp01(t / (titleIn + 0.12)));
+      titleWrap.style.opacity = String(clamp01(t / 0.12));
+      titleWrap.style.transform =
+        "translateY(" + ((1 - e) * -42).toFixed(2) + "px) scale(" + (1.22 - 0.22 * e).toFixed(4) + ")" +
+        (t < titleIn ? " rotate(" + ((1 - e) * -2.4).toFixed(2) + "deg)" : "");
     }
     if (CAPS_ON && capWrap && capBox) {
       var gi = -1;
@@ -1433,10 +1572,10 @@ window.__timelines = window.__timelines || {};
           if (k === active) {
             var dur = Math.max(0.14, w.e - w.s);
             var pr = clamp01((t - w.s) / dur);
-            el.className = "w on";
-            el.style.transform = "scale(" + (1.08 - 0.06 * pr).toFixed(4) + ")";
+            el.className = el.getAttribute("data-key") === "1" ? "w key on" : "w on";
+            el.style.transform = "scale(" + (1.1 - 0.07 * pr).toFixed(4) + ")";
           } else {
-            el.className = "w";
+            el.className = el.getAttribute("data-key") === "1" ? "w key" : "w";
             el.style.transform = "scale(1)";
           }
         }
@@ -1613,6 +1752,8 @@ async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => 
   log(`suréchantillonnage ${OUT_W}×${OUT_H} (lanczos) ok`);
 }
 
+export const SPEECH_TAIL_SEC = 0.55;
+
 // ---------------------------------------------------------------------------
 // Orchestration d'un clip
 // ---------------------------------------------------------------------------
@@ -1621,10 +1762,14 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   // Plus de style préfait : le montage est toujours sobre ("ref"), teinté par la vidéo de référence,
   // la palette de marque et la typographie choisie (Anton, Bebas, Playfair, DM Serif, Caveat, Inter).
   const effectiveStyle = "ref";
-  const tok = resolveReferenceTokens(styleProfile, brand, typography || brand?.typography || null);
+  const explicitType = typography || brand?.typography || brand?.font || null;
+  let tok = resolveReferenceTokens(styleProfile, brand, explicitType);
+  if (!explicitType) tok = applyVariedTypography(tok, typeSeed, clip);
   const idx = clip.idx;
-  const start = Number(clip.startSec);
-  const end = Number(clip.endSec);
+  const typeSeed = clip.typographySeed ?? idx;
+  const timed = clipSpeechEnd(clip, meta?.duration || 0);
+  const start = timed.start;
+  const end = timed.end;
   const speechDuration = Math.max(1, end - start);
   const base = path.join(workDir, `base-${idx}.mp4`);
   const finalOut = path.join(workDir, `clip-${idx}.mp4`);

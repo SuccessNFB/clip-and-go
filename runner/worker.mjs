@@ -16,6 +16,7 @@ import {
   buildBrollContext,
   buildBrollWindows,
   buildUtterances,
+  clipSpeechEnd,
   pickRotating,
   probe,
   renderClip,
@@ -45,10 +46,12 @@ import {
   clipTextWithWords,
   initCampaignCheckpoint,
   loadMusicItems,
+  pickMusicForClip,
   planFastAssetSelection,
   resolveFastAssets,
   probeCampaignAssets,
 } from "./lib/pipeline.mjs";
+import { analyzeAudioMedia, analyzeVideoMedia } from "./lib/mediaAnalysis.mjs";
 import { fetchDriveDirect, isTemporaryDriveError } from "./lib/drive.mjs";
 import { analyzeReferenceUrl, mergeReferenceProfiles } from "./lib/reference.mjs";
 import {
@@ -838,8 +841,9 @@ async function materializeCampaignFiles(campaign, campDir, { skipVideo = false, 
     // Tous les fichiers du Drive sont reliés à la campagne : les vidéos sont téléchargées une
     // par une juste avant leur traitement (pas de copie de dizaines de Go au démarrage) ;
     // musiques, logo et autres assets sont prêts tout de suite.
+    // Tous les audios du projet sont matérialisés : la musique est choisie par clip selon son humeur.
     const eager = eagerNames
-      ? eagerNames.has(f.name) || f.kind === "image"
+      ? eagerNames.has(f.name) || f.kind === "image" || f.kind === "audio"
       : f.kind !== "video";
     if (!eager) {
       // Musique ou document hors brief : relié à la campagne mais inutile au rendu, pas téléchargé.
@@ -1436,7 +1440,8 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     talksByName,
     brief,
     campDir,
-    maxBroll: 8,
+    audioNames: sets.audios.map((f) => f.name),
+    maxBroll: 12,
     maxCta: 2,
   });
   const ensureRawAsset = async (name) => {
@@ -1450,40 +1455,90 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     hasRaw: (name) => wordIndex.has(name),
     probe,
     maxCta: 2,
-    maxMusic: 2,
-    maxBroll: 8,
+    maxMusic: 8,
+    maxBroll: 12,
     onError: (label, name, e) => log(`${label} ${name} ignoré : ${e.message}`),
   });
-  log(`assets choisis : ${ctaAssets.length} CTA, ${musicItems.length} musique(s), ${brollAssets.length} B-roll(s) pertinent(s) / ${sets.brolls.length}`);
+  // Lecture réelle des médias avant usage : chaque B-roll, CTA et musique candidat est analysé
+  // localement (images, mouvement, luminosité, audio). Un média noir, illisible ou muet est écarté.
+  await progress(id, "analyzing", 46, "Analyse des B-rolls, CTA et musiques avant usage", 1500).catch(() => {});
+  const assetAnalysis = {};
+  const usableCta = [];
+  const usableBroll = [];
+  const usableMusic = [];
+  for (const cta of ctaAssets) {
+    const analysis = await analyzeVideoMedia({ file: cta.path, meta: cta.meta, workDir: dir, name: cta.name }).catch(() => null);
+    if (analysis) assetAnalysis[`cta:${cta.name}`] = analysis;
+    if (analysis?.playable && !analysis.blank) {
+      usableCta.push({ ...cta, analysis });
+      log(`analyse CTA ${cta.name} : ${analysis.note}`);
+    } else {
+      log(`CTA ${cta.name} écarté (${analysis?.reason || analysis?.note || "analyse impossible"})`);
+    }
+  }
+  for (const b of brollAssets) {
+    const analysis = await analyzeVideoMedia({ file: b.path, meta: b.meta, workDir: dir, name: b.name }).catch(() => null);
+    if (analysis) assetAnalysis[`broll:${b.name}`] = analysis;
+    if (analysis?.playable && !analysis.blank) {
+      usableBroll.push({ ...b, analysis });
+      log(`analyse B-roll ${b.name} : ${analysis.note}`);
+    } else {
+      log(`B-roll ${b.name} écarté (${analysis?.reason || analysis?.note || "analyse impossible"})`);
+    }
+  }
+  for (const m of musicItems) {
+    const analysis = await analyzeAudioMedia({ file: m.path, workDir: dir, name: m.name }).catch(() => null);
+    if (analysis) assetAnalysis[`music:${m.name}`] = analysis;
+    if (analysis?.playable) {
+      usableMusic.push({ ...m, analysis });
+      log(`analyse musique ${m.name} : ${analysis.note}`);
+    } else {
+      log(`musique ${m.name} écartée (${analysis?.reason || analysis?.note || "analyse impossible"})`);
+    }
+  }
+  const ctaForRender = usableCta;
+  const brollForRender = usableBroll;
+  const musicForRender = usableMusic;
+  log(
+    `assets analysés et retenus : ${ctaForRender.length}/${ctaAssets.length} CTA, ${musicForRender.length}/${musicItems.length} musique(s), ${brollForRender.length}/${brollAssets.length} B-roll(s) pertinent(s) / ${sets.brolls.length}`,
+  );
   const sfxBank = brief.sfx ? await buildSfxBank(dir, (m) => log(m)) : {};
 
   // 6. Rendu parallèle des clips (4K 2160×3840, CTA intégré avant l'habillage, B-roll pertinents, ducking).
   const rendered = [];
   let renderedCount = 0;
   const renderStart = Date.now();
+  const usedMusicNames = new Set();
   await mapLimit(selected, clipConcurrency, async (clip, i) => {
     const clipIdx = idxOffset + i;
     const talk = talksByName.get(clip.sourceName);
     if (!talk) return;
-    const dur = Math.max(1, Number(clip.endSec) - Number(clip.startSec));
-    const musicForClip = musicItems.length ? pickRotating(musicItems, clipIdx) : null;
-    const ctaForClip = ctaAssets.length ? pickRotating(ctaAssets, clipIdx) : null;
-    const keywordAt = keywordCueAt(talk.words, Number(clip.startSec), Number(clip.endSec));
+    const speech = clipSpeechEnd({ ...clip, words: talk.words }, Number(talk.meta.duration) || 0);
+    const speechStart = speech.start;
+    const speechEnd = speech.end;
+    const dur = Math.max(1, speechEnd - speechStart);
+    const clipTextForMusic = clipTextWithWords(clip, talk);
+    const musicForClip = musicForRender.length
+      ? pickMusicForClip(clipTextForMusic, musicForRender, { idx: clipIdx, brand: brief.brandKit, used: usedMusicNames })
+      : null;
+    if (musicForClip) usedMusicNames.add(musicForClip.name);
+    const ctaForClip = ctaForRender.length ? pickRotating(ctaForRender, clipIdx) : null;
+    const keywordAt = keywordCueAt(talk.words, speechStart, speechEnd);
     // Mêmes fenêtres B-roll que renderClip : sert à caler les ticks SFX sur les coupes réelles.
     const relWords = (talk.words || [])
-      .filter((w) => w && w.e > Number(clip.startSec) + 0.02 && w.s < Number(clip.endSec) - 0.02)
+      .filter((w) => w && w.e > speechStart + 0.02 && w.s < speechEnd - 0.02)
       .map((w) => ({
         w: String(w.w || "").trim(),
-        s: round2(Math.max(0, w.s - Number(clip.startSec))),
-        e: round2(Math.min(dur, w.e - Number(clip.startSec))),
+        s: round2(Math.max(0, w.s - speechStart)),
+        e: round2(Math.min(dur, w.e - speechStart)),
       }))
       .filter((w) => w.w && w.e > w.s);
     const brollWindows = buildBrollWindows(
       dur,
       clipIdx,
-      brollAssets,
+      brollForRender,
       buildBrollContext({
-        clipText: clipTextWithWords(clip, talk),
+        clipText: clipTextForMusic,
         words: relWords,
         styleProfile,
       }),
@@ -1502,7 +1557,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
           ? sfxCuesForClip(sfxBank, dur, {
               keywordAt,
               brollAt: brollWindows.map((w) => w.at),
-              ctaAt: ctaForClip ? dur - 0.32 : undefined,
+              ctaAt: ctaForClip ? Math.max(0.6, dur - 0.08) : undefined,
             })
           : [],
       };
@@ -1520,7 +1575,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         logoDataUrl: null,
         brand: brief.brandKit || null,
         typography: brief.typography || null,
-        mix: { broll: brollAssets, cta: ctaForClip },
+        mix: { broll: brollForRender, cta: ctaForClip },
         log: (m) => log(`clip ${clipIdx + 1}: ${m}`),
       });
       rendered.push({
@@ -1544,8 +1599,8 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       });
       log(
         `clip ${clipIdx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo` +
-          `${musicForClip ? `, musique ${musicForClip.name}` : ""}${brief.sfx && audioMix.sfx.length ? ", SFX" : ""}` +
-          `${res.broll ? `, ${res.broll} B-roll pertinent(s)` : ""}${res.cta && ctaForClip ? `, CTA ${ctaForClip.name}` : ""})`,
+          `${musicForClip ? `, musique ${musicForClip.name}` : ""}${brief.sfx && audioMix.sfx.length ? `, ${audioMix.sfx.length} SFX` : ""}` +
+          `${res.broll ? `, ${res.broll} B-roll pertinent(s) de ${Math.min(4, res.broll * 4)} s` : ""}${res.cta && ctaForClip ? `, CTA ${ctaForClip.name}` : ""})`,
       );
     } catch (e) {
       lastError = e;
@@ -1616,8 +1671,23 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
           textDensity: styleProfile.textDensity,
         }
       : null,
-    music: musicItems.length ? musicItems.map((m) => `raw/${path.basename(m.path)}`).join(", ") : null,
-    musics: musicItems.map((m) => path.basename(m.path)),
+    music: musicForRender.length ? musicForRender.map((m) => `raw/${path.basename(m.path)}`).join(", ") : null,
+    musics: musicForRender.map((m) => path.basename(m.path)),
+    mediaAnalysis: Object.fromEntries(
+      Object.entries(assetAnalysis).map(([k, a]) => [
+        k,
+        {
+          playable: a.playable !== false,
+          blank: a.blank === true,
+          durationSec: a.durationSec,
+          note: a.note || a.reason || "",
+          brightness: a.brightness ?? null,
+          motion: a.motion ?? null,
+          energy: a.energy ?? null,
+          loudnessDb: a.loudnessDb ?? null,
+        },
+      ]),
+    ),
     sfx: Object.values(sfxBank).filter(Boolean).map((s) => `${s.source}:${s.kind}`),
     sfxCredits: [],
     cutSilences: { applied: anyCut, method: "video-use (silences >= 0,55 s + mots parasites)" },
@@ -1630,10 +1700,10 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     quality: { minScore: qualityEmpty?.minScore || Number(project.options?.qualityMin) || 0, retained: finalTotal, filteredRaws: qualityEmpty?.raws || 0 },
     inventory,
     mixing: {
-      broll: brollAssets.map((b) => b.name),
-      ctas: ctaAssets.map((c) => c.name),
-      cta: ctaAssets[0]?.name || null,
-      musics: musicItems.map((m) => m.name),
+      broll: brollForRender.map((b) => b.name),
+      ctas: ctaForRender.map((c) => c.name),
+      cta: ctaForRender[0]?.name || null,
+      musics: musicForRender.map((m) => m.name),
       byClip: clipMetas.map((c) => ({
         idx: c.idx,
         cta: c.ctaName || null,
@@ -1745,12 +1815,15 @@ async function processCampaignJob(project) {
     for (const n of campaignMusicNames(brief)) eagerNames.add(n);
     if (brief.logo) eagerNames.add(brief.logo);
     const remoteVideos = [];
-    await materializeCampaignFiles(campaign, campDir, {
+    const campFiles = await materializeCampaignFiles(campaign, campDir, {
       skipVideo: Boolean(linkedUrl),
       skipNames: linkedUrl ? null : doneSet,
       remoteVideos,
       eagerNames,
     });
+    const allAudioNames = (Array.isArray(campFiles) ? campFiles : [])
+      .filter((f) => f && f.folder === "raw" && f.kind === "audio" && f.name)
+      .map((f) => f.name);
     let rawVideos;
     if (linkedUrl) {
       await progress(id, "downloading", 6, "Téléchargement de la vidéo depuis le lien", 1800);
@@ -1785,11 +1858,23 @@ async function processCampaignJob(project) {
     // Seuls brief.music et brief.musics font foi : vider la musique dans l'interface l'enlève vraiment
     // (les rôles Drive mediaRoles ne réinjectent pas une musique non choisie).
     const styleProfile = brief.referenceStyle && typeof brief.referenceStyle === "object" ? brief.referenceStyle : null;
-    const musicNames = campaignMusicNames(brief);
-    const musicItems = loadMusicItems(musicNames, campDir, (name) =>
-      log(`musique d'ambiance « ${name} » introuvable dans raw/ → ignorée`),
+    // Toutes les musiques du projet (pas une seule imposée) : l'humeur de chaque clip choisit la sienne.
+    const musicNames = [...new Set([...campaignMusicNames(brief), ...allAudioNames])];
+    const rawMusicItems = loadMusicItems(musicNames, campDir, (name) =>
+      log(`musique « ${name} » introuvable dans raw/ → ignorée`),
     );
-    log(`musiques d'ambiance : ${musicItems.length ? musicItems.map((m) => m.name).join(", ") : "aucune (son tendance à ajouter dans TikTok)"}`);
+    const musicItems = [];
+    for (const m of rawMusicItems) {
+      const analysis = await analyzeAudioMedia({ file: m.path, workDir: dir, name: m.name }).catch(() => null);
+      if (!analysis) continue;
+      if (analysis.playable) {
+        musicItems.push({ ...m, analysis });
+        log(`analyse musique ${m.name} : ${analysis.note}`);
+      } else {
+        log(`musique ${m.name} écartée (${analysis.reason || analysis.note || "illisible"})`);
+      }
+    }
+    log(`musiques analysées : ${musicItems.length ? musicItems.map((m) => m.name).join(", ") : "aucune"}`);
     // Clip propre : aucun logo ni filigrane n'est incrusté (le logo du brief reste une image de marque du projet).
     const logoDataUrl = null;
     if (brief.logo) log(`logo « ${brief.logo} » conservé dans le projet, non incrusté (clips sans filigrane)`);
@@ -1911,14 +1996,21 @@ async function processCampaignJob(project) {
         continue;
       }
       if (role === "broll") {
-        if (meta.duration < 0.8) {
-          skippedRaw.push({ file: raw.name, reason: "B-roll trop court" });
-          inventory.push({ file: raw.name, role: "broll", use: "ignoré (trop court)", ...briefMeta });
+        if (meta.duration < 2.4) {
+          skippedRaw.push({ file: raw.name, reason: "B-roll trop court (minimum 2,4 s)" });
+          inventory.push({ file: raw.name, role: "broll", use: "ignoré (trop court, minimum 2,4 s)", ...briefMeta });
           continue;
         }
-        brollAssets.push({ name: raw.name, path: raw.path, meta });
-        inventory.push({ file: raw.name, role: "broll", use: "b-roll", ...briefMeta });
-        log(`raw/${raw.name} : B-roll (${fmtDur(meta.duration)}) — utilisé en coupes pendant la voix`);
+        const analysis = await analyzeVideoMedia({ file: raw.path, meta, workDir: dir, name: raw.name }).catch(() => null);
+        if (!analysis?.playable || analysis.blank) {
+          skippedRaw.push({ file: raw.name, reason: "B-roll noir ou illisible" });
+          inventory.push({ file: raw.name, role: "broll", use: "ignoré (noir ou illisible)", ...briefMeta });
+          log(`raw/${raw.name} : B-roll écarté (${analysis?.reason || analysis?.note || "analyse impossible"})`);
+          continue;
+        }
+        brollAssets.push({ name: raw.name, path: raw.path, meta, analysis });
+        inventory.push({ file: raw.name, role: "broll", use: `b-roll · ${analysis.note}`, ...briefMeta });
+        log(`raw/${raw.name} : B-roll (${fmtDur(meta.duration)}) analysé — ${analysis.note}`);
         continue;
       }
       if (role === "cta") {
@@ -1932,17 +2024,27 @@ async function processCampaignJob(project) {
           log(`raw/${raw.name} : CTA au-delà de 8 ignoré`);
           continue;
         }
-        ctaAssets.push({ name: raw.name, path: raw.path, meta });
-        inventory.push({ file: raw.name, role: "cta", use: "cta (rotation entre clips)", ...briefMeta });
+        const ctaAnalysis = await analyzeVideoMedia({ file: raw.path, meta, workDir: dir, name: raw.name }).catch(() => null);
+        if (ctaAnalysis?.playable && !ctaAnalysis.blank) {
+          ctaAssets.push({ name: raw.name, path: raw.path, meta, analysis: ctaAnalysis });
+          inventory.push({ file: raw.name, role: "cta", use: `cta (rotation entre clips) · ${ctaAnalysis.note}`, ...briefMeta });
+        } else {
+          inventory.push({ file: raw.name, role: "cta", use: "ignoré (noir ou illisible)", ...briefMeta });
+        }
         log(`raw/${raw.name} : CTA (${fmtDur(meta.duration)}) — pool de CTA, un CTA différent par clip`);
         continue;
       }
       if (!meta.hasAudio) {
         // Vidéo du Drive sans piste audio : ouverte et utilisée comme B-roll si elle est courte.
-        if (fromDrive && meta.duration >= 0.8 && meta.duration <= 300) {
-          brollAssets.push({ name: raw.name, path: raw.path, meta });
-          inventory.push({ file: raw.name, role: "broll", use: "b-roll (sans parole)", ...briefMeta, hasAudio: false });
-          log(`raw/${raw.name} : sans piste audio → B-roll (${fmtDur(meta.duration)})`);
+        if (fromDrive && meta.duration >= 2.4 && meta.duration <= 300) {
+          const analysis = await analyzeVideoMedia({ file: raw.path, meta, workDir: dir, name: raw.name }).catch(() => null);
+          if (analysis?.playable && !analysis.blank) {
+            brollAssets.push({ name: raw.name, path: raw.path, meta, analysis });
+            inventory.push({ file: raw.name, role: "broll", use: `b-roll (sans parole) · ${analysis.note}`, ...briefMeta, hasAudio: false });
+            log(`raw/${raw.name} : sans piste audio → B-roll (${fmtDur(meta.duration)}) analysé — ${analysis.note}`);
+          } else {
+            inventory.push({ file: raw.name, role: "broll", use: "ignoré (noir, illisible ou trop court)", ...briefMeta, hasAudio: false });
+          }
         } else {
           lastError = new UserError(`raw/${raw.name} n'a pas de piste audio : impossible de transcrire et de synchroniser les sous-titres.`);
           log(lastError.message);
@@ -1987,10 +2089,15 @@ async function processCampaignJob(project) {
       if (heard.fallback) transcriptSource = lastTranscriptEngine === "local" ? "whisper-local" : "workers-ai";
       if (!words || words.length < 12) {
         // Courte vidéo du Drive sans parole : B-roll (utilisée en coupe) ; sinon ignorée.
-        if (fromDrive && meta.duration >= 0.8 && meta.duration <= 120) {
-          brollAssets.push({ name: raw.name, path: raw.path, meta });
-          inventory.push({ file: raw.name, role: "broll", use: "b-roll (sans parole)", ...briefMeta, transcript: transcriptSource });
-          log(`raw/${raw.name} : pas de parole → B-roll (${fmtDur(meta.duration)})`);
+        if (fromDrive && meta.duration >= 2.4 && meta.duration <= 120) {
+          const analysis = await analyzeVideoMedia({ file: raw.path, meta, workDir: dir, name: raw.name }).catch(() => null);
+          if (analysis?.playable && !analysis.blank) {
+            brollAssets.push({ name: raw.name, path: raw.path, meta, analysis });
+            inventory.push({ file: raw.name, role: "broll", use: `b-roll (sans parole) · ${analysis.note}`, ...briefMeta, transcript: transcriptSource });
+            log(`raw/${raw.name} : pas de parole → B-roll (${fmtDur(meta.duration)}) analysé — ${analysis.note}`);
+          } else {
+            inventory.push({ file: raw.name, role: "broll", use: "ignoré (noir, illisible ou trop court)", ...briefMeta, transcript: transcriptSource });
+          }
         } else {
           lastError = new UserError(`Pas assez de parole détectée dans raw/${raw.name}.`);
           log(lastError.message);
@@ -2002,10 +2109,13 @@ async function processCampaignJob(project) {
       }
       // Appel à l'action court (lien en bio, abonne-toi…) : CTA repéré en ouvrant une vidéo du Drive.
       if (fromDrive && looksLikeCtaText(words.map((w) => w.w).join(" "), meta.duration, words.length) && ctaAssets.length < 8) {
-        ctaAssets.push({ name: raw.name, path: raw.path, meta });
-        inventory.push({ file: raw.name, role: "cta", use: "cta (repéré dans la transcription)", ...briefMeta, transcript: transcriptSource });
-        log(`raw/${raw.name} : appel à l'action détecté → CTA (${fmtDur(meta.duration)})`);
-        continue;
+        const ctaAnalysis = await analyzeVideoMedia({ file: raw.path, meta, workDir: dir, name: raw.name }).catch(() => null);
+        if (ctaAnalysis?.playable && !ctaAnalysis.blank) {
+          ctaAssets.push({ name: raw.name, path: raw.path, meta, analysis: ctaAnalysis });
+          inventory.push({ file: raw.name, role: "cta", use: `cta (repéré dans la transcription) · ${ctaAnalysis.note}`, ...briefMeta, transcript: transcriptSource });
+          log(`raw/${raw.name} : appel à l'action détecté → CTA (${fmtDur(meta.duration)}) analysé — ${ctaAnalysis.note}`);
+          continue;
+        }
       }
       inventory.push({ file: raw.name, role: "auto", use: "clips", ...briefMeta, transcript: transcriptSource });
 
@@ -2086,17 +2196,39 @@ async function processCampaignJob(project) {
 
       for (let ci = 0; ci < clips.length; ci++) {
         const clip = clips[ci];
-        const dur = Math.max(1, Number(clip.endSec) - Number(clip.startSec));
+        const speech = clipSpeechEnd({ ...clip, words }, Number(meta.duration) || 0);
+        const dur = Math.max(1, speech.end - speech.start);
+        const clipText = clipTextWithWords(clip, { words });
         const pct = talkBase(0.36 + (0.56 * (ci + 1)) / Math.max(1, clips.length));
         await progress(id, "rendering", pct, `Talk ${talkNo}/${mainTotal} • Rendu du clip ${talkRendered.length + 1} • score ${clip.score}/100 • ${String(clip.title).slice(0, 40)}`, 1800);
         try {
-          // Variété d'un clip à l'autre : la musique et le CTA tournent dans leurs pools respectifs.
-          const musicForClip = pickRotating(musicItems, clip.idx);
+          // Musique choisie selon l'humeur et le contenu du clip ; CTA en rotation.
+          const musicForClip = musicItems.length ? pickMusicForClip(clipText, musicItems, { idx: clip.idx, brand: brief.brandKit }) : null;
           const ctaForClip = pickRotating(ctaAssets, clip.idx);
+          const relWords = (words || [])
+            .filter((w) => w && w.e > speech.start + 0.02 && w.s < speech.end - 0.02)
+            .map((w) => ({
+              w: String(w.w || "").trim(),
+              s: round2(Math.max(0, w.s - speech.start)),
+              e: round2(Math.min(dur, w.e - speech.start)),
+            }))
+            .filter((w) => w.w && w.e > w.s);
+          const brollWindows = buildBrollWindows(
+            dur,
+            clip.idx,
+            brollAssets,
+            buildBrollContext({ clipText, words: relWords, styleProfile }),
+          );
           // Voix-off IA retirée : audio original du rush uniquement (+ musique et SFX du brief).
           const audioMix = {
-            music: musicForClip ? { path: musicForClip.path, gain: 0.12 } : null,
-            sfx: brief.sfx ? sfxCuesForClip(sfxBank, dur) : [],
+            music: musicForClip ? { path: musicForClip.path, gain: 0.26 } : null,
+            sfx: brief.sfx
+              ? sfxCuesForClip(sfxBank, dur, {
+                  keywordAt: keywordCueAt(words, speech.start, speech.end),
+                  brollAt: brollWindows.map((w) => w.at),
+                  ctaAt: ctaForClip ? Math.max(0.6, dur - 0.08) : undefined,
+                })
+              : [],
           };
           const res = await renderClip({
             source: sourceUsed,
@@ -2138,7 +2270,7 @@ async function processCampaignJob(project) {
             score: clip.score,
           });
           log(
-            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, audio original${musicForClip ? ` + musique ${musicForClip.name}` : ""}${brief.sfx && audioMix.sfx.length ? " + SFX" : ""}${res.broll ? ` + ${res.broll} coupe(s) B-roll` : ""}${res.cta ? ` + CTA ${ctaForClip?.name || ""}` : ""})`,
+            `clip ${clip.idx + 1} rendu (${res.engine}, ${res.durationSec}s, ${(res.sizeBytes / 1048576).toFixed(1)} Mo, audio original${musicForClip ? ` + musique ${musicForClip.name}` : ""}${brief.sfx && audioMix.sfx.length ? ` + ${audioMix.sfx.length} SFX` : ""}${res.broll ? ` + ${res.broll} B-roll long(s)` : ""}${res.cta ? ` + CTA ${ctaForClip?.name || ""}` : ""})`,
           );
           await rm(path.join(dir, `base-${clip.idx}.mp4`), { force: true }).catch(() => {});
           await rm(path.join(dir, `base-mix-${clip.idx}.mp4`), { force: true }).catch(() => {});
@@ -2343,10 +2475,11 @@ function editTranscriber(project, job, dir, brief) {
 }
 
 /** Pools média d'une campagne pour la retouche : musiques, B-rolls, CTA et vidéos principales. */
-function campaignEditPools(brief, rawFiles, sourceInfo) {
+function campaignEditPools(brief, rawFiles, sourceInfo, audioNames = []) {
   const driveFiles = brief.driveFiles && typeof brief.driveFiles === "object" ? brief.driveFiles : {};
   const roleOf = (name) => resolveVideoRole(name, brief.mediaRoles, Object.prototype.hasOwnProperty.call(driveFiles, name));
-  const musicNames = campaignMusicNames(brief);
+  // Tous les audios du projet : la musique du clip retouché est choisie selon l'humeur du moment.
+  const musicNames = [...new Set([...campaignMusicNames(brief), ...audioNames])];
   const brollNames = new Set(
     (Array.isArray(sourceInfo.mixing?.broll) ? sourceInfo.mixing.broll : []).map(String).filter(Boolean),
   );
@@ -2433,7 +2566,10 @@ async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sou
   const listRes = await api(`/api/runner/campaigns/${campaign.id}/files`, { allowFail: true });
   const allFiles = Array.isArray(listRes?.files) ? listRes.files : [];
   const rawFiles = allFiles.filter((f) => f && f.folder === "raw" && f.kind === "video" && f.name);
-  const { musicNames, brollNames, ctaNames, mainNames } = campaignEditPools(brief, rawFiles, sourceInfo);
+  const audioNames = allFiles
+    .filter((f) => f && f.folder === "raw" && f.kind === "audio" && f.name)
+    .map((f) => f.name);
+  const { musicNames, brollNames, ctaNames, mainNames } = campaignEditPools(brief, rawFiles, sourceInfo, audioNames);
   if (!knownSource && mainNames.length === 1) knownSource = mainNames[0];
   const firstNames = new Set([...musicNames, ...brollNames, ...ctaNames]);
   if (knownSource) firstNames.add(knownSource);
@@ -2441,10 +2577,21 @@ async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sou
     await clipJobProgress(job.id, 8, "Téléchargement des vidéos et médias du montage");
     await materializeCampaignFiles(campaign, campDir, { onlyNames: firstNames });
   }
-  const musicItems = loadMusicItems(musicNames, campDir, (name) =>
+  const rawMusicItems = loadMusicItems(musicNames, campDir, (name) =>
     log(`musique « ${name} » introuvable dans les fichiers de la campagne`),
   );
-  const brollAssets = await probeCampaignAssets(campDir, brollNames, probe);
+  const musicItems = [];
+  for (const m of rawMusicItems) {
+    const analysis = await analyzeAudioMedia({ file: m.path, workDir: dir, name: m.name }).catch(() => null);
+    if (analysis?.playable) musicItems.push({ ...m, analysis });
+  }
+  const rawBrolls = await probeCampaignAssets(campDir, brollNames, probe);
+  const brollAssets = [];
+  for (const b of rawBrolls) {
+    if (Number(b.meta?.duration || 0) < 2.4) continue;
+    const analysis = await analyzeVideoMedia({ file: b.path, meta: b.meta, workDir: dir, name: b.name }).catch(() => null);
+    if (analysis?.playable && !analysis.blank) brollAssets.push({ ...b, analysis });
+  }
   const ctaAssets = await probeCampaignAssets(campDir, ctaNames, probe);
   const rush = await findEditRush({ campaign, campDir, clipRow, jobId: job.id, knownSource, mainNames, transcribeFile });
   return { brief, musicItems, brollAssets, ctaAssets, metaEntry, ...rush };
@@ -2455,9 +2602,8 @@ async function loadLinkEditSource(project, job, { dir }) {
   const id = project.id;
   const linkedUrl = /^https?:\/\//i.test(String(project.sourceUrl || "")) ? String(project.sourceUrl) : "";
   if (!linkedUrl) throw new UserError("Rush d'origine du clip introuvable.");
-  // Projet lien classique : rendu d'origine sans coupe des silences ni SFX ;
-  // ces options ne s'ajoutent que sur demande explicite (cutSilences: true).
-  const brief = { ...applyProjectRunSettings(normalizeBrief({}, id), project), cutSilences: false, sfx: false };
+  // Base de montage toujours appliquée : coupe des silences et SFX actifs par défaut.
+  const brief = applyProjectRunSettings(normalizeBrief({}, id), project);
   await clipJobProgress(job.id, 8, "Téléchargement de la vidéo source");
   const linkDir = path.join(dir, "link");
   await mkdir(linkDir, { recursive: true });
@@ -2532,8 +2678,10 @@ async function cutEditSource({ jobId, dir, rawPath, rawMeta, rawWords, rawDur, r
 }
 
 /** Musique, CTA et B-roll du clip retouché, selon les réglages demandés (mêmes pools que la campagne). */
-function pickEditMedia({ edits, idx, musicItems, brollAssets, ctaAssets }) {
-  let musicForClip = musicItems.length ? pickRotating(musicItems, idx) : null;
+function pickEditMedia({ edits, idx, musicItems, brollAssets, ctaAssets, clipText = "", brand = null }) {
+  let musicForClip = musicItems.length
+    ? pickMusicForClip(clipText, musicItems, { idx, brand })
+    : null;
   if (edits.music === "off") {
     musicForClip = null;
   } else if (Number(edits.musicShift)) {
@@ -2627,14 +2775,18 @@ async function processClipEditJob(project) {
     const newCut = edits.cutSilences === true ? true : edits.cutSilences === false ? false : origCut;
     const cut = await cutEditSource({ jobId: job.id, dir, rawPath, rawMeta, rawWords, rawDur, rawStart, rawEnd, newCut });
     const duration = Math.max(1, cut.endSec - cut.startSec);
-    const media = pickEditMedia({ edits, idx, musicItems, brollAssets, ctaAssets });
+    const editClipText = clipTextWithWords({ ...clipRow, startSec: cut.startSec, endSec: cut.endSec }, { words: cut.words });
+    const media = pickEditMedia({ edits, idx, musicItems, brollAssets, ctaAssets, clipText: editClipText, brand: brief.brandKit });
 
     await clipJobProgress(job.id, 46, "Préparation des effets sonores");
     const sfxBank = brief.sfx ? await buildSfxBank(dir, (m) => log(m)) : {};
     const audioMix = {
       music: media.musicForClip ? { path: media.musicForClip.path, gain: 0.3 } : null,
       sfx: brief.sfx
-        ? sfxCuesForClip(sfxBank, duration, { ctaAt: media.ctaForClip ? duration - 0.32 : undefined })
+        ? sfxCuesForClip(sfxBank, duration, {
+            keywordAt: keywordCueAt(cut.words, cut.startSec, cut.endSec),
+            ctaAt: media.ctaForClip ? Math.max(0.6, duration - 0.08) : undefined,
+          })
         : [],
     };
     const stageLabel = media.musicForClip ? `Rendu du clip • musique ${media.musicForClip.name}` : "Rendu du clip sans musique";

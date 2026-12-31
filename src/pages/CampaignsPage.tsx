@@ -1,13 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, ApiError } from "../lib/api";
-import { Icon, PlatformTag, formatDuration, timeAgo, useToast } from "../lib/ui";
+import { Icon, formatDuration, timeAgo, useToast } from "../lib/ui";
 import AutomationPanel from "../components/AutomationPanel";
 import { campaignEmptyThreshold, pickCampaignSessionId } from "../lib/campaignState";
 import {
   PLATFORMS,
-  STYLES,
-  engineShort,
   type AutomationState,
   type Campaign,
   type CampaignGeneration,
@@ -195,6 +193,19 @@ export default function CampaignsPage() {
     ];
   }, [campaigns, clips, projects.length]);
 
+  async function togglePause(id: string, paused: boolean) {
+    setBusyId(`pause:${id}`);
+    try {
+      await api.campaigns.setPaused(id, paused);
+      toast(paused ? "Campagne mise en pause." : "Campagne reprise.", "success");
+      await load(true);
+    } catch (e) {
+      toast(e instanceof ApiError ? e.message : "Pause impossible.", "error");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function toggleAuto(id: string, active: boolean) {
     setBusyId(`auto:${id}`);
     try {
@@ -290,11 +301,11 @@ export default function CampaignsPage() {
       ) : (
         <div className="ax-proj-list">
           {rows.map(({ campaign: c, clips: cClips, duration, avgScore, emptyRetained, sessionId }) => {
-            const st = emptyRetained ? STATUS_EMPTY : STATUS[c.status] || STATUS.draft;
             const brief = c.brief;
-            const style = brief ? STYLES.find((s) => s.id === brief.style) : undefined;
+            const paused = brief?.paused === true;
+            const st = paused ? { label: "En pause", cls: "pill-warn" } : emptyRetained ? STATUS_EMPTY : STATUS[c.status] || STATUS.draft;
             const gen = generations[c.id] || null;
-            const generating = c.status === "generating";
+            const generating = c.status === "generating" && !paused;
             const progress = Math.max(0, Math.min(100, Math.round(gen?.progress ?? (generating ? 0 : 100))));
             const stage = gen?.stage || (generating ? "Préparation du rendu…" : "");
             const statusTone = st.cls.includes("err")
@@ -323,24 +334,14 @@ export default function CampaignsPage() {
                 {brief?.notes ? <p className="ax-proj-notes">{brief.notes}</p> : null}
 
                 <div className="ax-proj-tags">
-                  {style ? (
-                    <span className="ax-tag">
-                      <i style={{ background: style.accent }} aria-hidden="true" /> {style.name}
-                    </span>
-                  ) : null}
-                  {brief?.platform ? (
-                    <span className="ax-tag">
-                      <PlatformTag platform={brief.platform} />
-                    </span>
-                  ) : null}
-                  {brief?.engine ? (
-                    <span className="ax-tag">
-                      <Icon name="sparkles" size={12} /> {engineShort(brief.engine)}
-                    </span>
-                  ) : null}
                   <span className="ax-tag">
                     <Icon name="calendar" size={12} /> {timeAgo(c.createdAt)}
                   </span>
+                  {paused ? (
+                    <span className="ax-tag">
+                      <Icon name="pause" size={12} /> En pause
+                    </span>
+                  ) : null}
                 </div>
 
                 <div className="ax-proj-stats">
@@ -388,20 +389,32 @@ export default function CampaignsPage() {
                 ) : null}
 
                 <div className="ax-proj-actions">
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${paused ? "btn-primary" : "btn-soft"}`}
+                    disabled={busyId === `pause:${c.id}`}
+                    title={paused ? "Reprendre cette campagne" : "Mettre cette campagne en pause"}
+                    onClick={() => void togglePause(c.id, !paused)}
+                  >
+                    <Icon name={paused ? "play" : "pause"} size={14} /> {paused ? "Reprendre" : "Pause"}
+                  </button>
                   {(() => {
                     const active = Boolean(autoState?.campaigns.find((x) => x.id === c.id)?.active);
                     return (
                       <button
                         type="button"
                         className={`btn btn-xs ${active ? "btn-primary" : "btn-soft"}`}
-                        disabled={busyId === `auto:${c.id}`}
-                        title="Inclure ce projet dans l'agent automatique quotidien"
+                        disabled={busyId === `auto:${c.id}` || paused}
+                        title={paused ? "Campagne en pause : reprenez-la pour l'agent automatique" : "Inclure ce projet dans l'agent automatique quotidien"}
                         onClick={() => toggleAuto(c.id, !active)}
                       >
                         <Icon name="clock" size={14} /> {active ? "Auto activé" : "Auto quotidien"}
                       </button>
                     );
                   })()}
+                  <Link to={`/studio/campaigns/${c.id}/media`} className="btn btn-soft btn-xs">
+                    <Icon name="folderOpen" size={14} /> Médiathèque
+                  </Link>
                   <Link to={`/studio/campaigns/${c.id}`} className="btn btn-soft btn-xs">
                     <Icon name="edit" size={14} /> Ouvrir le projet
                   </Link>

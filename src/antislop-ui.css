@@ -1505,6 +1505,46 @@
 
 .ax-media-card {
   min-width: 0;
+  position: relative;
+}
+
+.ax-media-fav {
+  position: absolute;
+  top: 40px;
+  right: 10px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--ax-line-strong);
+  background: rgba(255, 250, 242, 0.94);
+  color: #6b4a36;
+  cursor: pointer;
+}
+
+.ax-media-fav:hover,
+.ax-media-fav:focus-visible {
+  border-color: #8a3310;
+  color: #8a3310;
+}
+
+.ax-media-fav.is-on {
+  background: #ffd86b;
+  border-color: #8a5a12;
+  color: #3d2608;
+}
+
+.ax-media-tab-fav.is-active {
+  background: #6b4a12;
+  border-color: #6b4a12;
+  color: #fff8e6;
+}
+
+.ax-media-tab-fav.is-active b {
+  background: rgba(255, 248, 230, 0.22);
+  color: #fff8e6;
 }
 
 .ax-media-open {

@@ -45,6 +45,10 @@ export interface ThemeTokens {
   barShadow?: string;
   capFont?: FontFamilyKey;
   capWeight?: number;
+  /** Police et graisse des mots-clés (titre surligné et mots forts des sous-titres). */
+  keyFont?: FontFamilyKey;
+  keyWeight?: number;
+  keyScale?: number;
   capScale?: number;
   capCard?: string | null;
   capInk?: string;

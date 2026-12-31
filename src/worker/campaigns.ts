@@ -30,6 +30,7 @@ import { MAX_ACTIVE_PROJECTS } from "./constants";
 import { automationQualityMin, getSettings } from "./settings";
 import { addCampaignClipped, getCampaignClipped, isCampaignMainVideo, unclippedCampaignMainVideos } from "./checkpoint";
 import { parseByteRange } from "./range";
+import { extractBrandProfile } from "./research";
 import {
   extractBriefBytes,
   isDriveFolderUrl,
@@ -351,14 +352,14 @@ export function sanitizeReferenceUrls(raw: unknown): string[] {
     try {
       u = new URL(v);
     } catch {
-      throw new Error("Lien de référence invalide : collez une adresse YouTube, TikTok, Shorts ou Reels en https.");
+      throw new Error("Lien de référence invalide : collez une adresse TikTok, YouTube ou Instagram en https.");
     }
     if (u.protocol !== "https:" && u.protocol !== "http:") {
       throw new Error("Lien de référence invalide : seules les adresses https sont acceptées.");
     }
     const host = u.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
     if (!REFERENCE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
-      throw new Error("Lien de référence non pris en charge : YouTube, TikTok, Shorts, Reels, Facebook ou Vimeo.");
+      throw new Error("Lien de référence non pris en charge : TikTok, YouTube ou Instagram (Shorts, Reels, Facebook et Vimeo acceptés aussi).");
     }
     u.protocol = "https:";
     const url = u.toString();
@@ -548,8 +549,9 @@ function normalizeBriefInput(
   const minDur = int(pick("minDur", prev?.minDur ?? 15), 15, 10, 90);
   let maxDur = int(pick("maxDur", prev?.maxDur ?? 60), 60, 12, 120);
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
-  const sfx = typeof input.sfx === "boolean" ? input.sfx : prev ? prev.sfx : true;
-  const cutSilences = typeof input.cutSilences === "boolean" ? input.cutSilences : prev ? prev.cutSilences : true;
+  // Base de montage toujours active : coupe des silences et SFX ne se désactivent plus.
+  const sfx = true;
+  const cutSilences = true;
   // Options d'habillage : chaque case absente garde la valeur précédente, sinon true par défaut.
   const inOpts = (has("options") && input.options && typeof input.options === "object" ? input.options : {}) as Record<string, unknown>;
   const prevOpts = prev?.options;
@@ -571,6 +573,12 @@ function normalizeBriefInput(
   const referenceUrls = has("referenceUrls") ? sanitizeReferenceUrls(input.referenceUrls) : prevRefs;
   const refsChanged = JSON.stringify(referenceUrls) !== JSON.stringify(prevRefs);
   const referenceStyle = refsChanged ? null : prev?.referenceStyle ?? null;
+  const favorites = has("favorites")
+    ? Array.from(new Set(toList(input.favorites).map((n) => str(n).trim().slice(0, 200)).filter(Boolean))).slice(0, 1000)
+    : Array.isArray(prev?.favorites)
+      ? prev.favorites
+      : [];
+  const paused = typeof input.paused === "boolean" ? input.paused : prev?.paused === true;
 
   return {
     version: 1,
@@ -608,6 +616,8 @@ function normalizeBriefInput(
     referenceStyle,
     options,
     brandKit,
+    favorites,
+    paused,
     ...(typography ? { typography } : {}),
   };
 }
@@ -728,6 +738,9 @@ export async function createCampaignGeneration(
     .bind(id, ...deps.activeStatuses)
     .first<Row>();
   if (activeGen) return { ok: false, status: 409, error: "Une génération est déjà en cours pour cette campagne." };
+  if (brief.paused === true) {
+    return { ok: false, status: 409, error: "Campagne en pause : reprenez-la avant de lancer une génération." };
+  }
 
   const sourceUrl = overrides.sourceUrl || "";
   if (!sourceUrl) {
@@ -806,8 +819,34 @@ export async function createCampaignGeneration(
   const pid = newId("prj");
   const now = nowMs();
   const title = `${String(row.name).slice(0, 90)} — clips${sourceUrl ? " (lien)" : ""}`;
-  const strictBrief = isStrictBrief(brief);
-  const briefOpts = brief.options;
+  // Image de marque : détectée automatiquement à partir du nom, des consignes et des médias
+  // du projet quand elle n'est pas encore enregistrée (aucune action manuelle demandée).
+  let activeBrief = brief;
+  if (!brief.brandKit) {
+    try {
+      const { results: nameRows } = await env.DB.prepare(
+        "SELECT name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND status = 'ready' LIMIT 40",
+      )
+        .bind(id)
+        .all<{ name?: string }>();
+      const detected = await extractBrandProfile(env, null, {
+        message: String(brief.notes || "").slice(0, 900) || String(row.name || ""),
+        campaignName: String(row.name || ""),
+        campaignNotes: brief.notes || "",
+        fileNames: (nameRows || []).map((f) => String(f.name || "")).filter(Boolean),
+      });
+      if (detected) {
+        activeBrief = { ...brief, brandKit: detected };
+        await env.DB.prepare("UPDATE campaigns SET brief = ? WHERE id = ?")
+          .bind(JSON.stringify(activeBrief), id)
+          .run();
+      }
+    } catch {
+      // Détection au mieux : le rendu garde alors les réglages par défaut.
+    }
+  }
+  const strictBrief = isStrictBrief(activeBrief);
+  const briefOpts = activeBrief.options;
   const options: Record<string, unknown> = {
     captions: briefOpts?.captions !== false,
     hook: briefOpts?.hook !== false,
@@ -975,12 +1014,17 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
     const existing = safeJsonParse<CampaignBrief | null>(row.brief, null);
     if (!existing) return error("Brief de campagne illisible.", 500);
     const keys = Object.keys(body);
-    const categoriesOnly = keys.length > 0 && keys.every((k) => k === "fileCategories");
+    const categoriesOnly = keys.length > 0 && keys.every((k) => k === "fileCategories" || k === "favorites");
     if (row.status === "generating" && categoriesOnly) {
-      // Le reclassement manuel ne change pas le brief ni le rendu : il reste permis pendant la génération.
-      const fileCategories = sanitizeFileCategories(body.fileCategories, existing.fileCategories);
+      // Le reclassement et les favoris ne changent pas le rendu : ils restent permis pendant la génération.
+      const fileCategories = body.fileCategories !== undefined
+        ? sanitizeFileCategories(body.fileCategories, existing.fileCategories)
+        : existing.fileCategories;
+      const favorites = body.favorites !== undefined
+        ? Array.from(new Set(toList(body.favorites).map((n) => str(n).trim().slice(0, 200)).filter(Boolean))).slice(0, 1000)
+        : existing.favorites || [];
       const now = nowMs();
-      const brief: CampaignBrief = { ...existing, fileCategories, updatedAt: new Date(now).toISOString() };
+      const brief: CampaignBrief = { ...existing, fileCategories, favorites, updatedAt: new Date(now).toISOString() };
       await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?")
         .bind(JSON.stringify(brief), now, id)
         .run();
@@ -1008,6 +1052,44 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
       .run();
     const updated = await getCampaignRow(env, id);
     return json({ campaign: { ...mapCampaign(updated || row), brief } });
+  });
+
+  // --- Pause / reprise : bloque les générations et l'agent auto, même en plein rendu ---
+  app.post("/api/campaigns/:id/pause", async (c) => {
+    const id = c.req.param("id");
+    const env = c.env;
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    const existing = safeJsonParse<CampaignBrief | null>(row.brief, null);
+    if (!existing) return error("Brief de campagne illisible.", 500);
+    const body = (await c.req.json().catch(() => ({}))) as { paused?: unknown };
+    const paused = body.paused === true;
+    const now = nowMs();
+    const iso = new Date(now).toISOString();
+    const brief: CampaignBrief = { ...existing, paused, updatedAt: iso };
+    await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?")
+      .bind(JSON.stringify(brief), now, id)
+      .run();
+    if (paused) {
+      const statuses = deps.activeStatuses.length ? deps.activeStatuses : ["queued", "processing"];
+      await env.DB.prepare(
+        `UPDATE projects SET status = 'error', error = ?, stage = ?, updated_at = ?
+         WHERE campaign_id = ? AND status IN (${statuses.map(() => "?").join(",")})`,
+      )
+        .bind("Campagne mise en pause.", "Campagne mise en pause.", now, id, ...statuses)
+        .run();
+      if (String(row.status) === "generating") {
+        await env.DB.prepare("UPDATE campaigns SET status = 'error', error = ?, updated_at = ? WHERE id = ?")
+          .bind("Campagne mise en pause.", now, id)
+          .run();
+      }
+    } else if (String(row.status) === "error" && String(row.error || "") === "Campagne mise en pause.") {
+      await env.DB.prepare("UPDATE campaigns SET status = 'draft', error = NULL, generation_id = NULL, updated_at = ? WHERE id = ?")
+        .bind(now, id)
+        .run();
+    }
+    const updated = await getCampaignRow(env, id);
+    return json({ ok: true, campaign: { ...mapCampaign(updated || row), brief } });
   });
 
   // --- Suppression (brief, fichiers KV, manifestes, clips et release GitHub) ---
@@ -1209,6 +1291,10 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
         const categories = { ...brief.fileCategories };
         delete categories[fileName];
         next.fileCategories = categories;
+        changed = true;
+      }
+      if (Array.isArray(brief.favorites) && brief.favorites.includes(fileName)) {
+        next.favorites = brief.favorites.filter((n) => n !== fileName);
         changed = true;
       }
       if (changed) {

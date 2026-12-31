@@ -268,12 +268,12 @@ SELECTION RULES (non-negotiable):
 
 ${viralPromptBlock()}${performance}
 
-PACKAGING RULES:
+PACKAGING RULES (writing quality is graded strictly):
 - Write title, hook, caption, description, hashtags and reason ${langName(ctx.language)}.
-- title: strongest concrete idea, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie.
-- hook: the on-screen opening line, one complete specific sentence, max 55 characters. Prefer a bold direct statement, a concrete curiosity gap, a relatable callout or a first-person/job opener. Avoid generic questions ("Tu savais que...?", "Et si je te disais...?") and hollow teasers.
-- caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Do not include hashtags in caption (they are listed separately).
-- description: 1 to 2 sentences adding useful context (120 to 220 characters).
+- hook: the on-screen opening line, one complete specific sentence, max 55 characters, with the concrete subject in the FIRST 3 WORDS. Choose a bold statement, a surprising number, a concrete mistake, a direct callout or a vivid image taken from the transcript. Never open with a generic question ("Tu savais que...?", "Et si je te disais...?", "Est-ce que...?"), a greeting, "Dans cette vidéo" or a hollow teaser ("Voici ce que personne ne te dit"). The hook must make sense on its own and create a curiosity gap that the clip actually pays off.
+- title: strongest concrete idea or promise, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie. It must be different from the hook (reformulate, do not copy it) and contain a precise word or number from the clip.
+- caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Start with the strongest idea, end on the clip's payoff or punchline (never on a generic CTA like "lien en bio", "abonne-toi", "commente"). Do not include hashtags in caption (they are listed separately).
+- description: 1 to 2 sentences adding useful context or the concrete lesson (120 to 220 characters).
 - hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. No generic filler like #viral or #fyp unless the campaign brief requires it.
 - Do NOT write a quote field.
 - scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak. Favor funny, human, conversational moments over dry useful ones when both are complete.
@@ -684,6 +684,46 @@ const VIRAL_MIN_SCORE = 66;
  * Accroche, titre, description et citation d'un clip extractif : uniquement des phrases complètes
  * (jamais de fragment ni de texte coupé en milieu de phrase).
  */
+const HOOK_POWER_RE =
+  /\b(secret|erreur|jamais|toujours|argent|peur|r[eê]ve|libert[eé]|million|milliard|gratuit|rapide|facile|meilleur|pire|vrai|v[eé]rit[eé]|probl[eè]me|stop|maintenant|aujourd'hui|personne|tout le monde|why|how|never|always|money|free|best|worst|mistake)\b/i;
+const GENERIC_QUESTION_RE = /^(?:tu savais|le savais-tu|savez-vous|et si je te disais|et si on|est-ce que|pourquoi est-ce que|did you know|what if)\b/i;
+
+/** Note d'accroche d'une phrase complète : concrétude, chiffre, mot fort, longueur, proximité du début. */
+function hookScore(sentence: string, order: number): number {
+  const t = sentence.trim();
+  if (t.length < 12) return -10;
+  let score = 0;
+  const words = t.split(/\s+/).filter(Boolean).length;
+  if (t.length >= 20 && t.length <= 60 && words >= 4) score += 4;
+  else if (t.length <= 72 && words >= 3) score += 1;
+  if (NUMERIC_RE.test(t)) score += 4;
+  else if (/\d/.test(t)) score += 2;
+  if (HOOK_POWER_RE.test(t)) score += 3;
+  if (STRONG_HOOK_RE.test(t) && !GENERIC_QUESTION_RE.test(t)) score += 2;
+  if (CALLOUT_RE.test(t)) score += 3;
+  if (GENERIC_QUESTION_RE.test(t)) score -= 5;
+  else if (/[?？]$/.test(t)) score -= 1;
+  if (WEAK_START_RE.test(t)) score -= 6;
+  if (order === 0) score += 4;
+  else if (order === 1) score += 2;
+  else if (order === 2) score += 1;
+  return score;
+}
+
+/** Note d'idée pour le titre : concrète, courte, distincte de l'accroche. */
+function titleScore(sentence: string, hookSrc: string): number {
+  const t = sentence.trim();
+  if (t.length < 10 || t === hookSrc) return -10;
+  let score = 0;
+  if (t.length <= 60 && t.length >= 16) score += 4;
+  else if (t.length <= 88) score += 1;
+  if (NUMERIC_RE.test(t) || /\d/.test(t)) score += 3;
+  if (HOOK_POWER_RE.test(t)) score += 2;
+  if (STRONG_HOOK_RE.test(t)) score += 2;
+  if (WEAK_START_RE.test(t)) score -= 4;
+  return score;
+}
+
 function extractLabels(slice: Sentence[], startSec: number): { title: string; hook: string; description: string; quote: string } | null {
   const complete = slice.filter((x) => x.kind !== "fragment");
   const near = complete.filter((x) => x.s >= startSec - 0.05 && x.s < startSec + 16);
@@ -692,13 +732,36 @@ function extractLabels(slice: Sentence[], startSec: number): { title: string; ho
     .filter((t) => t.length >= 8);
   if (!pool.length) return null;
   const words = (t: string) => t.split(/\s+/).filter(Boolean).length;
-  const short = pool.find((t) => t.length <= 60 && t.length >= 12 && words(t) >= 3);
-  const medium = pool.find((t) => t.length <= 88 && t.length >= 12 && words(t) >= 3);
-  const hookSrc = short || medium || pool[0];
-  const titleSrc = medium || short || pool[0];
+  const usable = pool.filter((t) => t.length >= 12 && words(t) >= 3);
+  const candidates = usable.length ? usable : pool;
+  // Accroche = meilleure phrase complète (concrète, chiffrée, forte) proche du début du clip.
+  let hookSrc = candidates[0];
+  let bestHook = -Infinity;
+  candidates.slice(0, 6).forEach((t, i) => {
+    const sc = hookScore(t, i);
+    if (sc > bestHook) {
+      bestHook = sc;
+      hookSrc = t;
+    }
+  });
+  // Titre = meilleure idée concrète distincte de l'accroche.
+  let titleSrc = "";
+  let bestTitle = -Infinity;
+  for (const t of candidates) {
+    if (t === hookSrc) continue;
+    const sc = titleScore(t, hookSrc);
+    if (sc > bestTitle) {
+      bestTitle = sc;
+      titleSrc = t;
+    }
+  }
+  if (!titleSrc) {
+    const medium = candidates.find((t) => t.length <= 88 && t !== hookSrc);
+    titleSrc = medium || shortClause(hookSrc, 88);
+  }
   const hook = hookSrc.length <= 60 ? hookSrc : shortClause(hookSrc, 60);
   const title = titleSrc.length <= 88 ? titleSrc : shortClause(titleSrc, 88);
-  const others = pool.filter((t) => t !== titleSrc && t !== hookSrc);
+  const others = candidates.filter((t) => t !== titleSrc && t !== hookSrc);
   const description = clipSentence(others.length ? others.slice(0, 2).join(" ") : pool[0], 180);
   // La citation (quotation) n'est plus générée ni stockée sur les nouveaux clips.
   return { title, hook, description, quote: "" };

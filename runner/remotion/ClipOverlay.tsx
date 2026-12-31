@@ -416,8 +416,11 @@ const Title: React.FC<{
   const m = metrics(layout);
   const isCard = Boolean(tokens.titleCard);
   // Rythme appris : le titre entre à la première coupe de la référence (firstCutSec).
-  const titleIn = Math.max(0, Number(tokens.titleInSec) || 0.42);
-  const enter = springAt(frame, Math.round(titleIn * fps), fps, { damping: 15, mass: 0.7, stiffness: 140 });
+  const titleIn = Math.max(0.1, Math.min(0.3, Number(tokens.titleInSec) || 0.28));
+  const enter = springAt(frame, Math.round(titleIn * fps), fps, { damping: 9, mass: 0.55, stiffness: 190 });
+  const keyStack = fontStack(tokens.keyFont || "editorial");
+  const keyWeight = tokens.keyWeight ?? fontTitleWeight(tokens.keyFont || "editorial");
+  const keyScale = tokens.keyScale ?? 1.14;
   const float = Math.sin(frame / 16) * 2.5;
   const totalWords = title.lines.reduce((n, line) => n + line.length, 0);
   const wordDelay = 0.055;
@@ -502,6 +505,10 @@ const Title: React.FC<{
                     opacity: clamp01(p * 1.2),
                     transform: `translateY(${((1 - p) * 40).toFixed(2)}px)`,
                     color: word.hl ? tokens.hl : tokens.titleText,
+                    fontFamily: word.hl ? keyStack : undefined,
+                    fontWeight: word.hl ? keyWeight : undefined,
+                    fontSize: word.hl ? title.fontSize * keyScale : undefined,
+                    lineHeight: word.hl ? 0.86 : undefined,
                   }}
                 >
                   {word.text}
@@ -585,6 +592,9 @@ const Captions: React.FC<{
   const capKey = tokens.capFont || "display";
   const capFont = fontStack(capKey);
   const capWeight = tokens.capWeight ?? (capKey === "sans" ? 800 : fontTitleWeight(capKey));
+  const keyFont = fontStack(tokens.keyFont || "editorial");
+  const keyWeight = tokens.keyWeight ?? fontTitleWeight(tokens.keyFont || "editorial");
+  const KEY_RE = /[0-9]|^(?:jamais|toujours|secret|argent|erreur|peur|r[eê]ve|libert[eé]|million|milliard|gratuit|rapide|facile|meilleur|pire|vrai|v[eé]rit[eé]|stop|maintenant|aujourd'hui|why|how|never|always|money|secret|free|best|worst)$/i;
   const capUpper = ["editorial", "serif", "script"].includes(capKey) ? "none" : "uppercase";
   const capInk = tokens.capInk || "#ffffff";
   const capCard = Boolean(tokens.capCard);
@@ -634,6 +644,8 @@ const Captions: React.FC<{
       >
         {g.words.map((w, k) => {
           const isOn = k === active;
+          const cleanWord = String(w.t || "").replace(/^[^0-9A-Za-zÀ-ÿ]+|[^0-9A-Za-zÀ-ÿ]+$/g, "");
+          const isKey = KEY_RE.test(cleanWord) || cleanWord.length >= 9;
           const local = frame - Math.round(w.s * fps);
           const pop = isOn && local > 0 ? spring({ frame: Math.min(local, 14), fps, config: { damping: 10, stiffness: 190, mass: 0.5 } }) : 0;
           const stroke = tokens.capStroke ? `10px ${tokens.capStroke}` : undefined;
@@ -643,7 +655,10 @@ const Captions: React.FC<{
               style={{
                 display: "inline-block",
                 whiteSpace: "pre",
-                color: isOn ? tokens.activeText : capInk,
+                color: isOn ? tokens.activeText : isKey ? tokens.hl : capInk,
+                fontFamily: isKey ? keyFont : undefined,
+                fontWeight: isKey ? keyWeight : undefined,
+                fontSize: isKey ? "1.07em" : undefined,
                 WebkitTextStroke: isOn ? "0px transparent" : stroke,
                 paintOrder: "stroke fill",
                 textShadow: isOn || tokens.capShadow === false ? "none" : "0 10px 24px rgba(0,0,0,.55)",
@@ -684,10 +699,29 @@ export const ClipOverlay: React.FC<OverlayProps> = (props) => {
   const showCaptions = options.captions !== false && groups.length > 0;
   // Fondu de sortie très court sur l'habillage à la toute fin (la vidéo continue, elle).
   const endFade = clamp01((duration - frame / fps) / 0.12);
+  const t = frame / fps;
+  const flashGrow = clamp01(t / 0.16);
+  const flashOut = 1 - easeOutCubic(clamp01(t / 0.46));
 
   return (
     <AbsoluteFill style={{ backgroundColor: "transparent", overflow: "hidden", opacity: endFade }}>
       <FontFaces />
+      {/* Hook visuel : barre d'accent qui balaie le haut de l'image dès la première image. */}
+      <div
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 16,
+          background: tokens.accent,
+          transformOrigin: "left center",
+          transform: `scaleX(${Math.min(flashGrow, flashOut).toFixed(3)})`,
+          opacity: flashOut > 0 ? 0.95 : 0,
+          zIndex: 50,
+          boxShadow: `0 0 40px ${tokens.accent}`,
+        }}
+      />
       {/* Voile de contraste haut/bas (même logique que les tokens de style) */}
       <AbsoluteFill
         style={{

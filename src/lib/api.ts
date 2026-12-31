@@ -212,6 +212,11 @@ export const api = {
     update: (id: string, input: CampaignBriefInput) =>
       request<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "PUT", json: input }),
     remove: (id: string) => request<{ ok: boolean }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "DELETE" }),
+    setPaused: (id: string, paused: boolean) =>
+      request<{ ok: boolean; campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(id)}/pause`, {
+        method: "POST",
+        json: { paused },
+      }),
     generate: (id: string, options: CampaignGenerateOptions = {}) =>
       request<{ ok: boolean; generation: CampaignGeneration; campaign: Campaign; dispatch?: { ok: boolean; detail?: string } }>(
         `/api/campaigns/${encodeURIComponent(id)}/generate`,

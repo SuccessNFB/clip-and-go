@@ -54,7 +54,14 @@ function sanitizeBrand(v) {
   };
   const accent = hex(c.accent), bg = hex(c.bg), ink = hex(c.ink);
   if (!name || !accent || !bg || !ink) return null;
-  return { name, category: String(v.category || "autre").slice(0, 40), baseStyle: STYLES.includes(v.baseStyle) ? v.baseStyle : "clean", colors: { accent, bg, ink } };
+  return {
+    name,
+    category: String(v.category || "autre").slice(0, 40),
+    baseStyle: STYLES.includes(v.baseStyle) ? v.baseStyle : "clean",
+    colors: { accent, bg, ink },
+    font: ["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(v.font)) ? v.font : undefined,
+    musicVibe: Array.isArray(v.musicVibe) ? v.musicVibe.map((x) => String(x || "").slice(0, 40)).filter(Boolean).slice(0, 6) : [],
+  };
 }
 
 function rawBasename(v) {
@@ -157,8 +164,9 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     clipCount: b.clipCount != null ? clampInt(b.clipCount, 0, 0, 10000) : 0,
     minDur,
     maxDur,
-    sfx: b.sfx !== false,
-    cutSilences: b.cutSilences !== false,
+    // Base de montage toujours active : coupe des silences et SFX restent appliqués.
+    sfx: true,
+    cutSilences: true,
     // Rôles des fichiers importés du Drive (CTA, B-roll, vidéo à analyser) + lien du dossier.
     mediaRoles: sanitizeMediaRoles(b.mediaRoles),
     // Correspondance nom de fichier local → identifiant Drive (nécessaire pour le rôle auto/broll/cta).
@@ -170,6 +178,8 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     referenceUrls: strList(b.referenceUrls, 3).filter((u) => /^https?:\/\/[^\s]+$/i.test(u)).slice(0, 3),
     referenceStyle: b.referenceStyle && typeof b.referenceStyle === "object" ? b.referenceStyle : null,
     brandKit: sanitizeBrand(b.brandKit),
+    favorites: strList(b.favorites, 1000),
+    paused: b.paused === true,
     ...(["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(b.typography))
       ? { typography: String(b.typography) }
       : {}),

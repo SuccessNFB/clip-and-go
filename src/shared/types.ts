@@ -443,8 +443,12 @@ export interface CampaignBrief {
   options: BriefOverlayOptions;
   /** Identité de marque extraite par Clipio : palette et direction visuelle appliquées au rendu. */
   brandKit?: BrandKit | null;
-  /** Police d'écriture du titre et des sous-titres (auto si absent : Bebas Neue + Inter). */
+  /** Police d'écriture du titre et des sous-titres (auto si absent : polices variées par mots-clés). */
   typography?: TypographyId;
+  /** Campagne en pause : aucune nouvelle génération, l'agent auto l'ignore. */
+  paused?: boolean;
+  /** Fichiers marqués favoris (étoile) dans la médiathèque. */
+  favorites?: string[];
 }
 
 export interface BriefOverlayOptions {
@@ -517,6 +521,7 @@ export interface CampaignBriefInput {
   options?: Partial<BriefOverlayOptions>;
   brandKit?: BrandKit | null;
   typography?: TypographyId;
+  favorites?: string[];
 }
 
 export interface Campaign {

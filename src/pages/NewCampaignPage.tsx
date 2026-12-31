@@ -2,7 +2,7 @@ import React, { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, uploadCampaignFile } from "../lib/api";
 import { Icon, useToast } from "../lib/ui";
-import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable, prepareLogoFile, sanitizeFileName } from "../lib/files";
+import { addBriefFilesToNotes, BRIEF_EXT_RE, isBriefTextExtractable } from "../lib/files";
 import BriefFields, { DEFAULT_BRIEF_FORM, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import { ClipioCompanion } from "../components/ClipioCompanion";
 import { FileText, Film, Image as ImageIcon, X } from "lucide-react";
@@ -39,11 +39,9 @@ export default function NewCampaignPage() {
   const [files, setFiles] = useState<PendingFile[]>([]);
   const [progress, setProgress] = useState("");
   const [dragOver, setDragOver] = useState(false);
-  const [logoBusy, setLogoBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const onChange = (patch: Partial<BriefForm>) => setForm((f) => ({ ...f, ...patch }));
-  const logoBase = form.logo.trim().replace(/^raw\//, "").replace(/^\/+/, "");
 
   function addFiles(list: FileList | null) {
     if (!list) return;
@@ -55,51 +53,8 @@ export default function NewCampaignPage() {
     setFiles((prev) => [...prev, ...next]);
   }
 
-  async function handleLogoFile(file: File) {
-    if (logoBusy) return;
-    setLogoBusy(true);
-    try {
-      const logo = await prepareLogoFile(file);
-      const name = logo.name;
-      setForm((f) => ({ ...f, logo: name }));
-      setFiles((prev) => [
-        ...prev.filter((x) => !(x.kind === "photo" && (x.file.name === name || x.key.startsWith("logo-")))),
-        { key: `logo-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, file: logo, kind: "photo" },
-      ]);
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Logo illisible.", "error");
-    } finally {
-      setLogoBusy(false);
-    }
-  }
-
-  async function setLogoFromPending(f: PendingFile) {
-    if (logoBusy) return;
-    setLogoBusy(true);
-    try {
-      const logo = await prepareLogoFile(f.file);
-      setForm((prev) => ({ ...prev, logo: logo.name }));
-      setFiles((prev) => {
-        const rest = prev.filter((x) => x.key !== f.key && !(x.kind === "photo" && sanitizeFileName(x.file.name) === logo.name));
-        return [...rest, { ...f, file: logo, kind: "photo" }];
-      });
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Logo illisible.", "error");
-    } finally {
-      setLogoBusy(false);
-    }
-  }
-
   function removePending(f: PendingFile) {
-    const rest = files.filter((x) => x.key !== f.key);
-    setFiles(rest);
-    const fname = sanitizeFileName(f.file.name);
-    setForm((prev) => {
-      const cur = (prev.logo || "").replace(/^raw\//, "").replace(/^\/+/, "");
-      if (cur !== fname) return prev;
-      const still = rest.some((x) => x.kind === "photo" && sanitizeFileName(x.file.name) === fname);
-      return still ? prev : { ...prev, logo: "" };
-    });
+    setFiles((prev) => prev.filter((x) => x.key !== f.key));
   }
 
   async function submit(e: React.FormEvent) {
@@ -129,7 +84,7 @@ export default function NewCampaignPage() {
 
       let done = 0;
       for (const f of files) {
-        // Vidéos, photos (logo) et audio dans raw/ (lus par le moteur) ; briefs et documents dans refs/.
+        // Vidéos, photos et audio dans raw/ (lus par le moteur) ; briefs et documents dans refs/.
         const folder = f.kind === "video" || f.kind === "photo" || f.kind === "audio" ? "raw" : "refs";
         setProgress(`Envoi de ${f.file.name} (${done + 1}/${files.length})…`);
         await uploadCampaignFile(campaignId, folder, f.file, () => undefined);
@@ -166,8 +121,8 @@ export default function NewCampaignPage() {
           </Link>
           <h1 className="page-title">Nouveau projet</h1>
           <p className="page-sub">
-            Donnez un nom à votre projet, déposez vos vidéos, vos logos et vos briefs en fichiers. Le style et les
-            réglages se choisissent au moment de créer les clips, puis se changent à volonté.
+            Un nom, vos vidéos et votre brief. Clipio détecte la marque, choisit la musique clip par clip et monte les
+            meilleurs moments.
           </p>
         </div>
         <ClipioCompanion
@@ -179,9 +134,9 @@ export default function NewCampaignPage() {
           description="Un nom, tes vidéos, tes briefs : je m'occupe du classement et du montage."
           tips={[
             "Donne un nom clair au projet.",
-            "Dépose toutes les vidéos dans « Vidéos ».",
-            "Ajoute logos et briefs dans « Photos et briefs ».",
-            "Choisis la police d'écriture et le style au lancement.",
+            "Dépose toutes tes vidéos et tes audios.",
+            "Ajoute tes briefs en fichiers si tu en as.",
+            "La médiathèque permet de retrouver et étoiler tes médias.",
           ]}
           actions={[
             { label: "Voir mes projets", hint: "Reprendre un projet existant", href: "/studio/campaigns" },
@@ -197,26 +152,20 @@ export default function NewCampaignPage() {
               <span className="step-badge">1</span>
               <div>
                 <h2>Brief du projet</h2>
-                <p>Tous ces champs restent modifiables sur la page du projet.</p>
+                <p>Deux champs seulement. Tout reste modifiable sur la page du projet.</p>
               </div>
             </div>
-            <BriefFields
-              form={form}
-              onChange={onChange}
-              onLogoFile={handleLogoFile}
-              logoBusy={logoBusy}
-              onClearLogo={() => onChange({ logo: "" })}
-            />
+            <BriefFields form={form} onChange={onChange} />
           </section>
 
           <section className="card card-pad" style={{ marginTop: 16 }}>
             <div className="card-head">
               <span className="step-badge">2</span>
               <div>
-                <h2>Vidéos, photos et briefs</h2>
+                <h2>Vidéos, audios et briefs</h2>
                 <p>
-                  Ajoutez autant de vidéos que nécessaire (dossier <code>raw/</code>), vos photos et logos ainsi que vos
-                  briefs en fichiers (dossier <code>refs/</code>). Vous pourrez aussi en ajouter après la création.
+                  Ajoutez vos vidéos à clipper, vos B-rolls, vos CTA, vos musiques et vos briefs en fichiers. Vous
+                  pourrez aussi en ajouter après la création, depuis la médiathèque.
                 </p>
               </div>
             </div>
@@ -253,60 +202,46 @@ export default function NewCampaignPage() {
               </span>
               <div className="dropzone-file">
                 <b>Déposer ou choisir des fichiers</b>
-                <span>Vidéos (plusieurs Go acceptés), photos, audios, briefs (.txt, .md, .pdf, .docx — texte lu automatiquement) — plusieurs fichiers à la fois.</span>
+                <span>
+                  Vidéos (plusieurs Go acceptés), audios, images, briefs (.txt, .md, .pdf, .docx avec texte lu
+                  automatiquement), plusieurs fichiers à la fois.
+                </span>
               </div>
             </div>
             {files.length > 0 && (
               <ul className="cf-files">
-                {files.map((f) => {
-                  const isLogo = f.kind === "photo" && sanitizeFileName(f.file.name) === logoBase;
-                  return (
-                    <li key={f.key} className="cf-file">
-                      <span className="cf-file-ico">
-                        {f.kind === "video" ? (
-                          <Film size={17} />
-                        ) : f.kind === "photo" ? (
-                          <ImageIcon size={17} />
-                        ) : f.kind === "audio" ? (
-                          <Icon name="bolt" size={17} />
-                        ) : (
-                          <FileText size={17} />
-                        )}
+                {files.map((f) => (
+                  <li key={f.key} className="cf-file">
+                    <span className="cf-file-ico">
+                      {f.kind === "video" ? (
+                        <Film size={17} />
+                      ) : f.kind === "photo" ? (
+                        <ImageIcon size={17} />
+                      ) : f.kind === "audio" ? (
+                        <Icon name="music" size={17} />
+                      ) : (
+                        <FileText size={17} />
+                      )}
+                    </span>
+                    <span className="cf-file-main">
+                      <b title={f.file.name}>{f.file.name}</b>
+                      <span>
+                        {kindText(f.kind)} · {Math.max(1, Math.round(f.file.size / 1024))} Ko
                       </span>
-                      <span className="cf-file-main">
-                        <b title={f.file.name}>
-                          {f.file.name}
-                          {isLogo ? " · logo (filigrane)" : ""}
-                        </b>
-                        <span>
-                          {kindText(f.kind)} · {Math.max(1, Math.round(f.file.size / 1024))} Ko
-                        </span>
-                      </span>
-                      <div className="cf-file-actions">
-                        {f.kind === "photo" && (
-                          <button
-                            type="button"
-                            className={`btn btn-ghost btn-xs ${isLogo ? "logo-on" : ""}`}
-                            onClick={() => void setLogoFromPending(f)}
-                            disabled={logoBusy}
-                            title="Définir cette image comme logo"
-                          >
-                            {isLogo ? "Logo ✓" : "Logo"}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn-danger-ghost btn-xs"
-                          aria-label={`Retirer ${f.file.name}`}
-                          title="Retirer le fichier"
-                          onClick={() => removePending(f)}
-                        >
-                          <X size={14} />
-                        </button>
-                      </div>
-                    </li>
-                  );
-                })}
+                    </span>
+                    <div className="cf-file-actions">
+                      <button
+                        type="button"
+                        className="btn btn-danger-ghost btn-xs"
+                        aria-label={`Retirer ${f.file.name}`}
+                        title="Retirer le fichier"
+                        onClick={() => removePending(f)}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </li>
+                ))}
               </ul>
             )}
           </section>

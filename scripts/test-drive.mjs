@@ -524,8 +524,8 @@ await check("fenêtres B-roll : 1 coupe (18 %) ou 2 coupes (≥ 26 s), rotation 
   const one = buildBrollWindows(15, 0, files);
   assert.equal(one.length, 1);
   assert.equal(one[0].path, "/tmp/b1.mp4");
-  assert.equal(one[0].len, 2.2);
-  assert.ok(one[0].at > 2 && one[0].at < 3.5);
+  assert.equal(one[0].len, 3.6);
+  assert.ok(one[0].at >= 2 && one[0].at < 4.5);
   assert.equal(one[0].offset, 0);
   const two = buildBrollWindows(30, 0, files);
   assert.equal(two.length, 2);
@@ -537,10 +537,13 @@ await check("fenêtres B-roll : 1 coupe (18 %) ou 2 coupes (≥ 26 s), rotation 
   const rotated = buildBrollWindows(30, 1, files);
   assert.equal(rotated[0].path, "/tmp/b2.mp4");
   assert.equal(rotated[1].path, "/tmp/b1.mp4");
-  // B-roll court : la coupe est raccourcie, jamais au-delà de sa durée.
+  // B-roll de moins de 2,4 s : jamais utilisé (les plans trop courts sont écartés).
   const short = buildBrollWindows(12, 0, [{ path: "/tmp/b3.mp4", name: "b3.mp4", meta: { duration: 1.1 } }]);
-  assert.equal(short.length, 1);
-  assert.ok(short[0].len <= 1.1);
+  assert.equal(short.length, 0);
+  // B-roll de 2,4 s : coupe complète de 2,4 s maximum.
+  const justLong = buildBrollWindows(26, 0, [{ path: "/tmp/b3.mp4", name: "b3.mp4", meta: { duration: 2.5 } }]);
+  assert.equal(justLong.length, 2);
+  assert.ok(justLong.every((w) => w.len >= 2.39 && w.len <= 2.5));
   // B-roll sans piste audio ou 0,5 s : ignoré.
   assert.deepEqual(buildBrollWindows(12, 0, [{ path: "/tmp/b4.mp4", name: "b4.mp4", meta: { duration: 0.5 } }]), []);
   // Avec 4 B-rolls, les clips successifs prennent les suivants sans reprendre ceux du clip précédent.

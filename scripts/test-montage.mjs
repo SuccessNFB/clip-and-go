@@ -300,7 +300,7 @@ await check("analyzeClips : targetClips plafonne la sélection, le mode strict g
 // ---------------------------------------------------------------------------
 // B-rolls pertinents et SFX
 // ---------------------------------------------------------------------------
-await check("B-rolls : seuls les fichiers en lien avec le clip sont retenus, coupes courtes alignées", () => {
+await check("B-rolls : seuls les fichiers en lien avec le clip sont retenus, coupes longues alignées", () => {
   const files = [
     { path: "/b/chantier.mp4", name: "broll_chantier_beton.mp4", meta: { duration: 8 } },
     { path: "/b/cuisine.mp4", name: "broll_cuisine_chef.mp4", meta: { duration: 8 } },
@@ -309,6 +309,8 @@ await check("B-rolls : seuls les fichiers en lien avec le clip sont retenus, cou
   const ranked = rankBrollFiles("On coule le béton du chantier avant la pluie.", files);
   assert.ok(ranked.length >= 1);
   assert.equal(ranked[0].file.name, "broll_chantier_beton.mp4");
+  // Un simple préfixe ou un mot hors sujet ne suffit plus : pertinence stricte (score >= 2).
+  assert.equal(rankBrollFiles("On parle de chantiers lointains.", files).some((x) => x.file.name === "broll_cuisine_chef.mp4"), false);
   const words = Array.from({ length: 24 }, (_, i) => ({ w: "mot", s: i * 0.9, e: i * 0.9 + 0.6 }));
   const wins = buildBrollWindows(26, 0, files, {
     relevantOnly: true,
@@ -319,7 +321,7 @@ await check("B-rolls : seuls les fichiers en lien avec le clip sont retenus, cou
   assert.ok(wins.length >= 1 && wins.length <= 2);
   for (const w of wins) {
     assert.equal(w.name, "broll_chantier_beton.mp4");
-    assert.ok(w.len >= 0.9 && w.len <= 1.9, `durée de coupe ${w.len}`);
+    assert.ok(w.len >= 2.4 && w.len <= 4.2, `durée de coupe longue ${w.len}`);
     assert.ok(w.at >= words[1].s - 0.01 || w.at >= 1.4, "coupe alignée sur un mot");
     assert.ok(w.at + w.len < 26, "coupe dans le clip");
     assert.ok(w.fade >= 0.08 && w.fade <= 0.18, "fondu alpha");
@@ -332,10 +334,13 @@ await check("B-rolls : seuls les fichiers en lien avec le clip sont retenus, cou
   assert.equal(none.length, 0, "aucun B-roll hors sujet");
   const legacy = buildBrollWindows(26, 0, files.slice(0, 1).map((f) => ({ ...f, meta: { duration: 8 } })));
   assert.equal(legacy.length, 2, "ancienne rotation conservée sans contexte (2 emplacements sur 26 s)");
-  assert.ok(legacy.every((w) => w.path === "/b/chantier.mp4" && w.len >= 1.5));
+  assert.ok(legacy.every((w) => w.path === "/b/chantier.mp4" && w.len >= 2.4), "B-rolls longs aussi sans contexte");
+  // Un B-roll de moins de 2,4 s n'est jamais utilisé.
+  const tiny = buildBrollWindows(26, 0, [{ path: "/b/t.mp4", name: "t.mp4", meta: { duration: 1.8 } }]);
+  assert.equal(tiny.length, 0);
 });
 
-await check("SFX : 5 effets synthétisés localement, cues contextuels max 5, CTA prioritaire", async () => {
+await check("SFX : 5 effets synthétisés localement, hook sonore + cues contextuels max 8, CTA prioritaire", async () => {
   assert.deepEqual([...SFX_KINDS].sort(), ["impact", "pop", "riser", "tick", "whoosh"]);
   const bank = await buildSfxBank(WORK, () => {});
   assert.equal(Object.keys(bank).length, 5, `banque complète (reçu ${Object.keys(bank).join(",")})`);
@@ -344,14 +349,17 @@ await check("SFX : 5 effets synthétisés localement, cues contextuels max 5, CT
     brollAt: [6, 12, 14],
     ctaAt: 16,
   });
-  assert.ok(cues.length <= 5 && cues.length >= 4);
+  assert.ok(cues.length <= 8 && cues.length >= 5, `hook sonore complet (reçu ${cues.length})`);
   const kinds = cues.map((c) => c.kind);
   assert.ok(kinds.includes("whoosh") && kinds.includes("pop"));
   assert.ok(kinds.includes("riser") && kinds.includes("impact"), "riser + impact au CTA");
-  assert.ok(kinds.indexOf("impact") < cues.length, "impact présent malgré les ticks B-roll");
+  const hookImpact = cues.find((c) => c.kind === "impact" && c.at < 0.2);
+  assert.ok(hookImpact && hookImpact.gain >= 0.4, "impact marqué dès le hook");
+  assert.ok(cues.filter((c) => c.at < 1.5).length >= 2, "plusieurs effets sur l'ouverture");
   assert.ok(cues.every((c) => c.at >= 0 && c.at < 22));
   const early = sfxCuesForClip(bank, 8, {});
-  assert.ok(early.every((c) => c.kind === "whoosh" || c.kind === "pop"));
+  assert.ok(early.some((c) => c.kind === "impact" && c.at < 0.2), "hook sonore même sans B-roll ni CTA");
+  assert.ok(early.every((c) => c.at >= 0 && c.at < 8));
 });
 
 // ---------------------------------------------------------------------------
@@ -509,7 +517,7 @@ await check("referencePacing : cadence, première coupe et densité pilotent le 
     layout: "cover",
     tokens: tok,
   });
-  assert.ok(html.includes('"titleIn":0.8'), "entrée du titre calée sur la première coupe");
+  assert.ok(html.includes('"titleIn":0.3'), "entrée du titre rapide pour le hook (plafonnée à 0,3 s)");
   assert.ok(html.includes('"decorFactor":'), "décor calé sur la cadence");
   assert.ok(html.includes('"textDensity":"high"'), "densité de texte transmise à la composition");
 });
@@ -528,11 +536,11 @@ await check("B-rolls calés sur le rythme : firstCutSec, cutsPerMin et densité"
     styleProfile: { cutsPerMin: 36, firstCutSec: 0.9, shotLengthSec: 1.6, textDensity: "high" },
   });
   assert.equal(denseCtx.firstCutSec, 0.9);
-  assert.equal(denseCtx.maxBrollLen, 1.6);
+  assert.equal(denseCtx.maxBrollLen, 2.6, "plancher de 2,6 s même sur référence rapide");
   const dense = buildBrollWindows(26, 0, files, denseCtx);
-  assert.ok(dense.length >= 2, `plusieurs coupes à 36/min (reçu ${dense.length})`);
+  assert.ok(dense.length >= 1 && dense.length <= 2, `coupes lisibles à 36/min (reçu ${dense.length})`);
   assert.ok(dense[0].at <= 2.4, `premier B-roll près de firstCutSec (${dense[0].at})`);
-  assert.ok(dense.every((w) => w.len <= 1.6 + 0.001), "longueur calée sur shotLengthSec");
+  assert.ok(dense.every((w) => w.len >= 2.4 && w.len <= 2.6 + 0.001), "longueur lisible, jamais écourtée sous 2,4 s");
   assert.ok(dense.every((w) => w.rhythm && w.rhythm.cutsPerMin === 36 && w.rhythm.firstCutSec === 0.9));
   const slowCtx = buildBrollContext({
     clipText: text,

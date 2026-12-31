@@ -1085,12 +1085,12 @@ SELECTION RULES (non-negotiable):
 
 ${viralPromptBlock()}${performance}
 
-PACKAGING RULES:
+PACKAGING RULES (writing quality is graded strictly):
 - Write title, hook, caption, description, hashtags and reason ${langName(ctx.language)}.
-- title: strongest concrete idea, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie.
-- hook: the on-screen opening line, one complete specific sentence, max 55 characters. Prefer a bold direct statement, a concrete curiosity gap, a relatable callout or a first-person/job opener. Avoid generic questions ("Tu savais que...?", "Et si je te disais...?") and hollow teasers.
-- caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Do not include hashtags in caption (they are listed separately).
-- description: 1 to 2 sentences adding useful context (120 to 220 characters).
+- hook: the on-screen opening line, one complete specific sentence, max 55 characters, with the concrete subject in the FIRST 3 WORDS. Choose a bold statement, a surprising number, a concrete mistake, a direct callout or a vivid image taken from the transcript. Never open with a generic question ("Tu savais que...?", "Et si je te disais...?", "Est-ce que...?"), a greeting, "Dans cette vid\xE9o" or a hollow teaser ("Voici ce que personne ne te dit"). The hook must make sense on its own and create a curiosity gap that the clip actually pays off.
+- title: strongest concrete idea or promise, max 60 characters, no final period, no hashtags, no quotes, no clickbait lie. It must be different from the hook (reformulate, do not copy it) and contain a precise word or number from the clip.
+- caption: ready-to-post caption, ${PLATFORM_GUIDE[ctx.platform]} Max 220 characters. Start with the strongest idea, end on the clip's payoff or punchline (never on a generic CTA like "lien en bio", "abonne-toi", "commente"). Do not include hashtags in caption (they are listed separately).
+- description: 1 to 2 sentences adding useful context or the concrete lesson (120 to 220 characters).
 - hashtags: 3 to 5 relevant lowercase hashtags specific to the clip topic, each starting with #. No generic filler like #viral or #fyp unless the campaign brief requires it.
 - Do NOT write a quote field.
 - scores: integers. hook, clarity, emotion, share from 0 to 10; overall from 0 to 100. Calibrate: 85+ only for truly outstanding moments, 70-84 good, below 70 weak. Favor funny, human, conversational moments over dry useful ones when both are complete.
@@ -1458,19 +1458,74 @@ ${hashtags.join(" ")}`.trim();
   };
 }
 var VIRAL_MIN_SCORE = 66;
+var HOOK_POWER_RE = /\b(secret|erreur|jamais|toujours|argent|peur|r[eê]ve|libert[eé]|million|milliard|gratuit|rapide|facile|meilleur|pire|vrai|v[eé]rit[eé]|probl[eè]me|stop|maintenant|aujourd'hui|personne|tout le monde|why|how|never|always|money|free|best|worst|mistake)\b/i;
+var GENERIC_QUESTION_RE = /^(?:tu savais|le savais-tu|savez-vous|et si je te disais|et si on|est-ce que|pourquoi est-ce que|did you know|what if)\b/i;
+function hookScore(sentence, order) {
+  const t = sentence.trim();
+  if (t.length < 12) return -10;
+  let score = 0;
+  const words = t.split(/\s+/).filter(Boolean).length;
+  if (t.length >= 20 && t.length <= 60 && words >= 4) score += 4;
+  else if (t.length <= 72 && words >= 3) score += 1;
+  if (NUMERIC_RE.test(t)) score += 4;
+  else if (/\d/.test(t)) score += 2;
+  if (HOOK_POWER_RE.test(t)) score += 3;
+  if (STRONG_HOOK_RE.test(t) && !GENERIC_QUESTION_RE.test(t)) score += 2;
+  if (CALLOUT_RE.test(t)) score += 3;
+  if (GENERIC_QUESTION_RE.test(t)) score -= 5;
+  else if (/[?？]$/.test(t)) score -= 1;
+  if (WEAK_START_RE.test(t)) score -= 6;
+  if (order === 0) score += 4;
+  else if (order === 1) score += 2;
+  else if (order === 2) score += 1;
+  return score;
+}
+function titleScore(sentence, hookSrc) {
+  const t = sentence.trim();
+  if (t.length < 10 || t === hookSrc) return -10;
+  let score = 0;
+  if (t.length <= 60 && t.length >= 16) score += 4;
+  else if (t.length <= 88) score += 1;
+  if (NUMERIC_RE.test(t) || /\d/.test(t)) score += 3;
+  if (HOOK_POWER_RE.test(t)) score += 2;
+  if (STRONG_HOOK_RE.test(t)) score += 2;
+  if (WEAK_START_RE.test(t)) score -= 4;
+  return score;
+}
 function extractLabels(slice, startSec) {
   const complete = slice.filter((x) => x.kind !== "fragment");
   const near = complete.filter((x) => x.s >= startSec - 0.05 && x.s < startSec + 16);
   const pool = (near.length ? near : complete).map((x) => formatSentence(stripSpokenFillers(x.text))).filter((t) => t.length >= 8);
   if (!pool.length) return null;
   const words = (t) => t.split(/\s+/).filter(Boolean).length;
-  const short = pool.find((t) => t.length <= 60 && t.length >= 12 && words(t) >= 3);
-  const medium = pool.find((t) => t.length <= 88 && t.length >= 12 && words(t) >= 3);
-  const hookSrc = short || medium || pool[0];
-  const titleSrc = medium || short || pool[0];
+  const usable = pool.filter((t) => t.length >= 12 && words(t) >= 3);
+  const candidates = usable.length ? usable : pool;
+  let hookSrc = candidates[0];
+  let bestHook = -Infinity;
+  candidates.slice(0, 6).forEach((t, i) => {
+    const sc = hookScore(t, i);
+    if (sc > bestHook) {
+      bestHook = sc;
+      hookSrc = t;
+    }
+  });
+  let titleSrc = "";
+  let bestTitle = -Infinity;
+  for (const t of candidates) {
+    if (t === hookSrc) continue;
+    const sc = titleScore(t, hookSrc);
+    if (sc > bestTitle) {
+      bestTitle = sc;
+      titleSrc = t;
+    }
+  }
+  if (!titleSrc) {
+    const medium = candidates.find((t) => t.length <= 88 && t !== hookSrc);
+    titleSrc = medium || shortClause(hookSrc, 88);
+  }
   const hook = hookSrc.length <= 60 ? hookSrc : shortClause(hookSrc, 60);
   const title = titleSrc.length <= 88 ? titleSrc : shortClause(titleSrc, 88);
-  const others = pool.filter((t) => t !== titleSrc && t !== hookSrc);
+  const others = candidates.filter((t) => t !== titleSrc && t !== hookSrc);
   const description = clipSentence(others.length ? others.slice(0, 2).join(" ") : pool[0], 180);
   return { title, hook, description, quote: "" };
 }
@@ -7242,14 +7297,14 @@ function sanitizeReferenceUrls(raw) {
     try {
       u = new URL(v);
     } catch {
-      throw new Error("Lien de r\xE9f\xE9rence invalide : collez une adresse YouTube, TikTok, Shorts ou Reels en https.");
+      throw new Error("Lien de r\xE9f\xE9rence invalide : collez une adresse TikTok, YouTube ou Instagram en https.");
     }
     if (u.protocol !== "https:" && u.protocol !== "http:") {
       throw new Error("Lien de r\xE9f\xE9rence invalide : seules les adresses https sont accept\xE9es.");
     }
     const host = u.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
     if (!REFERENCE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
-      throw new Error("Lien de r\xE9f\xE9rence non pris en charge : YouTube, TikTok, Shorts, Reels, Facebook ou Vimeo.");
+      throw new Error("Lien de r\xE9f\xE9rence non pris en charge : TikTok, YouTube ou Instagram (Shorts, Reels, Facebook et Vimeo accept\xE9s aussi).");
     }
     u.protocol = "https:";
     const url = u.toString();
@@ -7381,8 +7436,8 @@ function normalizeBriefInput(input, meta) {
   const minDur = int(pick("minDur", prev?.minDur ?? 15), 15, 10, 90);
   let maxDur = int(pick("maxDur", prev?.maxDur ?? 60), 60, 12, 120);
   if (maxDur <= minDur + 4) maxDur = Math.min(120, minDur + 15);
-  const sfx = typeof input.sfx === "boolean" ? input.sfx : prev ? prev.sfx : true;
-  const cutSilences = typeof input.cutSilences === "boolean" ? input.cutSilences : prev ? prev.cutSilences : true;
+  const sfx = true;
+  const cutSilences = true;
   const inOpts = has("options") && input.options && typeof input.options === "object" ? input.options : {};
   const prevOpts = prev?.options;
   const optBool = (k) => typeof inOpts[k] === "boolean" ? inOpts[k] : typeof prevOpts?.[k] === "boolean" ? prevOpts[k] : true;
@@ -7399,6 +7454,8 @@ function normalizeBriefInput(input, meta) {
   const referenceUrls = has("referenceUrls") ? sanitizeReferenceUrls(input.referenceUrls) : prevRefs;
   const refsChanged = JSON.stringify(referenceUrls) !== JSON.stringify(prevRefs);
   const referenceStyle = refsChanged ? null : prev?.referenceStyle ?? null;
+  const favorites = has("favorites") ? Array.from(new Set(toList(input.favorites).map((n) => str(n).trim().slice(0, 200)).filter(Boolean))).slice(0, 1e3) : Array.isArray(prev?.favorites) ? prev.favorites : [];
+  const paused = typeof input.paused === "boolean" ? input.paused : prev?.paused === true;
   return {
     version: 1,
     slug: meta.slug,
@@ -7435,6 +7492,8 @@ function normalizeBriefInput(input, meta) {
     referenceStyle,
     options,
     brandKit,
+    favorites,
+    paused,
     ...typography ? { typography } : {}
   };
 }
@@ -7530,6 +7589,9 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
     `SELECT id FROM projects WHERE campaign_id = ? AND status IN (${deps.activeStatuses.map(() => "?").join(",")}) LIMIT 1`
   ).bind(id, ...deps.activeStatuses).first();
   if (activeGen) return { ok: false, status: 409, error: "Une g\xE9n\xE9ration est d\xE9j\xE0 en cours pour cette campagne." };
+  if (brief.paused === true) {
+    return { ok: false, status: 409, error: "Campagne en pause : reprenez-la avant de lancer une g\xE9n\xE9ration." };
+  }
   const sourceUrl = overrides.sourceUrl || "";
   if (!sourceUrl) {
     const rawMedia = await env.DB.prepare(
@@ -7588,8 +7650,27 @@ async function createCampaignGeneration(env, deps, row, brief, overrides = {}) {
   const pid = newId("prj");
   const now = nowMs();
   const title = `${String(row.name).slice(0, 90)} \u2014 clips${sourceUrl ? " (lien)" : ""}`;
-  const strictBrief = isStrictBrief(brief);
-  const briefOpts = brief.options;
+  let activeBrief = brief;
+  if (!brief.brandKit) {
+    try {
+      const { results: nameRows } = await env.DB.prepare(
+        "SELECT name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND status = 'ready' LIMIT 40"
+      ).bind(id).all();
+      const detected = await extractBrandProfile(env, null, {
+        message: String(brief.notes || "").slice(0, 900) || String(row.name || ""),
+        campaignName: String(row.name || ""),
+        campaignNotes: brief.notes || "",
+        fileNames: (nameRows || []).map((f) => String(f.name || "")).filter(Boolean)
+      });
+      if (detected) {
+        activeBrief = { ...brief, brandKit: detected };
+        await env.DB.prepare("UPDATE campaigns SET brief = ? WHERE id = ?").bind(JSON.stringify(activeBrief), id).run();
+      }
+    } catch {
+    }
+  }
+  const strictBrief = isStrictBrief(activeBrief);
+  const briefOpts = activeBrief.options;
   const options = {
     captions: briefOpts?.captions !== false,
     hook: briefOpts?.hook !== false,
@@ -7729,11 +7810,12 @@ function registerCampaignRoutes(app2, deps) {
     const existing = safeJsonParse(row.brief, null);
     if (!existing) return error("Brief de campagne illisible.", 500);
     const keys = Object.keys(body);
-    const categoriesOnly = keys.length > 0 && keys.every((k) => k === "fileCategories");
+    const categoriesOnly = keys.length > 0 && keys.every((k) => k === "fileCategories" || k === "favorites");
     if (row.status === "generating" && categoriesOnly) {
-      const fileCategories = sanitizeFileCategories(body.fileCategories, existing.fileCategories);
+      const fileCategories = body.fileCategories !== void 0 ? sanitizeFileCategories(body.fileCategories, existing.fileCategories) : existing.fileCategories;
+      const favorites = body.favorites !== void 0 ? Array.from(new Set(toList(body.favorites).map((n) => str(n).trim().slice(0, 200)).filter(Boolean))).slice(0, 1e3) : existing.favorites || [];
       const now2 = nowMs();
-      const brief2 = { ...existing, fileCategories, updatedAt: new Date(now2).toISOString() };
+      const brief2 = { ...existing, fileCategories, favorites, updatedAt: new Date(now2).toISOString() };
       await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(brief2), now2, id).run();
       const updated2 = await getCampaignRow(env, id);
       return json({ campaign: { ...mapCampaign(updated2 || row), brief: brief2 } });
@@ -7757,6 +7839,34 @@ function registerCampaignRoutes(app2, deps) {
     await env.DB.prepare("UPDATE campaigns SET name = ?, brief = ?, updated_at = ? WHERE id = ?").bind(name, JSON.stringify(brief), now, id).run();
     const updated = await getCampaignRow(env, id);
     return json({ campaign: { ...mapCampaign(updated || row), brief } });
+  });
+  app2.post("/api/campaigns/:id/pause", async (c) => {
+    const id = c.req.param("id");
+    const env = c.env;
+    const row = await getCampaignRow(env, id);
+    if (!row) return error("Campagne introuvable.", 404);
+    const existing = safeJsonParse(row.brief, null);
+    if (!existing) return error("Brief de campagne illisible.", 500);
+    const body = await c.req.json().catch(() => ({}));
+    const paused = body.paused === true;
+    const now = nowMs();
+    const iso = new Date(now).toISOString();
+    const brief = { ...existing, paused, updatedAt: iso };
+    await env.DB.prepare("UPDATE campaigns SET brief = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(brief), now, id).run();
+    if (paused) {
+      const statuses = deps.activeStatuses.length ? deps.activeStatuses : ["queued", "processing"];
+      await env.DB.prepare(
+        `UPDATE projects SET status = 'error', error = ?, stage = ?, updated_at = ?
+         WHERE campaign_id = ? AND status IN (${statuses.map(() => "?").join(",")})`
+      ).bind("Campagne mise en pause.", "Campagne mise en pause.", now, id, ...statuses).run();
+      if (String(row.status) === "generating") {
+        await env.DB.prepare("UPDATE campaigns SET status = 'error', error = ?, updated_at = ? WHERE id = ?").bind("Campagne mise en pause.", now, id).run();
+      }
+    } else if (String(row.status) === "error" && String(row.error || "") === "Campagne mise en pause.") {
+      await env.DB.prepare("UPDATE campaigns SET status = 'draft', error = NULL, generation_id = NULL, updated_at = ? WHERE id = ?").bind(now, id).run();
+    }
+    const updated = await getCampaignRow(env, id);
+    return json({ ok: true, campaign: { ...mapCampaign(updated || row), brief } });
   });
   app2.delete("/api/campaigns/:id", async (c) => {
     const id = c.req.param("id");
@@ -7930,6 +8040,10 @@ function registerCampaignRoutes(app2, deps) {
         const categories = { ...brief.fileCategories };
         delete categories[fileName];
         next.fileCategories = categories;
+        changed = true;
+      }
+      if (Array.isArray(brief.favorites) && brief.favorites.includes(fileName)) {
+        next.favorites = brief.favorites.filter((n) => n !== fileName);
         changed = true;
       }
       if (changed) {
@@ -8697,6 +8811,10 @@ async function runAutomation(env, deps, opts) {
       skippedCampaigns.push({ id, name, reason: "brief illisible" });
       continue;
     }
+    if (brief.paused === true) {
+      skippedCampaigns.push({ id, name, reason: "campagne en pause" });
+      continue;
+    }
     const unclipped = await unclippedCampaignMainVideos(env, id, brief);
     if (!unclipped.length) {
       skippedCampaigns.push({ id, name, reason: "aucun nouveau talk \xE0 clipper" });
@@ -8813,8 +8931,12 @@ function registerAutomationRoutes(app2, deps, hooks = {}) {
   app2.post("/api/automation/campaigns/:id", async (c) => {
     const id = c.req.param("id");
     const body = await c.req.json().catch(() => ({}));
-    const exists = await c.env.DB.prepare("SELECT id FROM campaigns WHERE id = ?").bind(id).first();
+    const exists = await c.env.DB.prepare("SELECT id, brief FROM campaigns WHERE id = ?").bind(id).first();
     if (!exists) return error("Campagne introuvable.", 404);
+    if (body.active === true) {
+      const brief = safeJsonParse(exists.brief, null);
+      if (brief?.paused === true) return error("Campagne en pause : reprenez-la avant de l'activer pour l'agent automatique.");
+    }
     const state = await setCampaignAutomation(c.env, id, body.active === true);
     return json({ ok: true, state });
   });
