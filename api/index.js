@@ -6121,7 +6121,7 @@ function bootstrapScript(env) {
       cd ${ROOT}
       rm -rf clip-and-go
       git clone --depth 1 https://github.com/${repo}.git clip-and-go
-      cd clip-and-go/runner && npm ci --no-audit --no-fund && npx remotion browser ensure
+      cd clip-and-go/runner && npm ci --no-audit --no-fund && npx --no-install hyperframes browser ensure && npx remotion browser ensure
       uv venv --python 3.12 ${ROOT}/whisper-env
       uv pip install --python ${ROOT}/whisper-env/bin/python faster-whisper
       ${ROOT}/whisper-env/bin/python -c "from faster_whisper import WhisperModel; WhisperModel(\\"small\\", device=\\"cpu\\", compute_type=\\"int8\\", download_root=\\"${ROOT}/whisper-models\\")"
@@ -6148,6 +6148,9 @@ function workerLaunchScript(env) {
     // Sandbox déjà créée avant la mise à niveau yt-dlp + PO tokens (sans cookies) : installation unique.
     `if [ -f scripts/sandbox-ytdlp-setup.sh ] && [ ! -f ${ROOT}/YTDLP_SETUP_OK ]; then`,
     `  if [ "$(id -u)" = "0" ]; then runuser -u ubuntu -- env HOME=${ROOT} PATH="$PATH" bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; else HOME=${ROOT} bash scripts/sandbox-ytdlp-setup.sh >> ${ROOT}/worker.log 2>&1 || true; fi`,
+    `fi`,
+    `if [ ! -f ${ROOT}/HF_BROWSER_OK ]; then`,
+    `  if [ "$(id -u)" = "0" ]; then runuser -u ubuntu -- env HOME=${ROOT} bash -lc 'cd ${ROOT}/clip-and-go/runner && npx --no-install hyperframes browser ensure' >> ${ROOT}/worker.log 2>&1 && touch ${ROOT}/HF_BROWSER_OK || true; else (cd ${ROOT}/clip-and-go/runner && HOME=${ROOT} npx --no-install hyperframes browser ensure >> ${ROOT}/worker.log 2>&1 && touch ${ROOT}/HF_BROWSER_OK) || true; fi`,
     `fi`,
     `echo "=== run $(date -u +%FT%TZ) ===" >> ${ROOT}/worker.log`,
     // Un seul worker par sandbox : un déclenchement concurrent (watchdog, double clic) sort sans effet.
@@ -6176,6 +6179,8 @@ function runnerEnv(env, sandboxName) {
     MAX_RUN_SECONDS: "2100",
     IDLE_EXIT_SECONDS: "30",
     REMOTION_CONCURRENCY: "4",
+    REMOTION_SCALE: "2",
+    HYPERFRAMES_QUALITY: "delivery",
     HOME: ROOT,
     PATH: `${ROOT}/.local/bin:${ROOT}/.deno/bin:/vercel/.local/bin:/vercel/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
   };

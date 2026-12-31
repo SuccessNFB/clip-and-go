@@ -35,7 +35,7 @@ const STAGES = [
   { key: "prep", label: "Brief & préparation", hint: "Clipio lit le brief et inspecte les rushs." },
   { key: "transcribe", label: "Transcription", hint: "Chaque parole est transcrite et calée sur la table de montage." },
   { key: "select", label: "Meilleurs moments", hint: "Clipio repère les accroches et les passages les plus forts." },
-  { key: "render", label: "Montage 1080×1920", hint: "Habillage, sous-titres et rendu 1080×1920." },
+  { key: "render", label: "Montage 4K", hint: "Habillage, sous-titres et rendu 4K (2160×3840)." },
 ];
 
 const CLIPIO_MSGS: Record<number, string[]> = {
@@ -55,7 +55,7 @@ const CLIPIO_MSGS: Record<number, string[]> = {
     "Les meilleurs moments partent au montage.",
   ],
   3: [
-    "J'habille tes clips en 1080×1920 (1080×1920)…",
+    "J'habille tes clips en 4K 2160×3840…",
     "Titres animés, sous-titres et montage : c'est parti.",
     "Chaque image est rendue puis publiée dans ta bibliothèque.",
   ],
@@ -263,7 +263,7 @@ function StageRenderAnim({ project, clips }: { project: Project; clips: Clip[] }
           <div className="sess-mock-scan" aria-hidden="true" />
           <div className="sess-mock-top">
             <span className="sess-mock-pill">9:16</span>
-            <span className="sess-mock-pill">1080×1920</span>
+            <span className="sess-mock-pill">2160×3840</span>
           </div>
           <div className="sess-mock-title" style={{ color: styleMeta.ink }}>
             <span style={{ background: styleMeta.accent }}>{styleMeta.preview}</span>
@@ -288,7 +288,7 @@ function StageRenderAnim({ project, clips }: { project: Project; clips: Clip[] }
           </div>
           <div className="sess-mock-stat">
             <small>Sortie</small>
-            <b>1080×1920</b>
+            <b>2160×3840</b>
           </div>
           <div className="sess-mock-stat">
             <small>Clips</small>
@@ -301,7 +301,7 @@ function StageRenderAnim({ project, clips }: { project: Project; clips: Clip[] }
         </div>
       </div>
       <div className="sess-anim-caption">
-        <span className="sess-live-dot" /> {project.stage || "Rendu 1080×1920 en cours"} · {Math.round(project.progress)} %
+        <span className="sess-live-dot" /> {project.stage || "Rendu 4K en cours"} · {Math.round(project.progress)} %
       </div>
     </div>
   );
@@ -589,7 +589,7 @@ export default function SessionPage() {
                 ? "Le rendu s'est arrêté. Clipio peut le relancer."
                 : queued
                   ? "Le projet attend le moteur de rendu : la session démarre dès qu'il est disponible."
-                  : "Clipio lit le brief, regarde les vidéos et fabrique tes clips en 1080×1920."}
+                  : "Clipio lit le brief, regarde les vidéos et fabrique tes clips en 4K (2160×3840)."}
           </p>
         </div>
         <div className="sess-head-side">
@@ -607,7 +607,7 @@ export default function SessionPage() {
                   : `Temps estimé : ~${formatEta(eta.totalSec)}`}
               </span>
             )}
-            <span className="sess-pill sess-pill-strong">1080×1920</span>
+            <span className="sess-pill sess-pill-strong">4K 2160×3840</span>
           </div>
           <ClipioCompanion
             label="Clipio"
@@ -630,13 +630,13 @@ export default function SessionPage() {
                 : project.status === "error"
                   ? "Relance le rendu : je reprends là où on s'était arrêté."
                   : queued
-                    ? "Dès que le moteur de rendu est disponible, je lance la transcription et le montage des clips en 1080×1920."
+                    ? "Dès que le moteur de rendu est disponible, je lance la transcription et le montage des clips en 4K (2160×3840)."
                     : "Je transcris, je repère les meilleurs moments puis je monte les 10 meilleurs clips en parallèle."
             }
             tips={
               done
                 ? ["« Refaire le copy » réécrit titres, accroches et légendes.", "Modifie tes vidéos de référence dans le brief du projet pour changer de montage.", "Les clips sont aussi rangés dans la Bibliothèque."]
-                : ["La transcription se fait localement (Whisper).", "Les meilleurs moments sont classés avec les données de performance 2026.", "Chaque clip sort en 1080×1920."]
+                : ["La transcription se fait localement (Whisper).", "Les meilleurs moments sont classés avec les données de performance 2026.", "Chaque clip sort en 4K (2160×3840)."]
             }
             actions={
               done
@@ -722,7 +722,7 @@ export default function SessionPage() {
                 <h2>
                   {clips.length} clip{clips.length > 1 ? "s" : ""} prêt{clips.length > 1 ? "s" : ""} à publier
                 </h2>
-                <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en 1080×1920.</p>
+                <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en 4K (2160×3840).</p>
               </div>
 
               <div className="ce-layout ce sess-ce">
@@ -777,7 +777,7 @@ export default function SessionPage() {
                         </span>
                         <span className="sess-meta-score">Score {Math.round(selectedClip.score)}</span>
                         <span className="sess-meta-res">
-                          {selectedClip.width && selectedClip.height ? `${selectedClip.width}×${selectedClip.height}` : "1080×1920"}
+                          {selectedClip.width && selectedClip.height ? `${selectedClip.width}×${selectedClip.height}` : "2160×3840"}
                         </span>
                         <h3>{clipTitle}</h3>
                       </div>

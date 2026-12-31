@@ -46,6 +46,7 @@ import {
   initCampaignCheckpoint,
   loadMusicItems,
   planFastAssetSelection,
+  resolveFastAssets,
   probeCampaignAssets,
 } from "./lib/pipeline.mjs";
 import { fetchDriveDirect, isTemporaryDriveError } from "./lib/drive.mjs";
@@ -1004,7 +1005,6 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   const scanMeta = []; // { name, path, meta, words }
   const talksByName = new Map();
   let lastError = null;
-  let localsRemoved = false;
 
   const saveCheckpoint = async (extra = {}) => {
     await api(`/api/runner/projects/${id}/checkpoint`, {
@@ -1438,28 +1438,26 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     campDir,
     maxBroll: 8,
     maxCta: 2,
-    maxMusic: 2,
   });
-  const fetchAsset = async (name, label) => {
+  const ensureRawAsset = async (name) => {
     const f = wordIndex.get(name);
-    if (!f) return;
-    try {
-      await ensureCampaignRaw(campaign, campDir, f, (m) => log(m));
-    } catch (e) {
-      log(`${label} ${name} ignoré : ${e.message}`);
-    }
+    if (!f) return null;
+    return ensureCampaignRaw(campaign, campDir, f, (m) => log(m));
   };
-  for (const name of assetPlan.ctaNames) await fetchAsset(name, "CTA");
-  const musicCandidates = assetPlan.musicNames.filter((name) => wordIndex.has(name));
-  for (const name of musicCandidates) await fetchAsset(name, "musique");
-  for (const name of assetPlan.brollNames) await fetchAsset(name, "B-roll");
-  const ctaAssets = await probeCampaignAssets(campDir, assetPlan.ctaNames, probe);
-  const musicItems = loadMusicItems(musicCandidates, campDir);
-  const brollAssets = await probeCampaignAssets(campDir, assetPlan.brollNames, probe);
+  const { ctaAssets, musicItems, brollAssets } = await resolveFastAssets({
+    plan: assetPlan,
+    ensureRaw: ensureRawAsset,
+    hasRaw: (name) => wordIndex.has(name),
+    probe,
+    maxCta: 2,
+    maxMusic: 2,
+    maxBroll: 8,
+    onError: (label, name, e) => log(`${label} ${name} ignoré : ${e.message}`),
+  });
   log(`assets choisis : ${ctaAssets.length} CTA, ${musicItems.length} musique(s), ${brollAssets.length} B-roll(s) pertinent(s) / ${sets.brolls.length}`);
   const sfxBank = brief.sfx ? await buildSfxBank(dir, (m) => log(m)) : {};
 
-  // 6. Rendu parallèle des clips (1080×1920, CTA intégré avant l'habillage, B-roll pertinents, ducking).
+  // 6. Rendu parallèle des clips (4K 2160×3840, CTA intégré avant l'habillage, B-roll pertinents, ducking).
   const rendered = [];
   let renderedCount = 0;
   const renderStart = Date.now();
@@ -1567,7 +1565,6 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     if (talk.path && talk.path !== talk.origPath) await rm(talk.path, { force: true }).catch(() => {});
     if (!talk.linked && talk.origPath) await rm(talk.origPath, { force: true }).catch(() => {});
   }
-  localsRemoved = true;
 
   if (!rendered.length) {
     throw new Error(`Aucun clip n'a pu être rendu. ${lastError ? String(lastError.message).slice(0, 300) : ""}`);
@@ -1576,8 +1573,8 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   // 7. Publication groupée sur la release GitHub, puis checkpoint + fin de projet.
   await progress(id, "rendering", 94, `Publication de ${rendered.length} clip(s)`, 1800);
   const urls = await publishAndCleanup(project, rendered, (m) => log(m));
-  const payload = buildPublishedClipPayload(rendered, urls, { defaultWidth: 1080, defaultHeight: 1920 });
-  clipMetas.push(...buildClipMetaEntries(rendered, { defaultWidth: 1080, defaultHeight: 1920 }));
+  const payload = buildPublishedClipPayload(rendered, urls, { defaultWidth: 2160, defaultHeight: 3840 });
+  clipMetas.push(...buildClipMetaEntries(rendered, { defaultWidth: 2160, defaultHeight: 3840 }));
   idxOffset += rendered.length;
   // Seuls les talks dont au moins un clip est rendu sont marqués comme clippés : les talks scannés
   // dont aucun clip n'a été retenu ou dont le rendu a échoué restent disponibles pour une relance.
@@ -1659,8 +1656,8 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         idx: c.idx,
         engine: c.engine,
         layout: c.layout || null,
-        width: c.width || 1080,
-        height: c.height || 1920,
+        width: c.width || 2160,
+        height: c.height || 3840,
         durationSec: c.durationSec,
         sourceFile: c.sourceFile || null,
       })),
@@ -1787,6 +1784,7 @@ async function processCampaignJob(project) {
     const sfxBank = brief.sfx ? await buildSfxBank(dir, (m) => log(m)) : {};
     // Seuls brief.music et brief.musics font foi : vider la musique dans l'interface l'enlève vraiment
     // (les rôles Drive mediaRoles ne réinjectent pas une musique non choisie).
+    const styleProfile = brief.referenceStyle && typeof brief.referenceStyle === "object" ? brief.referenceStyle : null;
     const musicNames = campaignMusicNames(brief);
     const musicItems = loadMusicItems(musicNames, campDir, (name) =>
       log(`musique d'ambiance « ${name} » introuvable dans raw/ → ignorée`),
@@ -2106,6 +2104,7 @@ async function processCampaignJob(project) {
             clip: { ...clip, words },
             workDir: dir,
             styleId: brief.style,
+            styleProfile,
             // Clip propre : filigrane et barre de progression retirés (titre + sous-titres seuls).
             options: clipRenderOptions(project),
             engine: brief.engine,

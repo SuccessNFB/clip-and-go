@@ -2,7 +2,7 @@
 // vidéos de référence, B-rolls pertinents, SFX locaux et pipeline ffmpeg (B-roll + CTA + ducking).
 // Lancement : npm run test:montage — hors ligne (ffmpeg local pour un essai court).
 import { build } from "esbuild";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -41,6 +41,7 @@ import {
   probeCampaignAssets,
   clipTextWithWords,
   planFastAssetSelection,
+  resolveFastAssets,
   initCampaignCheckpoint,
   checkpointSnapshot,
   buildPublishedClipPayload,
@@ -543,6 +544,13 @@ await check("B-rolls calés sur le rythme : firstCutSec, cutsPerMin et densité"
   assert.ok(dense.length > slow.length, "la cadence augmente le nombre de B-rolls");
   const defaultWins = buildBrollWindows(26, 0, files, buildBrollContext({ clipText: text, words }));
   assert.ok(defaultWins.length >= 1 && defaultWins.length <= 2, "sans style : comportement sobre conservé");
+  const oneBest = buildBrollWindows(
+    26,
+    1,
+    files,
+    buildBrollContext({ clipText: "cuisine du chef", words }),
+  );
+  assert.ok(oneBest.length >= 1 && oneBest.every((w) => w.name === "broll_cuisine_chef.mp4"), "sans style, le meilleur B-roll reste prioritaire");
 });
 
 await check("sous-titres : la densité de texte pilote la taille des groupes", () => {
@@ -675,7 +683,7 @@ await check("pipeline.mjs : checkpoint, payload, méta et sélection des assets 
     campDir: WORK,
   });
   assert.deepEqual(planned.ctaNames, ["cta1.mp4", "cta2.mp4"]);
-  assert.deepEqual(planned.musicNames, ["m1.mp3", "m2.mp3"]);
+  assert.deepEqual(planned.musicNames, ["m1.mp3", "m2.mp3", "m3.mp3"], "toutes les musiques restent candidates");
   assert.equal(planned.brollNames.length, 3);
   assert.equal(new Set(planned.brollNames).size, 3);
   assert.equal(planned.brollNames[0], "b_chantier_beton.mp4");
@@ -685,6 +693,34 @@ await check("pipeline.mjs : checkpoint, payload, méta et sélection des assets 
   assert.equal(probed.length, 1);
   assert.equal(probed[0].name, "cta1.mp4");
   assert.ok(clipTextWithWords({ title: "Béton", startSec: 0, endSec: 3 }, { words: [{ w: "chantier", s: 0.5, e: 1 }] }).includes("chantier"));
+
+  // Le lot rapide parcourt les musiques jusqu'à 2 téléchargements réussis et ignore les échecs.
+  const errors = [];
+  const ensured = [];
+  const resolved = await resolveFastAssets({
+    plan: {
+      ctaNames: ["cta_ok.mp4", "cta_court.mp4", "cta_ko.mp4", "cta_trop.mp4"],
+      musicNames: ["missing1.mp3", "missing2.mp3", "valid3.mp3", "valid4.mp3", "valid5.mp3"],
+      brollNames: ["b_chantier_beton.mp4", "absent.mp4", "b_plage_ete.mp4"],
+    },
+    hasRaw: (n) => !n.startsWith("absent"),
+    ensureRaw: async (name) => {
+      ensured.push(name);
+      if (name.startsWith("missing") || name === "cta_ko.mp4") throw new Error("téléchargement interrompu");
+      return `/raw/${name}`;
+    },
+    probe: async (p) => ({ duration: p.endsWith("cta_court.mp4") ? 0.5 : 3 }),
+    maxCta: 2,
+    maxMusic: 2,
+    maxBroll: 8,
+    onError: (label, name, e) => errors.push(`${label}:${name}:${e.message}`),
+  });
+  assert.deepEqual(resolved.ctaAssets.map((c) => c.name), ["cta_ok.mp4"], "CTA trop court ou en échec ignoré");
+  assert.deepEqual(resolved.musicItems.map((m) => m.name), ["valid3.mp3", "valid4.mp3"], "musiques valides prises après les absentes");
+  assert.deepEqual(resolved.brollAssets.map((b) => b.name), ["b_chantier_beton.mp4", "b_plage_ete.mp4"]);
+  assert.ok(errors.some((e) => e.startsWith("musique:missing1.mp3")));
+  assert.ok(!ensured.includes("absent.mp4"), "fichier sans source brute non tenté");
+  assert.ok(!ensured.includes("valid5.mp3"), "arrêt après 2 musiques chargées");
 });
 
 await check("HyperFrames full boost : 4K natif, qualité livraison et frames PNG", () => {
@@ -700,6 +736,13 @@ await check("HyperFrames full boost : 4K natif, qualité livraison et frames PNG
   assert.equal(legacy[legacy.indexOf("--resolution") + 1], "portrait");
   assert.equal(legacy[legacy.indexOf("--quality") + 1], "delivery", "qualité livraison même si looks est transmis");
   if (prevFmt !== undefined) process.env.HYPERFRAMES_FRAME_FORMAT = prevFmt;
+});
+
+await check("repli sandbox : HyperFrames 4K et navigateur préparés aussi hors GitHub Actions", async () => {
+  const src = await readFile("src/worker/sandboxRunner.ts", "utf8");
+  assert.ok(src.includes('REMOTION_SCALE: "2"'), "4K actif dans la sandbox");
+  assert.ok(src.includes('HYPERFRAMES_QUALITY: "delivery"'), "qualité livraison dans la sandbox");
+  assert.ok(src.includes("hyperframes browser ensure"), "navigateur HyperFrames préparé");
 });
 
 await rm(dir, { recursive: true, force: true }).catch(() => {});

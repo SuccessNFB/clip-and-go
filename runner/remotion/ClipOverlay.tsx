@@ -118,7 +118,9 @@ const StyleAccents: React.FC<{
 }> = ({ styleId, tokens, fps, layout }) => {
   const frame = useCurrentFrame();
   const t = frame / fps;
-  const enter = easeOutCubic(t / 0.55);
+  // Rythme appris : le décor entre plus ou moins vite selon la cadence des coupes de la référence.
+  const decorDur = Math.max(0.22, 0.55 * (tokens.decorFactor ?? 1));
+  const enter = easeOutCubic(t / decorDur);
   const m = metrics(layout);
 
   // Balayage lumineux d'ouverture, teinté de la couleur d'accent (0,08 s → 0,68 s).
@@ -194,7 +196,7 @@ const StyleAccents: React.FC<{
     return (
       <>
         {[0, 1, 2, 3].map((i) => {
-          const grow = easeOutCubic((t - 0.1 - i * 0.075) / 0.55);
+          const grow = easeOutCubic((t - 0.1 - i * 0.075) / decorDur);
           const baseH = [30, 48, 70, 96][i];
           const h = baseH * grow;
           return (
@@ -246,8 +248,8 @@ const StyleAccents: React.FC<{
   }
 
   if (styleId === "affiche") {
-    const r1 = easeOutCubic((t - 0.1) / 0.55);
-    const r2 = easeOutCubic((t - 0.18) / 0.55);
+    const r1 = easeOutCubic((t - 0.1) / decorDur);
+    const r2 = easeOutCubic((t - 0.18) / decorDur);
     return (
       <>
         {/* Cadre imprimé, filets terre cuite et carrés d'angle */}
@@ -413,11 +415,13 @@ const Title: React.FC<{
 
   const m = metrics(layout);
   const isCard = Boolean(tokens.titleCard);
-  const enter = springAt(frame, 1, fps, { damping: 15, mass: 0.7, stiffness: 140 });
+  // Rythme appris : le titre entre à la première coupe de la référence (firstCutSec).
+  const titleIn = Math.max(0, Number(tokens.titleInSec) || 0.42);
+  const enter = springAt(frame, Math.round(titleIn * fps), fps, { damping: 15, mass: 0.7, stiffness: 140 });
   const float = Math.sin(frame / 16) * 2.5;
   const totalWords = title.lines.reduce((n, line) => n + line.length, 0);
   const wordDelay = 0.055;
-  const barStart = 0.14 + totalWords * wordDelay;
+  const barStart = titleIn + 0.14 + totalWords * wordDelay;
   const barP = easeOutCubic((t - barStart) / 0.45);
   const titleKey = tokens.titleFamily || "display";
   const titleFont = fontStack(titleKey);
@@ -485,7 +489,7 @@ const Title: React.FC<{
           >
             {line.map((word, wi) => {
               const myIndex = wordIndex++;
-              const startSec = 0.05 + myIndex * wordDelay;
+              const startSec = titleIn + 0.05 + myIndex * wordDelay;
               const p = springAt(frame, Math.round(startSec * fps), fps);
               const hlP = word.hl ? easeOutCubic((t - startSec - 0.16) / 0.5) : 0;
               return (

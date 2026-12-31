@@ -49,7 +49,7 @@ couche pleine image pendant la voix (l'audio du rush continue), le CTA est conca
 4. **Manifeste privé** — à la fin d'une génération, le manifeste KV (`manifest/<projet>`) contient
    `brief.strict` et, sous `render` : `strict`, `compliance.aiSummary`, `compliance.aiVoice`,
    `compliance.aiReframe`, `compliance.autoclip`, `compliance.videoUse`, `tts` (`"disabled"`),
-   `graphics.engine`, `graphics.remotion4k` et `graphics.clips` (moteur, cadrage). `render.skipped` liste les
+   `graphics.engine`, `graphics.hyperframes4k`, `graphics.remotion4k` et `graphics.clips` (moteur, cadrage). `render.skipped` liste les
    rushes ignorés (par exemple sans piste audio).
 5. **Journal du runner** — la ligne de brief indique `CAMPAGNE STRICTE (zéro IA ajoutée : aucun texte LLM,
    aucune voix-off IA, aucun recadrage IA)` et l'analyse note `source=heuristique`.

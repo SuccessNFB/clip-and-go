@@ -53,9 +53,10 @@ export function clipTextWithWords(clip, talk) {
 }
 
 /**
- * Plan de sélection des assets du lot rapide : 2 CTA max, 2 musiques max, et pour chaque clip
- * le premier B-roll dont le nom correspond au contenu (8 noms max, sans doublon).
- * Ne télécharge rien : les noms sont ensuite matérialisés par le worker.
+ * Plan de sélection des assets du lot rapide : noms de CTA (2 max), toutes les musiques du brief
+ * dans l'ordre (le worker garde les 2 premières réellement téléchargées, comme avant), et pour
+ * chaque clip le premier B-roll dont le nom correspond au contenu (8 noms max, sans doublon).
+ * Ne télécharge rien : `resolveFastAssets` matérialise ensuite les fichiers avec le worker.
  */
 export function planFastAssetSelection({
   sets,
@@ -65,13 +66,12 @@ export function planFastAssetSelection({
   campDir = "",
   maxBroll = 8,
   maxCta = 2,
-  maxMusic = 2,
 } = {}) {
   const ctaNames = (Array.isArray(sets?.ctas) ? sets.ctas : [])
     .slice(0, Math.max(0, maxCta))
     .map((f) => f.name)
     .filter(Boolean);
-  const musicNames = campaignMusicNames(brief).slice(0, Math.max(0, maxMusic));
+  const musicNames = campaignMusicNames(brief);
   const brollPool = (Array.isArray(sets?.brolls) ? sets.brolls : []).map((f) => ({
     ...f,
     path: campDir ? `${campDir.replace(/\/+$/, "")}/raw/${f.name}` : `raw/${f.name}`,
@@ -86,6 +86,58 @@ export function planFastAssetSelection({
     if (brollNames.length >= maxBroll) break;
   }
   return { ctaNames, musicNames, brollNames };
+}
+
+/**
+ * Matérialise les assets du lot rapide sans changer le comportement d'origine : seuls les
+ * téléchargements réussis sont retenus (pas de fichier partiel réutilisé), les CTA et B-rolls
+ * doivent durer au moins 0,8 s, et les musiques sont parcourues dans l'ordre jusqu'à en obtenir 2.
+ */
+export async function resolveFastAssets({
+  plan,
+  ensureRaw,
+  hasRaw = () => true,
+  probe,
+  maxCta = 2,
+  maxMusic = 2,
+  maxBroll = 8,
+  onError = () => {},
+} = {}) {
+  const ctaAssets = [];
+  for (const name of (plan?.ctaNames || []).slice(0, Math.max(0, maxCta))) {
+    try {
+      const p = await ensureRaw(name);
+      if (!p) continue;
+      const meta = await probe(p);
+      if (Number(meta?.duration || 0) >= 0.8) ctaAssets.push({ name, path: p, meta });
+    } catch (e) {
+      onError("CTA", name, e);
+    }
+  }
+  const musicItems = [];
+  for (const name of plan?.musicNames || []) {
+    if (musicItems.length >= maxMusic) break;
+    if (!hasRaw(name)) continue;
+    try {
+      const p = await ensureRaw(name);
+      if (p) musicItems.push({ name, path: p });
+    } catch (e) {
+      onError("musique", name, e);
+    }
+  }
+  const brollAssets = [];
+  for (const name of (plan?.brollNames || []).slice(0, Math.max(0, maxBroll))) {
+    if (!hasRaw(name)) continue;
+    try {
+      const p = await ensureRaw(name);
+      if (!p) continue;
+      const meta = await probe(p);
+      if (Number(meta?.duration || 0) >= 0.8) brollAssets.push({ name, path: p, meta });
+    } catch (e) {
+      onError("B-roll", name, e);
+    }
+  }
+  return { ctaAssets, musicItems, brollAssets };
 }
 
 /**

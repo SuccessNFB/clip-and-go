@@ -820,7 +820,7 @@ export default function CampaignPage() {
             <small className="field-hint">Ajoutez au moins une vidéo dans le projet pour créer les clips.</small>
           ) : (
             <small className="field-hint">
-              {rawVideos.length} vidéo(s) · 10 meilleurs clips · rendu parallèle 1080×1920 · CTA et B-rolls pertinents
+              {rawVideos.length} vidéo(s) · 10 meilleurs clips · rendu parallèle 4K 2160×3840 · CTA et B-rolls pertinents
             </small>
           )}
         </div>

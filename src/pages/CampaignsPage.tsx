@@ -178,7 +178,7 @@ export default function CampaignsPage() {
         icon: "zap",
         value: String(active),
         label: "En cours",
-        hint: active ? "rendu 1080×1920 en cours" : "file vide",
+        hint: active ? "rendu 4K en cours" : "file vide",
       },
       {
         icon: "bolt",
@@ -277,7 +277,7 @@ export default function CampaignsPage() {
             <Icon name="projects" size={32} />
           </span>
           <h2>Pas encore de projet</h2>
-          <p>Créez un projet, ajoutez vos vidéos et votre brief. Clipio sort les clips verticaux en 1080×1920.</p>
+          <p>Créez un projet, ajoutez vos vidéos et votre brief. Clipio sort les clips verticaux en 4K 2160×3840.</p>
           <div className="ax-hero-actions">
             <Link to="/studio/campaigns/new" className="btn btn-primary">
               <Icon name="plus" size={16} /> Nouveau projet

@@ -456,7 +456,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                   <W i={4} lt>avec une vraie direction</W>
                 </h2>
                 <p className="lp-lead lp-rv" style={{ "--d": 3 } as StyleVars}>
-                  Whisper transcrit, les données virales 2026 classent les moments, Remotion habille chaque clip.
+                  Whisper transcrit, les données virales 2026 classent les moments, HyperFrames 4K habille chaque clip.
                 </p>
               </div>
 
@@ -548,7 +548,7 @@ export default function Landing({ authed }: { authed: boolean | null }) {
 
                 <article className="lp-card lp-c-pad lp-rv" style={{ "--d": 5 } as StyleVars}>
                   <ul className="lp-checks lp-insight-checks">
-                    <li><i />Export MP4 1080×1920 prêt à publier</li>
+                    <li><i />Export MP4 4K 2160×3840 prêt à publier</li>
                     <li><i />Musique et SFX du projet</li>
                     <li><i />Sous-titres mot-à-mot</li>
                   </ul>
@@ -573,12 +573,12 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 <W i={3} lt>aux clips prêts à publier</W>
               </h2>
               <p className="lp-lead">
-                Chaque clip sort en 1080×1920, rendu dans le cloud Vercel.
+                Chaque clip sort en 4K (2160×3840), rendu dans le cloud Vercel.
               </p>
               <div className="lp-prod-facts">
-                <span>Format 9:16 · 1080×1920</span>
+                <span>Format 9:16 · 4K 2160×3840</span>
                 <span>Sous-titres mot-à-mot</span>
-                <span>Moteur Remotion 1080×1920</span>
+                <span>Moteur HyperFrames 4K</span>
                 <span>Export MP4 prêt à publier</span>
               </div>
               <Link to={studioHref} className="lp-btn-dark lp-prod-btn">Créer mes clips</Link>

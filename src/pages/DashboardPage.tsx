@@ -706,7 +706,7 @@ export default function DashboardPage() {
           </h1>
           <p className="home-sub">
             <span className="home-sub-full">
-              Dépose tes vidéos, colle un lien ou un dossier <b>Drive</b> : <b>Clipio</b> ouvre chaque vidéo, comprend le brief et monte des clips <b>1080×1920</b> prêts à publier.
+              Dépose tes vidéos, colle un lien ou un dossier <b>Drive</b> : <b>Clipio</b> ouvre chaque vidéo, comprend le brief et monte des clips <b>4K 2160×3840</b> prêts à publier.
             </span>
             <span className="home-sub-mobile">Vidéos ou lien → clips prêts à publier.</span>
           </p>
@@ -1011,7 +1011,7 @@ export default function DashboardPage() {
               </div>
             </div>
             <p className="home-settings-preview">
-              {currentStyle?.name} · {PLATFORMS.find((p) => p.id === platform)?.label} · tous les passages viraux · {dur.label} · rendu 1080×1920 (1080×1920)
+              {currentStyle?.name} · {PLATFORMS.find((p) => p.id === platform)?.label} · tous les passages viraux · {dur.label} · rendu 4K (2160×3840)
             </p>
           </div>
         )}

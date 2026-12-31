@@ -59,6 +59,12 @@ export interface ThemeTokens {
   capTracking?: number;
   capActiveShadow?: string;
   capActiveScale?: number;
+  // Rythme appris (profil de référence) : entrée du titre, décor et cadence des coupes.
+  titleInSec?: number;
+  decorFactor?: number;
+  textDensity?: "high" | "medium" | "low";
+  cutIntervalSec?: number;
+  firstCutSec?: number;
 }
 
 export interface CaptionWord {

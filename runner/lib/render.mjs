@@ -788,16 +788,6 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score || String(a.file.name || "").localeCompare(String(b.file.name || "")));
     if (!ranked.length) return [];
-    // Rotation parmi les meilleurs B-rolls pertinents pour varier d'un clip à l'autre. Si un
-    // seul ressort trop fort, on complète avec les autres B-rolls pertinents pour que la cadence
-    // apprise (cutsPerMin) puisse vraiment enchaîner plusieurs coupes.
-    const top = ranked.filter((x) => x.score >= Math.max(0.6 * ranked[0].score, 1));
-    if (top.length < Math.min(ranked.length, 3)) {
-      for (const item of ranked) {
-        if (!top.includes(item)) top.push(item);
-        if (top.length >= Math.min(ranked.length, 3)) break;
-      }
-    }
     const words = Array.isArray(context.words) ? context.words : [];
     const pacing = referencePacing({
       cutsPerMin: context.cutsPerMin,
@@ -806,6 +796,17 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
       shotLengthSec: context.maxBrollLen,
     });
     const hasRhythm = Boolean(pacing.hasRhythm);
+    // Rotation parmi les meilleurs B-rolls pertinents pour varier d'un clip à l'autre. Quand la
+    // cadence apprise est active et qu'un seul B-roll ressort trop fort, on complète avec les
+    // autres B-rolls pertinents pour vraiment enchaîner plusieurs coupes. Sans style, la
+    // sélection sobre d'origine est conservée.
+    const top = ranked.filter((x) => x.score >= Math.max(0.6 * ranked[0].score, 1));
+    if (hasRhythm && top.length < Math.min(ranked.length, 3)) {
+      for (const item of ranked) {
+        if (!top.includes(item)) top.push(item);
+        if (top.length >= Math.min(ranked.length, 3)) break;
+      }
+    }
     const maxLen = Math.max(1.2, Math.min(2.6, Number(context.maxBrollLen) || 1.9));
     let slots;
     if (hasRhythm) {
@@ -825,7 +826,9 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
         return { at, len };
       });
     } else {
+      const maxSlots = Math.max(1, Math.min(3, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls || 2) || 2));
       const defaultSlots = duration >= 24 ? [{ frac: 0.22, len: 1.8 }, { frac: 0.6, len: 1.6 }] : [{ frac: 0.22, len: 1.7 }];
+      if (maxSlots >= 3 && duration >= 24) defaultSlots.push({ frac: 0.82, len: 1.5 });
       slots = defaultSlots.map((s) => ({
         at: Math.min(duration - 2.4, duration * s.frac),
         len: Math.min(maxLen, s.len),

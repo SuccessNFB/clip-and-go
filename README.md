@@ -66,7 +66,7 @@ Hono (src/worker/index.ts)  ──►  Neon PostgreSQL (projets, campagnes, stoc
                      • runner/worker.mjs : récupère le projet, télécharge raw/
                      • Whisper local (faster-whisper small, runner/whisper_local.py)
                      • analyse extractive (src/worker/ai.ts, sans IA cloud en mode strict)
-                     • montage FFmpeg + Remotion 4K (2160×3840)
+                     • montage HyperFrames 4K natif + Remotion / FFmpeg (2160×3840)
                      • publie les MP4 en GitHub Releases (stockage uniquement)
                      • POST /api/runner/sleep puis snapshot de la sandbox
 ```
@@ -166,7 +166,7 @@ Variables d'environnement de production :
 ### Sandbox de rendu `clipio-render`
 
 La sandbox est créée au premier rendu (`Sandbox.getOrCreate` dans `src/worker/sandboxRunner.ts`) puis
-amorcée automatiquement (clone du dépôt, `npm ci`, Chromium Remotion, environnement Python faster-whisper
+amorcée automatiquement (clone du dépôt, `npm ci`, Chromium HyperFrames / Remotion, environnement Python faster-whisper
 + modèle `small`, `ffmpeg`, `gh`, `yt-dlp` récent avec `yt-dlp-ejs` et provider PO token `bgutil` via
 `scripts/sandbox-ytdlp-setup.sh`, `deno`) avec le marqueur `/home/ubuntu/BOOTSTRAP_OK`.
 Une fois prête, elle est **stoppée** (snapshot) après chaque session ; le rendu suivant la réveille.
@@ -177,7 +177,7 @@ Pendant le bootstrap d'une sandbox fraîche, `settings.sandbox_boot_until` empê
 relancer ou de l'arrêter ; l'ancien worker ne rappelle pas `/api/runner/sleep` après la relance.
 
 Limites du plan Vercel Hobby : 4 vCPU, 45 min maximum par session de sandbox, 300 s par fonction API.
-Comptez environ 2 à 4 min pour un clip de 20 s en Remotion 4K.
+Comptez environ 2 à 4 min pour un clip de 20 s en HyperFrames 4K natif.
 
 ## Structure utile
 
@@ -199,7 +199,7 @@ Comptez environ 2 à 4 min pour un clip de 20 s en Remotion 4K.
 | `src/clipio.css`, `src/library-projects.css`, `src/chatspace.css` | Styles du studio (thème crème / terre cuite) |
 | `migrations/0005_agent_brain.sql` | Tables `agent_trends`, `agent_launches`, `agent_feedback` |
 | `runner/worker.mjs`, `runner/whisper_local.py` | Worker de rendu et Whisper local dans la sandbox |
-| `runner/lib/render.mjs`, `remotion.mjs` | Rendu 4K FFmpeg + Remotion (2160×3840) |
+| `runner/lib/render.mjs`, `remotion.mjs` | Rendu 4K HyperFrames + Remotion + FFmpeg (2160×3840) |
 
 ## Documentation
 

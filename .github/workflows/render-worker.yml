@@ -1,7 +1,7 @@
 name: Clip & Go — cloud render worker
 
 # Moteur de rendu cloud (GitHub Actions) : traite la file de projets, rend les clips
-# en 1080×1920 (10 meilleurs clips en parallèle), publie les MP4 sur les releases GitHub puis s'arrête. Le serveur déclenche ce workflow
+# en 4K (2160×3840, HyperFrames natif par défaut, 10 meilleurs clips en parallèle), publie les MP4 sur les releases GitHub puis s'arrête. Le serveur déclenche ce workflow
 # dès qu'un projet est prêt ; le cron relance la session suivante toutes les 15 minutes.
 on:
   workflow_dispatch:
