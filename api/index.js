@@ -10591,15 +10591,23 @@ function registerCampaignRoutes(app2, deps) {
       if (String(row.status) === "generating") {
         await env.DB.prepare("UPDATE campaigns SET status = 'error', error = ?, updated_at = ? WHERE id = ?").bind("Campagne mise en pause.", now, id).run();
       }
-    } else if (String(row.status) === "error" && String(row.error || "") === "Campagne mise en pause.") {
-      await env.DB.prepare("UPDATE campaigns SET status = 'draft', error = NULL, generation_id = NULL, updated_at = ? WHERE id = ?").bind(now, id).run();
     } else {
+      const pausedMsg = "Campagne mise en pause.";
+      const genId = row.generation_id ? String(row.generation_id) : "";
+      if (genId) {
+        await env.DB.prepare(
+          "UPDATE projects SET status='queued', error=NULL, progress=0, stage='En file d\u2019attente', lease_until=NULL, attempts=0, updated_at=? WHERE id=? AND status='error' AND error=?"
+        ).bind(now, genId, pausedMsg).run();
+      }
+      await env.DB.prepare("UPDATE projects SET attempts=0, updated_at=? WHERE campaign_id=? AND status='queued'").bind(now, id).run();
       const queuedRow = await env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM projects WHERE campaign_id = ? AND status = 'queued'"
+        "SELECT COUNT(*) AS n FROM projects WHERE campaign_id=? AND status='queued'"
       ).bind(id).first();
       if (Number(queuedRow?.n ?? 0) > 0) {
-        await env.DB.prepare("UPDATE projects SET attempts = 0, updated_at = ? WHERE campaign_id = ? AND status = 'queued'").bind(now, id).run();
+        await env.DB.prepare("UPDATE campaigns SET status='generating', error=NULL, updated_at=? WHERE id=?").bind(now, id).run();
         await deps.triggerRunner(env).catch(() => void 0);
+      } else if (String(row.status) === "error" && String(row.error || "") === pausedMsg) {
+        await env.DB.prepare("UPDATE campaigns SET status = 'draft', error = NULL, generation_id = NULL, updated_at = ? WHERE id = ?").bind(now, id).run();
       }
     }
     const updated = await getCampaignRow(env, id);
@@ -11754,8 +11762,14 @@ async function runWatchdog(env, opts = {}) {
   const freshBooting = bootUntil > now;
   const bootExpired = bootUntil > 0 && bootUntil <= now;
   let { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
-  const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first();
-  const queuedProjects = Number(countRow?.n ?? 0);
+  const queuedRes = await env.DB.prepare(
+    "SELECT p.id AS id, p.updated_at AS updated_at, p.campaign_id AS campaign_id, c.brief AS brief FROM projects p LEFT JOIN campaigns c ON c.id = p.campaign_id WHERE p.status='queued'"
+  ).all();
+  const activeQueued = (queuedRes.results || []).filter(
+    (r) => !(r.campaign_id && safeJsonParse(r.brief, {}).paused === true)
+  );
+  const queuedProjects = activeQueued.length;
+  const oldestQueuedAt = activeQueued.length ? Math.min(...activeQueued.map((r) => Number(r.updated_at ?? now))) : now;
   const clipJobs = clipJobQueue(settings);
   const clipQueued = clipJobs.filter((j) => j.status === "queued");
   const clipStale = clipJobs.some(
@@ -11768,8 +11782,7 @@ async function runWatchdog(env, opts = {}) {
     `SELECT COUNT(*) AS n FROM projects WHERE status IN (${placeholders}) AND lease_until IS NOT NULL AND lease_until > ?`
   ).bind(...RUNNER_STATUSES, now).first();
   const activeLive = Number(liveRow?.n ?? 0);
-  const oldestRow = await env.DB.prepare("SELECT MIN(updated_at) AS oldest FROM projects WHERE status='queued'").first();
-  const queuedWaitingMs = queuedProjects > 0 ? now - Number(oldestRow?.oldest ?? now) : clipPending > 0 ? now - Math.min(...clipQueued.map((j) => Number(j.createdAt) || now), now) : 0;
+  const queuedWaitingMs = queuedProjects > 0 ? now - oldestQueuedAt : clipPending > 0 ? now - Math.min(...clipQueued.map((j) => Number(j.createdAt) || now), now) : 0;
   const runnerStalled = requeued > 0 || queuedWaitingMs >= QUEUED_STALL_MS;
   let stopped = false;
   let dispatched = false;

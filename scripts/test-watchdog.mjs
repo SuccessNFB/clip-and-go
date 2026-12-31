@@ -75,6 +75,15 @@ function makeEnv(state) {
             .map((p) => ({ ...p }));
           return { results };
         }
+        if (sql.includes("FROM projects p LEFT JOIN campaigns c ON c.id = p.campaign_id WHERE p.status='queued'")) {
+          const results = state.projects
+            .filter((p) => p.status === "queued")
+            .map((p) => {
+              const c = p.campaign_id ? state.campaigns.find((y) => y.id === p.campaign_id) : null;
+              return { id: p.id, updated_at: p.updated_at, campaign_id: p.campaign_id ?? null, brief: c ? JSON.stringify(c.brief ?? {}) : null };
+            });
+          return { results };
+        }
         if (sql.includes("SELECT DISTINCT c.id AS id, c.brief AS brief FROM campaigns c JOIN projects p ON p.campaign_id = c.id")) {
           const rows = [];
           for (const p of state.projects.filter((x) => x.status === "queued" && x.campaign_id)) {
@@ -101,6 +110,15 @@ function makeEnv(state) {
         if (sql.includes("SELECT brief FROM campaigns WHERE id = ?")) {
           const c = state.campaigns.find((x) => x.id === binds[0]);
           return c ? { brief: JSON.stringify(c.brief ?? {}) } : null;
+        }
+        if (sql.includes("SELECT * FROM campaigns WHERE id = ?")) {
+          const c = state.campaigns.find((x) => x.id === binds[0]);
+          return c
+            ? { slug: "test", name: "Test", status: "error", error: null, generation_id: null, updated_at: 0, ...c, brief: JSON.stringify(c.brief ?? {}) }
+            : null;
+        }
+        if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE campaign_id=? AND status='queued'")) {
+          return { n: state.projects.filter((p) => p.campaign_id === binds[0] && p.status === "queued").length };
         }
         if (sql.includes("SELECT COUNT(*) AS n FROM projects WHERE status='queued'")) {
           return { n: state.projects.filter((p) => p.status === "queued").length };
@@ -166,6 +184,37 @@ function makeEnv(state) {
             p.progress = 0;
             p.lease_until = null;
             p.updated_at = now;
+          }
+        } else if (sql.includes("UPDATE projects SET status='queued', error=NULL, progress=0, stage='En file d’attente'")) {
+          const [now, id, msg] = binds;
+          const p = state.projects.find((x) => x.id === id);
+          if (p && p.status === "error" && p.error === msg) {
+            p.status = "queued";
+            p.error = null;
+            p.progress = 0;
+            p.stage = "En file d’attente";
+            p.lease_until = null;
+            p.attempts = 0;
+            p.updated_at = now;
+          }
+        } else if (sql.includes("UPDATE projects SET attempts=0, updated_at=?")) {
+          const [now, campaignId] = binds;
+          for (const p of state.projects) {
+            if (p.campaign_id === campaignId && p.status === "queued") {
+              p.attempts = 0;
+              p.updated_at = now;
+            }
+          }
+        } else if (sql.includes("UPDATE campaigns SET brief = ?")) {
+          const [briefStr, now, id] = binds;
+          const c = state.campaigns.find((x) => x.id === id);
+          if (c) {
+            try {
+              c.brief = JSON.parse(briefStr);
+            } catch {
+              c.brief = c.brief || {};
+            }
+            c.updated_at = now;
           }
         } else if (sql.includes("UPDATE projects SET status='queued', progress=0, stage=?")) {
           const [stage, now, id] = binds;
@@ -882,6 +931,57 @@ try {
     const body = await res.json();
     assert.match(String(body.error || body.message || JSON.stringify(body)), /en pause/i);
     assert.equal(state.projects[0].status, "error", "le projet reste en erreur tant que la campagne est en pause");
+  });
+
+  await check("watchdog : projets en file d'une campagne en pause → ignorés, aucun run lancé", async () => {
+    const state = makeState();
+    state.projects.push(project("p1", { status: "queued", updated_at: Date.now() - 200000, campaign_id: "c1" }));
+    state.campaigns.push({ id: "c1", brief: { paused: true }, status: "error" });
+    installStub(state);
+    const env = makeEnv(state);
+    await runScheduled(env);
+    assert.equal(state.created, 0, "aucun run pour un projet de campagne en pause");
+    assert.equal(state.projects[0].status, "queued");
+    assert.equal(lastStatus(state).detail, "file vide");
+  });
+
+  await check("reprise de campagne : restaure la génération interrompue par la pause et relance le moteur", async () => {
+    const state = makeState();
+    state.projects.push(
+      project("p1", { status: "error", error: "Campagne mise en pause.", campaign_id: "c1", source_type: "campaign", attempts: 3 }),
+    );
+    state.campaigns.push({
+      id: "c1",
+      slug: "la-rgt",
+      name: "la RGT",
+      status: "error",
+      error: "Campagne mise en pause.",
+      generation_id: "p1",
+      brief: { paused: true, name: "la RGT" },
+    });
+    installStub(state);
+    const env = makeEnv(state);
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const sig = crypto.createHmac("sha256", "test-session").update(`cg1:${exp}`).digest("base64url");
+    const res = await worker.fetch(
+      new Request("https://example.test/api/campaigns/c1/pause", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: `cg_session=${exp}.${sig}` },
+        body: JSON.stringify({ paused: false }),
+      }),
+      env,
+      { waitUntil() {} },
+    );
+    assert.equal(res.status, 200);
+    const p = state.projects[0];
+    assert.equal(p.status, "queued", "la génération interrompue par la pause repart en file");
+    assert.equal(p.error, null);
+    assert.equal(p.attempts, 0);
+    const c = state.campaigns[0];
+    assert.equal(c.status, "generating", "la campagne repasse en génération");
+    assert.equal(c.error, null);
+    assert.equal(c.generation_id, "p1");
+    assert.ok(state.created >= 1, "le moteur est relancé");
   });
 
   await check("watchdog : stop et relance utilisent le nom de la sandbox active après rotation", async () => {

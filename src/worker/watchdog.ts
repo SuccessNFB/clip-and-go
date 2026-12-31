@@ -127,8 +127,18 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
 
   let { requeued, failed } = await requeueStaleProjects(env, now, runnerOnline);
 
-  const countRow = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status='queued'").first<{ n: number }>();
-  const queuedProjects = Number(countRow?.n ?? 0);
+  // Projets en file des campagnes en pause : /claim ne les prend pas, ils ne comptent donc pas
+  // comme du travail à dispatcher (sinon le watchdog relance un run pour rien).
+  const queuedRes = await env.DB.prepare(
+    "SELECT p.id AS id, p.updated_at AS updated_at, p.campaign_id AS campaign_id, c.brief AS brief FROM projects p LEFT JOIN campaigns c ON c.id = p.campaign_id WHERE p.status='queued'",
+  ).all<{ id: string; updated_at?: number; campaign_id?: string | null; brief?: string | null }>();
+  const activeQueued = (queuedRes.results || []).filter(
+    (r) => !(r.campaign_id && safeJsonParse<Record<string, unknown>>(r.brief, {}).paused === true),
+  );
+  const queuedProjects = activeQueued.length;
+  const oldestQueuedAt = activeQueued.length
+    ? Math.min(...activeQueued.map((r) => Number(r.updated_at ?? now)))
+    : now;
   // Retouches de clips en attente (actions Clipio) : comptées comme du travail en file.
   const clipJobs = clipJobQueue(settings);
   const clipQueued = clipJobs.filter((j) => j.status === "queued");
@@ -146,12 +156,9 @@ export async function runWatchdog(env: Bindings, opts: { now?: number } = {}): P
     .first<{ n: number }>();
   const activeLive = Number(liveRow?.n ?? 0);
   // Attente du plus ancien projet en file : un runner sain réclame en quelques secondes.
-  const oldestRow = await env.DB.prepare("SELECT MIN(updated_at) AS oldest FROM projects WHERE status='queued'").first<{
-    oldest: number | null;
-  }>();
   const queuedWaitingMs =
     queuedProjects > 0
-      ? now - Number(oldestRow?.oldest ?? now)
+      ? now - oldestQueuedAt
       : clipPending > 0
         ? now - Math.min(...clipQueued.map((j) => Number(j.createdAt) || now), now)
         : 0;

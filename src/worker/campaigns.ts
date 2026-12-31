@@ -1089,23 +1089,36 @@ export function registerCampaignRoutes(app: Hono<{ Bindings: Bindings }>, deps: 
           .bind("Campagne mise en pause.", now, id)
           .run();
       }
-    } else if (String(row.status) === "error" && String(row.error || "") === "Campagne mise en pause.") {
-      await env.DB.prepare("UPDATE campaigns SET status = 'draft', error = NULL, generation_id = NULL, updated_at = ? WHERE id = ?")
+    } else {
+      // Reprise : la génération interrompue par la pause (projet en erreur « Campagne mise en pause. »)
+      // repart en file avec un compteur neuf ; s'il y a du travail en attente, la campagne repasse
+      // « génération en cours » et le moteur est relancé.
+      const pausedMsg = "Campagne mise en pause.";
+      const genId = row.generation_id ? String(row.generation_id) : "";
+      if (genId) {
+        await env.DB.prepare(
+          "UPDATE projects SET status='queued', error=NULL, progress=0, stage='En file d’attente', lease_until=NULL, attempts=0, updated_at=? WHERE id=? AND status='error' AND error=?",
+        )
+          .bind(now, genId, pausedMsg)
+          .run();
+      }
+      await env.DB.prepare("UPDATE projects SET attempts=0, updated_at=? WHERE campaign_id=? AND status='queued'")
         .bind(now, id)
         .run();
-    } else {
-      // Reprise : les projets de la campagne encore en file repartent avec un compteur neuf,
-      // et le moteur est relancé s'il reste du travail en attente.
       const queuedRow = await env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM projects WHERE campaign_id = ? AND status = 'queued'",
+        "SELECT COUNT(*) AS n FROM projects WHERE campaign_id=? AND status='queued'",
       )
         .bind(id)
         .first<{ n?: number }>();
       if (Number(queuedRow?.n ?? 0) > 0) {
-        await env.DB.prepare("UPDATE projects SET attempts = 0, updated_at = ? WHERE campaign_id = ? AND status = 'queued'")
+        await env.DB.prepare("UPDATE campaigns SET status='generating', error=NULL, updated_at=? WHERE id=?")
           .bind(now, id)
           .run();
         await deps.triggerRunner(env).catch(() => undefined);
+      } else if (String(row.status) === "error" && String(row.error || "") === pausedMsg) {
+        await env.DB.prepare("UPDATE campaigns SET status = 'draft', error = NULL, generation_id = NULL, updated_at = ? WHERE id = ?")
+          .bind(now, id)
+          .run();
       }
     }
     const updated = await getCampaignRow(env, id);
