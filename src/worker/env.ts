@@ -1,6 +1,7 @@
 // Types d'environnement partagés par l'API (Worker Hono) et ses modules.
-// En production, l'API tourne dans une fonction Vercel (api/index.ts) branchée sur Neon
-// et sur une sandbox de rendu Vercel ; les bindings D1/KV/AI/ASSETS restent un secours local.
+// En production, l'API tourne dans un Worker Cloudflare (wrangler.jsonc, src/worker/index.ts)
+// branché sur Neon et sur GitHub Actions pour le rendu ; les bindings D1/KV/AI/ASSETS restent
+// un secours local (Neon sert de base et de stockage via neonD1/neonKV dans neon.ts).
 
 export interface D1Prepared {
   bind(...values: unknown[]): D1Prepared;
@@ -48,9 +49,9 @@ export interface Bindings {
   GITHUB_DISPATCH_TOKEN?: string;
   /** Chaîne de connexion PostgreSQL Neon : base + stockage des médias. */
   NEON_DATABASE_URL?: string;
-  /** Nom de la sandbox Vercel persistante qui exécute runner/worker.mjs. */
+  /** Legacy Vercel : nom de la sandbox persistante qui exécute runner/worker.mjs (inutilisé sur Cloudflare). */
   RENDER_SANDBOX_NAME?: string;
-  /** Secret du cron Vercel quotidien (/api/cron/watchdog). */
+  /** Secret des crons Cloudflare (/api/cron/watchdog toutes les 5 min, /api/cron/auto à 06:00 UTC). */
   CRON_SECRET?: string;
   /** Cerveau conversationnel de Clipio : API compatible OpenAI (Baseten Model APIs). */
   BASETEN_API_KEY?: string;

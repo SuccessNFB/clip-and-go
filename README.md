@@ -177,8 +177,9 @@ Variables d'environnement de production :
 ### Rendu (GitHub Actions, ex-sandbox `clipio-render`)
 
 En production, le Worker dispatche `.github/workflows/render-worker.yml` (ref `main`) ; le workflow
-installe Node/Python/ffmpeg/Chromium/WARP/Whisper puis lance `runner/worker.mjs`. Un run déjà en file ou
-en cours n'est pas remplacé (sinon GitHub annule le run en attente et le rendu ne démarre jamais).
+installe Node/Python/ffmpeg/Chromium/WARP/Whisper puis lance `runner/worker.mjs`. Un run déjà en attente
+n'est pas remplacé (sinon GitHub annule le run en attente et le rendu ne démarre jamais) ; un run en cours
+ne bloque pas un nouveau dispatch, GitHub le met en file derrière.
 `.github/workflows` utilise `APP_URL` (Worker) et `secrets.RUNNER_SECRET`.
 
 Repli legacy (uniquement sur Vercel) : la sandbox est créée par `Sandbox.getOrCreate` dans `src/worker/sandboxRunner.ts` puis
@@ -192,7 +193,10 @@ Après un blocage anti-robot YouTube, le nom actif est mémorisé dans `settings
 Pendant le bootstrap d'une sandbox fraîche, `settings.sandbox_boot_until` empêche le watchdog de la
 relancer ou de l'arrêter ; l'ancien worker ne rappelle pas `/api/runner/sleep` après la relance.
 
-Limites du plan Vercel Hobby : 4 vCPU, 45 min maximum par session de sandbox, 300 s par fonction API.
+Limites actuelles : Worker Cloudflare (offre gratuite : 10 ms de CPU par requête, 128 Mo de RAM ; les
+uploads passent par morceaux de 4 Mo vers Neon), job GitHub Actions de 6 h maximum (arrêt propre à 5 h 20
+via `MAX_RUN_SECONDS`), 4 vCPU sur le runner. L'ancienne sandbox Vercel (repli legacy) était limitée à
+4 vCPU et 45 min par session.
 Comptez environ 2 à 4 min pour un clip de 20 s en HyperFrames 4K natif.
 
 ## Structure utile

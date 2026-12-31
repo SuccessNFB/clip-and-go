@@ -158,8 +158,9 @@ async function dispatchGithubWorkflow(env: Bindings): Promise<{ ok: boolean; det
     "content-type": "application/json",
   };
   try {
-    // Un run est déjà en file ou en cours : inutile d'en dispatcher un autre (GitHub remplace
-    // le run en attente par le nouveau, et le rendu ne démarre jamais).
+    // Un run est déjà EN ATTENTE : inutile d'en dispatcher un autre (GitHub remplace le run en
+    // attente par le nouveau, et le rendu ne démarre jamais). Un run « in_progress » ne bloque
+    // pas : GitHub met le nouveau run en file derrière lui (relance anti-robot, projet suivant).
     const activeRes = await fetch(
       `https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/runs?per_page=10`,
       { headers },
@@ -167,10 +168,10 @@ async function dispatchGithubWorkflow(env: Bindings): Promise<{ ok: boolean; det
     if (activeRes.ok) {
       const data = (await activeRes.json().catch(() => null)) as { workflow_runs?: { status?: string; conclusion?: string | null }[] } | null;
       const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
-      const active = runs.some(
-        (r) => !r?.conclusion && ["queued", "pending", "in_progress", "waiting", "requested"].includes(String(r?.status || "")),
+      const waiting = runs.some(
+        (r) => !r?.conclusion && ["queued", "pending", "waiting", "requested"].includes(String(r?.status || "")),
       );
-      if (active) return { ok: true, detail: "Rendu cloud déjà en file (GitHub Actions)." };
+      if (waiting) return { ok: true, detail: "Rendu cloud déjà en file (GitHub Actions)." };
     }
     const res = await fetch(`https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/dispatches`, {
       method: "POST",

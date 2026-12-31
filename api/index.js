@@ -9235,10 +9235,10 @@ async function dispatchGithubWorkflow(env) {
     if (activeRes.ok) {
       const data = await activeRes.json().catch(() => null);
       const runs = Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
-      const active = runs.some(
-        (r) => !r?.conclusion && ["queued", "pending", "in_progress", "waiting", "requested"].includes(String(r?.status || ""))
+      const waiting = runs.some(
+        (r) => !r?.conclusion && ["queued", "pending", "waiting", "requested"].includes(String(r?.status || ""))
       );
-      if (active) return { ok: true, detail: "Rendu cloud d\xE9j\xE0 en file (GitHub Actions)." };
+      if (waiting) return { ok: true, detail: "Rendu cloud d\xE9j\xE0 en file (GitHub Actions)." };
     }
     const res = await fetch(`https://api.github.com/repos/${githubRepo(env)}/actions/workflows/render-worker.yml/dispatches`, {
       method: "POST",
