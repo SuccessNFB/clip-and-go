@@ -10,6 +10,10 @@ import assert from "node:assert/strict";
 import {
   normalizeBrief,
   roleFromFileName,
+  buildCutPlan,
+  applyCutPlan,
+  remapWords,
+  unmapTime,
 } from "../runner/lib/campaign.mjs";
 import {
   OUT_W,
@@ -17,8 +21,13 @@ import {
   probe,
   run,
   rankBrollFiles,
+  referencePacing,
+  buildBrollContext,
   buildBrollWindows,
   resolveReferenceTokens,
+  buildCaptionGroups,
+  buildCompositionHtml,
+  hyperframesRenderArgs,
   prepareBaseClip,
   joinCtaToBase,
   applyAudioMix,
@@ -26,6 +35,17 @@ import {
 import { SFX_KINDS, buildSfxBank, sfxCuesForClip } from "../runner/lib/sfx.mjs";
 import { normalizeReferenceUrl, platformFromReference, mergeReferenceProfiles } from "../runner/lib/reference.mjs";
 import { remotionScale, outputSize } from "../runner/lib/remotion.mjs";
+import {
+  campaignMusicNames,
+  loadMusicItems,
+  probeCampaignAssets,
+  clipTextWithWords,
+  planFastAssetSelection,
+  initCampaignCheckpoint,
+  checkpointSnapshot,
+  buildPublishedClipPayload,
+  buildClipMetaEntries,
+} from "../runner/lib/pipeline.mjs";
 
 const failures = [];
 async function check(name, fn) {
@@ -448,6 +468,238 @@ await check("pipeline ffmpeg : B-roll fondu, CTA intégré avant habillage, mix 
   const mixMeta = await probe(mixed);
   assert.ok(mixMeta.hasAudio, "piste audio mixée");
   assert.ok(Math.abs(mixMeta.duration - joined.total) < 0.25, "durée conservée après mixage");
+});
+
+// ---------------------------------------------------------------------------
+// Rythme appris : cutsPerMin, firstCutSec, densité de texte
+// ---------------------------------------------------------------------------
+await check("referencePacing : cadence, première coupe et densité pilotent le rythme", () => {
+  const vide = referencePacing(null);
+  assert.equal(vide.hasRhythm, false);
+  assert.equal(vide.titleInSec, 0.42);
+  assert.equal(vide.decorFactor, 1);
+  assert.equal(vide.captionMaxWords, 4);
+  const dense = referencePacing({ cutsPerMin: 36, firstCutSec: 0.8, textDensity: "high", shotLengthSec: 1.6 });
+  assert.equal(dense.hasRhythm, true);
+  assert.equal(dense.cutIntervalSec, 1.67);
+  assert.equal(dense.titleInSec, 0.8);
+  assert.ok(dense.decorFactor >= 0.45 && dense.decorFactor < 1, `décor resserré ${dense.decorFactor}`);
+  assert.equal(dense.captionMaxWords, 3);
+  assert.equal(dense.captionMaxChars, 16);
+  assert.equal(dense.captionGap, 0.45);
+  const lent = referencePacing({ cutsPerMin: 5, firstCutSec: 3, textDensity: "low", shotLengthSec: 2.4 });
+  assert.equal(lent.cutIntervalSec, 8);
+  assert.equal(lent.titleInSec, 0.9);
+  assert.equal(lent.decorFactor, 1.15);
+  assert.equal(lent.captionMaxWords, 5);
+  assert.equal(lent.captionMaxChars, 28);
+  assert.equal(lent.captionGap, 0.7);
+  const tok = resolveReferenceTokens({ cutsPerMin: 36, firstCutSec: 0.8, textDensity: "high", accentHex: "#ffe066" });
+  assert.equal(tok.titleInSec, 0.8);
+  assert.equal(tok.cutIntervalSec, 1.67);
+  assert.equal(tok.textDensity, "high");
+  assert.equal(tok.captionMaxWords, 3);
+  const html = buildCompositionHtml({
+    duration: 20,
+    hook: "Titre test",
+    groups: [{ start: 0, end: 1, words: [{ t: "Titre", s: 0, e: 1 }] }],
+    options: { hook: true, captions: true },
+    styleId: "neon",
+    layout: "cover",
+    tokens: tok,
+  });
+  assert.ok(html.includes('"titleIn":0.8'), "entrée du titre calée sur la première coupe");
+  assert.ok(html.includes('"decorFactor":'), "décor calé sur la cadence");
+  assert.ok(html.includes('"textDensity":"high"'), "densité de texte transmise à la composition");
+});
+
+await check("B-rolls calés sur le rythme : firstCutSec, cutsPerMin et densité", () => {
+  const files = [
+    { path: "/b/chantier.mp4", name: "broll_chantier_beton.mp4", meta: { duration: 8 } },
+    { path: "/b/cuisine.mp4", name: "broll_cuisine_chef.mp4", meta: { duration: 8 } },
+    { path: "/b/plage.mp4", name: "broll_plage_ete.mp4", meta: { duration: 8 } },
+  ];
+  const words = Array.from({ length: 40 }, (_, i) => ({ w: "mot", s: i * 0.65, e: i * 0.65 + 0.4 }));
+  const text = "On coule le béton du chantier, la cuisine du chef et la plage en été.";
+  const denseCtx = buildBrollContext({
+    clipText: text,
+    words,
+    styleProfile: { cutsPerMin: 36, firstCutSec: 0.9, shotLengthSec: 1.6, textDensity: "high" },
+  });
+  assert.equal(denseCtx.firstCutSec, 0.9);
+  assert.equal(denseCtx.maxBrollLen, 1.6);
+  const dense = buildBrollWindows(26, 0, files, denseCtx);
+  assert.ok(dense.length >= 2, `plusieurs coupes à 36/min (reçu ${dense.length})`);
+  assert.ok(dense[0].at <= 2.4, `premier B-roll près de firstCutSec (${dense[0].at})`);
+  assert.ok(dense.every((w) => w.len <= 1.6 + 0.001), "longueur calée sur shotLengthSec");
+  assert.ok(dense.every((w) => w.rhythm && w.rhythm.cutsPerMin === 36 && w.rhythm.firstCutSec === 0.9));
+  const slowCtx = buildBrollContext({
+    clipText: text,
+    words,
+    styleProfile: { cutsPerMin: 5, firstCutSec: 0.9, shotLengthSec: 2.4, textDensity: "low" },
+  });
+  const slow = buildBrollWindows(26, 0, files, slowCtx);
+  assert.equal(slow.length, 1, "cadence lente : une seule coupe");
+  assert.ok(dense.length > slow.length, "la cadence augmente le nombre de B-rolls");
+  const defaultWins = buildBrollWindows(26, 0, files, buildBrollContext({ clipText: text, words }));
+  assert.ok(defaultWins.length >= 1 && defaultWins.length <= 2, "sans style : comportement sobre conservé");
+});
+
+await check("sous-titres : la densité de texte pilote la taille des groupes", () => {
+  const words = Array.from({ length: 8 }, (_, i) => ({ w: i % 2 ? "mot" : "phrase", s: i * 0.3, e: i * 0.3 + 0.22 }));
+  const high = resolveReferenceTokens({ textDensity: "high", accentHex: "#ffe066" });
+  const low = resolveReferenceTokens({ textDensity: "low", accentHex: "#ffe066" });
+  const gh = buildCaptionGroups(words, 4, { maxWords: high.captionMaxWords, maxChars: high.captionMaxChars, gap: high.capGap });
+  const gl = buildCaptionGroups(words, 4, { maxWords: low.captionMaxWords, maxChars: low.captionMaxChars, gap: low.capGap });
+  assert.ok(gh.length > gl.length, `high = ${gh.length} groupes, low = ${gl.length}`);
+  assert.ok(gh.every((g) => g.words.length <= 3), "groupes courts en densité haute");
+  assert.ok(gl.some((g) => g.words.length >= 4), "groupes plus longs en densité basse");
+});
+
+// ---------------------------------------------------------------------------
+// Coupe des passages vides : plan, application ffmpeg et remappage des mots
+// ---------------------------------------------------------------------------
+await check("coupe des passages vides : audio/vidéo coupés ensemble, mots remappés synchro", async () => {
+  const talk = Array.from({ length: 10 }, (_, i) => ({ s: 1.2 + i * 0.8, e: 1.9 + i * 0.8, w: `mot${i + 1}` }));
+  const plan = buildCutPlan(talk, 12, { minGap: 0.55 });
+  assert.equal(plan.applied, true, `plan appliqué (${plan.skipped || "ok"})`);
+  assert.ok(plan.removedSec >= 0.8);
+  const mapped = remapWords(talk, plan);
+  assert.equal(mapped.length, 10);
+  const compactDur = 12 - plan.removedSec;
+  assert.ok(mapped.every((w) => w.s >= 0 && w.e <= compactDur + 0.1 && w.e > w.s), "mots dans la timeline compactée");
+  assert.ok(mapped[0].s < talk[0].s - 0.1, "premier mot avancé après suppression du silence de tête");
+  assert.ok(mapped[9].e < talk[9].e - 1, "dernier mot avancé");
+  assert.ok(unmapTime(mapped[4].s, plan) >= 1.2 && unmapTime(mapped[4].s, plan) <= 12, "retour à la plage brute");
+  const src = path.join(WORK, "cut-source.mp4");
+  const out = path.join(WORK, "cut-out.mp4");
+  const res = await run("ffmpeg", ["-y", "-hide_banner", "-loglevel", "error",
+    "-f", "lavfi", "-i", "testsrc2=size=360x640:rate=24",
+    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+    "-t", "12", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+    "-c:a", "aac", "-shortest", src]);
+  assert.equal(res.code, 0, "source de coupe générée");
+  await applyCutPlan({ source: src, plan, out });
+  const meta = await probe(out);
+  assert.ok(meta.hasAudio, "audio conservé");
+  assert.ok(Math.abs(meta.duration - compactDur) < 0.35, `durée coupée ${meta.duration} vs ${compactDur.toFixed(2)}`);
+  assert.ok(meta.duration < 10, "silence retiré de la vidéo");
+  const groups = buildCaptionGroups(mapped, meta.duration, { maxWords: 4, maxChars: 22, gap: 0.6 });
+  assert.ok(groups.length >= 1 && groups[groups.length - 1].end <= meta.duration + 0.2, "sous-titres dans la durée coupée");
+});
+
+await check("pipeline.mjs : checkpoint, payload, méta et sélection des assets partagés", async () => {
+  const cp = initCampaignCheckpoint(
+    {
+      doneVideos: ["a.mp4"],
+      treatedVideos: ["b.mp4"],
+      nextIdx: 3,
+      totalClips: 2,
+      sessions: 1,
+      clipMetas: [{ idx: 0 }],
+      anyCut: true,
+      qualityEmpty: { minScore: 85, raws: 2 },
+    },
+    { campaignClipped: ["c.mp4"], skipClipped: true, fastBatch: true },
+  );
+  assert.deepEqual([...cp.doneSet].sort(), ["a.mp4", "c.mp4"]);
+  assert.deepEqual([...cp.treatedSet].sort(), ["a.mp4", "b.mp4", "c.mp4"]);
+  assert.equal(cp.idxOffset, 3);
+  assert.equal(cp.publishedBefore, 2);
+  assert.equal(cp.sessions, 2);
+  assert.equal(cp.anyCut, true);
+  assert.equal(cp.qualityEmpty.minScore, 85);
+  const fastSnap = checkpointSnapshot({ ...cp, totalClips: 5 }, { fastBatch: true });
+  assert.equal(fastSnap.totalClips, 5);
+  assert.equal(fastSnap.fastBatch, true);
+  assert.ok(fastSnap.treatedVideos.includes("b.mp4"));
+  const classic = initCampaignCheckpoint({ doneVideos: ["a.mp4"], treatedVideos: ["x.mp4"] }, { fastBatch: false });
+  const classicSnap = checkpointSnapshot({ ...classic, totalClips: 1 }, { fastBatch: false });
+  assert.equal(classicSnap.fastBatch, undefined);
+  assert.equal(classicSnap.treatedVideos, undefined);
+  assert.deepEqual(classicSnap.doneVideos, ["a.mp4"]);
+
+  const rendered = [
+    {
+      idx: 4, engine: "hyperframes", width: 2160, height: 3840, durationSec: 22, sizeBytes: 1000,
+      title: "T", hook: "H", description: "D", caption: "C", hashtags: ["#a"], quote: "Q",
+      reason: "R", startSec: 1, endSec: 23, score: 91, broll: 2, cta: true, ctaName: "cta.mp4",
+      musicName: "m.mp3", sourceFile: "talk.mp4", rawStart: 1.2, rawEnd: 25.4, cutApplied: true,
+      rhythm: { cutsPerMin: 30 }, layout: "cover", overlayScale: 0.96,
+    },
+  ];
+  const payload = buildPublishedClipPayload(rendered, [{ idx: 4, videoUrl: "https://v/4.mp4", coverUrl: "https://v/4.jpg" }]);
+  assert.equal(payload[0].videoUrl, "https://v/4.mp4");
+  assert.equal(payload[0].renderEngine, "hyperframes");
+  assert.equal(payload[0].width, 2160);
+  const metas = buildClipMetaEntries(rendered);
+  assert.equal(metas[0].cutApplied, true);
+  assert.equal(metas[0].rhythm.cutsPerMin, 30);
+  assert.equal(metas[0].engine, "hyperframes");
+  const fallbackMeta = buildClipMetaEntries([{ idx: 1 }]);
+  assert.equal(fallbackMeta[0].engine, "hyperframes");
+  assert.equal(fallbackMeta[0].width, 2160);
+  assert.equal(fallbackMeta[0].height, 3840);
+  const fastFallback = buildClipMetaEntries([{ idx: 2 }], { defaultWidth: 1080, defaultHeight: 1920 });
+  assert.equal(fastFallback[0].width, 1080);
+
+  const rawDir = path.join(WORK, "raw");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  await mkdir(rawDir, { recursive: true });
+  for (const n of ["cta1.mp4", "cta2.mp4", "cta3.mp4", "m1.mp3", "m2.mp3", "m3.mp3", "b_chantier_beton.mp4", "b_cuisine_chef.mp4", "b_plage_ete.mp4"]) {
+    await writeFile(path.join(rawDir, n), "x");
+  }
+  const brief = { music: "m1.mp3", musics: ["m1.mp3", "m2.mp3", "m3.mp3"] };
+  assert.deepEqual(campaignMusicNames(brief), ["m1.mp3", "m2.mp3", "m3.mp3"]);
+  const missing = [];
+  const loaded = loadMusicItems(["m1.mp3", "absent.mp3"], WORK, (n) => missing.push(n));
+  assert.equal(loaded.length, 1);
+  assert.deepEqual(missing, ["absent.mp3"]);
+  const planned = planFastAssetSelection({
+    sets: {
+      ctas: [{ name: "cta1.mp4" }, { name: "cta2.mp4" }, { name: "cta3.mp4" }],
+      brolls: [
+        { name: "b_chantier_beton.mp4" },
+        { name: "b_cuisine_chef.mp4" },
+        { name: "b_plage_ete.mp4" },
+      ],
+    },
+    selected: [
+      { sourceName: "t1.mp4", title: "Chantier béton", startSec: 0, endSec: 5 },
+      { sourceName: "t1.mp4", title: "Cuisine du chef", startSec: 5, endSec: 9 },
+      { sourceName: "t1.mp4", title: "Plage été", startSec: 9, endSec: 12 },
+      { sourceName: "t1.mp4", title: "Chantier béton", startSec: 12, endSec: 15 },
+    ],
+    talksByName: new Map([["t1.mp4", { words: [] }]]),
+    brief,
+    campDir: WORK,
+  });
+  assert.deepEqual(planned.ctaNames, ["cta1.mp4", "cta2.mp4"]);
+  assert.deepEqual(planned.musicNames, ["m1.mp3", "m2.mp3"]);
+  assert.equal(planned.brollNames.length, 3);
+  assert.equal(new Set(planned.brollNames).size, 3);
+  assert.equal(planned.brollNames[0], "b_chantier_beton.mp4");
+  const probed = await probeCampaignAssets(WORK, ["cta1.mp4", "absent.mp4", "cta2.mp4"], async (p) => ({
+    duration: p.endsWith("cta2.mp4") ? 0.4 : 2,
+  }));
+  assert.equal(probed.length, 1);
+  assert.equal(probed[0].name, "cta1.mp4");
+  assert.ok(clipTextWithWords({ title: "Béton", startSec: 0, endSec: 3 }, { words: [{ w: "chantier", s: 0.5, e: 1 }] }).includes("chantier"));
+});
+
+await check("HyperFrames full boost : 4K natif, qualité livraison et frames PNG", () => {
+  const prevFmt = process.env.HYPERFRAMES_FRAME_FORMAT;
+  delete process.env.HYPERFRAMES_FRAME_FORMAT;
+  const a4k = hyperframesRenderArgs({ compDir: "/tmp/comp", out: "/tmp/out.mp4", quality: "delivery", scale: 2 });
+  assert.ok(a4k.includes("render"));
+  assert.equal(a4k[a4k.indexOf("--resolution") + 1], "portrait-4k");
+  assert.equal(a4k[a4k.indexOf("--quality") + 1], "delivery");
+  assert.equal(a4k[a4k.indexOf("--video-frame-format") + 1], "png");
+  assert.equal(a4k[a4k.indexOf("--workers") + 1], "auto");
+  const legacy = hyperframesRenderArgs({ compDir: "/tmp/comp", out: "/tmp/out.mp4", quality: "looks", scale: 1 });
+  assert.equal(legacy[legacy.indexOf("--resolution") + 1], "portrait");
+  assert.equal(legacy[legacy.indexOf("--quality") + 1], "delivery", "qualité livraison même si looks est transmis");
+  if (prevFmt !== undefined) process.env.HYPERFRAMES_FRAME_FORMAT = prevFmt;
 });
 
 await rm(dir, { recursive: true, force: true }).catch(() => {});

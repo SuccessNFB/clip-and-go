@@ -315,7 +315,7 @@ export default function DashboardPage() {
             language: basePlan.language,
             minDur: basePlan.minDur,
             maxDur: basePlan.maxDur,
-            engine: basePlan.engine || "remotion",
+            engine: basePlan.engine || "hyperframes",
             sourceUrl: urlMatch[0],
           });
           rememberLaunch(gen.generation.id, choice.campaignId, existingTitle);
@@ -334,7 +334,7 @@ export default function DashboardPage() {
           clipCount: basePlan.clipCount,
           minDur: basePlan.minDur,
           maxDur: basePlan.maxDur,
-          engine: basePlan.engine || "remotion",
+          engine: basePlan.engine || "hyperframes",
           options: { ...options },
         });
         rememberLaunch(res.project.id, null, res.project.title || title || "Projet");
@@ -378,7 +378,7 @@ export default function DashboardPage() {
           ...(driveUrl ? { driveUrl } : {}),
           strict: true,
           voiceover: false,
-          engine: "remotion",
+          engine: "hyperframes",
           style: basePlan.style,
           platform: basePlan.platform,
           language: basePlan.language,
@@ -476,7 +476,7 @@ export default function DashboardPage() {
         language: basePlan.language,
         minDur: basePlan.minDur,
         maxDur: basePlan.maxDur,
-        engine: basePlan.engine || "remotion",
+        engine: basePlan.engine || "hyperframes",
       });
       rememberLaunch(gen.generation.id, campaignId, campaignName);
       setAttachments((prev) => {

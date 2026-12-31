@@ -533,7 +533,7 @@ export default function ChatPage() {
           ...(driveUrl ? { driveUrl } : {}),
           strict: true,
           voiceover: false,
-          engine: "remotion",
+          engine: "hyperframes",
           style: proposal.style,
           platform: proposal.platform,
           language: proposal.language,
@@ -604,7 +604,7 @@ export default function ChatPage() {
         language: proposal.language,
         minDur: proposal.minDur,
         maxDur: proposal.maxDur,
-        engine: "remotion",
+        engine: "hyperframes",
         ...(useUrl && !hadVideos ? { sourceUrl: useUrl } : {}),
       });
 

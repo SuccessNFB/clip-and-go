@@ -539,9 +539,9 @@ function normalizeBriefInput(
     ? pick("platform", prev?.platform ?? "tiktok")
     : "tiktok") as PlatformId;
   const style = (STYLES.includes(pick("style", prev?.style ?? "neon") as StyleId) ? pick("style", prev?.style ?? "neon") : "neon") as StyleId;
-  const engine = (ENGINES.includes(pick("engine", prev?.engine ?? "remotion") as EngineId)
-    ? pick("engine", prev?.engine ?? "remotion")
-    : "remotion") as EngineId;
+  const engine = (ENGINES.includes(pick("engine", prev?.engine ?? "hyperframes") as EngineId)
+    ? pick("engine", prev?.engine ?? "hyperframes")
+    : "hyperframes") as EngineId;
   const rawLang = str(pick("language", prev?.language ?? "auto"), "auto").toLowerCase();
   const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(rawLang) ? rawLang : "auto";
   const clipCount = int(pick("clipCount", prev?.clipCount ?? 0), 0, 0, 10000);

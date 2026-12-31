@@ -92,7 +92,7 @@ function clipMetas(v: unknown): CampaignClipMeta[] {
       const o = x as Record<string, unknown>;
       return {
         idx: Number.isFinite(Number(o.idx)) ? Math.round(Number(o.idx)) : 0,
-        engine: str(o.engine).slice(0, 30) || "remotion",
+        engine: str(o.engine).slice(0, 30) || "hyperframes",
         layout: typeof o.layout === "string" ? o.layout.slice(0, 30) : null,
         width: Number.isFinite(Number(o.width)) ? Number(o.width) : 2160,
         height: Number.isFinite(Number(o.height)) ? Number(o.height) : 3840,

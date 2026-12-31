@@ -151,7 +151,7 @@ export function normalizeBrief(raw, fallbackSlug = "") {
     ).slice(0, 12),
     platform: PLATFORMS.includes(b.platform) ? b.platform : "tiktok",
     style: STYLES.includes(b.style) ? b.style : "neon",
-    engine: ENGINES.includes(b.engine) ? b.engine : "remotion",
+    engine: ENGINES.includes(b.engine) ? b.engine : "hyperframes",
     language: /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(lang) ? lang : "auto",
     // Champ de compatibilité : 0 = auto (tous les passages viraux, aucun plafond).
     clipCount: b.clipCount != null ? clampInt(b.clipCount, 0, 0, 10000) : 0,

@@ -102,7 +102,7 @@ export default function AgentWorkflow({
       title: "Rendu 1080×1920 & publication",
       sub: "Chaque clip sort en 1080×1920 dans la Bibliothèque.",
       detail: rendered
-        ? `${rendered} clip${plural(rendered)} publié${plural(rendered)} · ${engineShort(project?.engine || "remotion")}`
+        ? `${rendered} clip${plural(rendered)} publié${plural(rendered)} · ${engineShort(project?.engine || "hyperframes")}`
         : status === "rendering"
           ? `Rendu en cours · ${Math.round(progress)} %`
           : "1080×1920 prêt à poster",

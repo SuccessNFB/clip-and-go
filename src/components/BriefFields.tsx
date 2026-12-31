@@ -70,7 +70,7 @@ export const DEFAULT_BRIEF_FORM: BriefForm = {
   logo: "",
   platform: "tiktok",
   style: "neon",
-  engine: "remotion",
+  engine: "hyperframes",
   language: "auto",
   clipCount: 0,
   durId: "std",

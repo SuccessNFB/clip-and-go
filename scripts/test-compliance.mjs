@@ -24,11 +24,11 @@ async function check(name, fn) {
 }
 
 // 1. Règle « campagne stricte » côté runner.
-await check("normalizeBrief : nouveau brief vocal → non strict, moteur remotion", () => {
+await check("normalizeBrief : nouveau brief vocal → non strict, moteur hyperframes par défaut", () => {
   const b = normalizeBrief({ voiceover: true }, "test");
   assert.equal(b.strict, false);
   assert.equal(b.voiceover, true);
-  assert.equal(b.engine, "remotion");
+  assert.equal(b.engine, "hyperframes");
 });
 await check("normalizeBrief : ancien brief « Sans voix-off » → strict", () => {
   const b = normalizeBrief({ voiceover: false }, "test");

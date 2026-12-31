@@ -18,16 +18,16 @@ export type EngineId = "remotion" | "hyperframes" | "ffmpeg";
 /** Moteurs de rendu : tous exportent au minimum en 2160×3840 (4K vertical). */
 export const ENGINES_META: { id: EngineId; name: string; short: string; desc: string }[] = [
   {
+    id: "hyperframes",
+    name: "Signature HyperFrames 4K",
+    short: "HyperFrames 4K",
+    desc: "Habillage HTML/CSS/GSAP rendu par Chromium en 2160×3840 natif (suréchantillonnage 4K, qualité livraison, images source PNG). Recommandé.",
+  },
+  {
     id: "remotion",
     name: "Remotion Motion 4K",
     short: "Remotion 4K",
-    desc: "Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque), rendu et exporté en 2160×3840 (4K vertical). Recommandé.",
-  },
-  {
-    id: "hyperframes",
-    name: "Signature HyperFrames",
-    short: "HyperFrames",
-    desc: "Habillage HTML/CSS/GSAP rendu par Chromium puis suréchantillonné en 2160×3840 (4K vertical).",
+    desc: "Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque), rendu en un passage et exporté en 2160×3840 (4K vertical).",
   },
   {
     id: "ffmpeg",

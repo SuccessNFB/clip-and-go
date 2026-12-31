@@ -2653,7 +2653,7 @@ function buildAgentPlan(input, campaigns) {
     language,
     auto,
     strict: true,
-    engine: "remotion",
+    engine: "hyperframes",
     summary,
     steps,
     durationLabel: durationMeta?.label || `${minDur} \u2013 ${maxDur} s`,
@@ -2774,7 +2774,7 @@ function buildAgentConversation(input, campaigns) {
       language: language2,
       auto: input.auto === true,
       strict: true,
-      engine: base.engine || "remotion",
+      engine: base.engine || "hyperframes",
       summary,
       durationLabel,
       styleName: styleName2,
@@ -5541,7 +5541,7 @@ async function buildProjectAssembly(env, projectRow, clipRows) {
   const projectId = String(projectRow.id);
   const style = STYLE_IDS2.includes(projectRow.style) ? projectRow.style : "neon";
   const platform = PLATFORM_IDS.includes(projectRow.platform) ? projectRow.platform : "tiktok";
-  const engine = ENGINE_IDS.includes(projectRow.engine) ? projectRow.engine : "remotion";
+  const engine = ENGINE_IDS.includes(projectRow.engine) ? projectRow.engine : "hyperframes";
   const status = String(projectRow.status ?? "queued");
   let manifest = null;
   try {
@@ -6885,7 +6885,7 @@ function clipMetas(v) {
     const o = x;
     return {
       idx: Number.isFinite(Number(o.idx)) ? Math.round(Number(o.idx)) : 0,
-      engine: str(o.engine).slice(0, 30) || "remotion",
+      engine: str(o.engine).slice(0, 30) || "hyperframes",
       layout: typeof o.layout === "string" ? o.layout.slice(0, 30) : null,
       width: Number.isFinite(Number(o.width)) ? Number(o.width) : 2160,
       height: Number.isFinite(Number(o.height)) ? Number(o.height) : 3840,
@@ -7369,7 +7369,7 @@ function normalizeBriefInput(input, meta) {
   };
   const platform = PLATFORMS2.includes(pick("platform", prev?.platform ?? "tiktok")) ? pick("platform", prev?.platform ?? "tiktok") : "tiktok";
   const style = STYLES2.includes(pick("style", prev?.style ?? "neon")) ? pick("style", prev?.style ?? "neon") : "neon";
-  const engine = ENGINES.includes(pick("engine", prev?.engine ?? "remotion")) ? pick("engine", prev?.engine ?? "remotion") : "remotion";
+  const engine = ENGINES.includes(pick("engine", prev?.engine ?? "hyperframes")) ? pick("engine", prev?.engine ?? "hyperframes") : "hyperframes";
   const rawLang = str(pick("language", prev?.language ?? "auto"), "auto").toLowerCase();
   const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/.test(rawLang) ? rawLang : "auto";
   const clipCount = int(pick("clipCount", prev?.clipCount ?? 0), 0, 0, 1e4);
@@ -9108,7 +9108,7 @@ function mapProject(r, withTranscript = false) {
     clipCount: Number(r.clip_count ?? 0),
     minDur: Number(r.min_dur ?? 15),
     maxDur: Number(r.max_dur ?? 60),
-    engine: ENGINES2.includes(r.engine) ? r.engine : "remotion",
+    engine: ENGINES2.includes(r.engine) ? r.engine : "hyperframes",
     options: { ...DEFAULT_OPTIONS, ...safeJsonParse(r.options, {}) },
     status: String(r.status ?? "queued"),
     progress: Number(r.progress ?? 0),
@@ -9253,7 +9253,7 @@ app.post("/api/projects", async (c) => {
   }
   const platform = PLATFORMS3.includes(body.platform) ? body.platform : "tiktok";
   const style = STYLES3.includes(body.style) ? body.style : "neon";
-  const engine = ENGINES2.includes(body.engine) ? body.engine : "remotion";
+  const engine = ENGINES2.includes(body.engine) ? body.engine : "hyperframes";
   const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(str(body.language, "auto")) ? str(body.language, "auto").toLowerCase() : "auto";
   const clipCount = int(body.clipCount, 0, 0, 1e4);
   let minDur = int(body.minDur, 15, 10, 90);
@@ -10145,7 +10145,7 @@ function clipUpsertStatements(env, projectId, rendered, existingByIdx, now) {
     const videoUrl = str(cl.videoUrl);
     const coverUrl = str(cl.coverUrl);
     if (idx < 0 || !/^https:\/\//i.test(videoUrl)) continue;
-    const engine = str(cl.renderEngine, "remotion");
+    const engine = str(cl.renderEngine, "hyperframes");
     const width = cl.width != null ? Number(cl.width) : null;
     const height = cl.height != null ? Number(cl.height) : null;
     const durationSec = cl.durationSec != null ? Number(cl.durationSec) : null;

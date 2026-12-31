@@ -28,8 +28,9 @@ jobs:
       WHISPER_CACHE: /home/runner/cg-whisper-models
       WHISPER_MODEL: small
       WHISPER_LOCAL_ONLY: "1"
-      # 1080×1920 (rapide) et 10 clips rendus en parallèle : 10 clips en quelques minutes.
-      REMOTION_SCALE: "1"
+      # 4K vertical réel (2160×3840) : HyperFrames suréchantillonne en natif, Remotion/FFmpeg suivent.
+      REMOTION_SCALE: "2"
+      HYPERFRAMES_QUALITY: "delivery"
       # Rendu complet en un passage (base + habillage + audio) et capture JPEG parallèle :
       # supprime les milliers de PNG intermédiaires et le second encodage FFmpeg.
       REMOTION_SINGLE_PASS: "1"
@@ -90,16 +91,18 @@ jobs:
           python -m pip install --quiet --upgrade "yt-dlp[default]"
           yt-dlp --version
 
-      - name: Dépendances Chrome (Remotion)
+      - name: Dépendances Chrome (HyperFrames / Remotion)
         run: |
           for pkg in libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libgbm1 libasound2t64 libasound2 libxrandr2 libxkbcommon0 libxfixes3 libxcomposite1 libxdamage1 libpango-1.0-0 libcairo2 libcups2; do
             dpkg -s "$pkg" >/dev/null 2>&1 || sudo apt-get install -y -qq "$pkg" >/dev/null 2>&1 || true
           done
 
-      - name: Install runners (Remotion)
+      - name: Install runners (HyperFrames / Remotion)
         working-directory: runner
         run: |
           npm ci --no-audit --no-fund
+          npx --no-install hyperframes browser ensure
+          npx --no-install hyperframes --version 2>/dev/null | head -1 || true
           npx --no-install remotion browser ensure
           npx --no-install remotion --version 2>/dev/null | head -1 || true
 

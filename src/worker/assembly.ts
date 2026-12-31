@@ -110,7 +110,7 @@ export async function buildProjectAssembly(
   const projectId = String(projectRow.id);
   const style = (STYLE_IDS.includes(projectRow.style as StyleId) ? projectRow.style : "neon") as StyleId;
   const platform = (PLATFORM_IDS.includes(projectRow.platform as PlatformId) ? projectRow.platform : "tiktok") as PlatformId;
-  const engine = (ENGINE_IDS.includes(projectRow.engine as EngineId) ? projectRow.engine : "remotion") as EngineId;
+  const engine = (ENGINE_IDS.includes(projectRow.engine as EngineId) ? projectRow.engine : "hyperframes") as EngineId;
   const status = String(projectRow.status ?? "queued") as ClipStatus;
 
   let manifest: ManifestShape | null = null;

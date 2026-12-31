@@ -1,6 +1,6 @@
 // Test local rapide du pipeline de rendu (sans Worker ni GitHub).
 // Usage : node runner/test-local.mjs /tmp/cg-test/source.mp4 /tmp/cg-test/words.json [style] [engine] [workDir] [logo.png]
-// engine : remotion (défaut, habillage 4K) | hyperframes | ffmpeg
+// engine : hyperframes (défaut, 4K natif) | remotion | ffmpeg
 
 import { mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -9,7 +9,7 @@ import { probe, renderClip } from "./lib/render.mjs";
 const source = process.argv[2] || "/tmp/cg-test/source.mp4";
 const wordsFile = process.argv[3] || "/tmp/cg-test/words.json";
 const style = process.argv[4] || "neon";
-const engine = process.argv[5] || "remotion";
+const engine = process.argv[5] || "hyperframes";
 const workDir = process.argv[6] || "/tmp/cg-test/out";
 const logoFile = process.argv[7] || "";
 await mkdir(workDir, { recursive: true });

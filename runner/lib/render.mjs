@@ -365,12 +365,65 @@ function readableInk(bgHex, prefer = "") {
 }
 
 /**
+ * Rythme exploitable d'un profil de référence :
+ * - cutsPerMin -> intervalle de coupe (60 / coupes par minute), cadence des B-rolls ;
+ * - firstCutSec -> première coupe (première incrustation, entrée du titre et du décor) ;
+ * - textDensity -> taille des groupes de sous-titres (high = groupes courts et denses,
+ *   low = groupes plus longs et plus aérés).
+ * Sans profil ou sans mesure, les valeurs par défaut reproduisent le montage sobre actuel.
+ */
+export function referencePacing(profile) {
+  const p = profile && typeof profile === "object" ? profile : {};
+  const hasProfile = Object.keys(p).length > 0;
+  const rawCpm = Number(p.cutsPerMin);
+  const cutsPerMin = Number.isFinite(rawCpm) && rawCpm > 0 ? Math.max(0.5, Math.min(240, rawCpm)) : 0;
+  const cutIntervalSec = cutsPerMin > 0 ? round2(Math.max(0.75, Math.min(8, 60 / cutsPerMin))) : 0;
+  const rawFirst = Number(p.firstCutSec);
+  const firstCutSec = Number.isFinite(rawFirst) && rawFirst > 0.25 ? round2(Math.min(30, rawFirst)) : 0;
+  const density = p.textDensity === "high" || p.textDensity === "low" || p.textDensity === "medium" ? p.textDensity : "medium";
+  const hasRhythm = cutsPerMin > 0 || firstCutSec > 0;
+  const maxBrolls = !hasRhythm
+    ? hasProfile
+      ? density === "high"
+        ? 3
+        : 2
+      : 2
+    : density === "high" || cutsPerMin >= 18
+      ? 4
+      : cutsPerMin > 0 && cutsPerMin < 6
+        ? 1
+        : cutsPerMin > 0 && cutsPerMin < 9
+          ? 2
+          : 3;
+  const captionMaxWords = density === "high" ? 3 : density === "low" ? 5 : 4;
+  const captionMaxChars = density === "high" ? 16 : density === "low" ? 28 : 22;
+  const captionGap = density === "high" ? 0.45 : density === "low" ? 0.7 : 0.6;
+  const titleInSec = firstCutSec ? round2(Math.max(0.25, Math.min(0.9, firstCutSec))) : 0.42;
+  const decorFactor = cutIntervalSec ? round2(Math.max(0.45, Math.min(1.15, cutIntervalSec / 2.4))) : 1;
+  return {
+    hasRhythm,
+    cutsPerMin: round2(cutsPerMin),
+    cutIntervalSec,
+    firstCutSec,
+    textDensity: density,
+    maxBrolls,
+    captionMaxWords,
+    captionMaxChars,
+    captionGap,
+    titleInSec,
+    decorFactor,
+  };
+}
+
+/**
  * Tokens d'habillage appris sur une vidéo de référence (profil mesuré par ffmpeg/yt-dlp) :
- * palette (accent, fond, encre) avec contrastes lisibles, typo franche, carte de titre sobre.
- * Remplace les styles préfaits quand un profil de référence existe.
+ * palette (accent, fond, encre) avec contrastes lisibles, typo franche, carte de titre sobre,
+ * et rythme (coupes, première coupe, densité de texte) qui pilote l'entrée du titre, le décor
+ * et les groupes de sous-titres.
  */
 export function resolveReferenceTokens(profile, brand = null, typography = null) {
   const p = profile && typeof profile === "object" ? profile : {};
+  const pacing = referencePacing(p);
   let accent = brandHex(p.accentHex) || "#ff5a36";
   let bg = brandHex(p.bgHex) || "#141210";
   let ink = brandHex(p.inkHex) || readableInk(bg);
@@ -382,7 +435,7 @@ export function resolveReferenceTokens(profile, brand = null, typography = null)
   const onAccent = readableInk(accent);
   const titleText = readableInk(bg, ink);
   const capInk = titleText;
-  const dense = p.textDensity === "high";
+  const dense = pacing.textDensity === "high";
   // Typographie : choix explicite du brief, sinon police de marque, sinon accord éditorial par défaut
   // (titre Bebas Neue condensé + sous-titres Inter lisibles). Les polices plus expressives
   // (Playfair, DM Serif, Caveat) s'appliquent au titre ET aux sous-titres quand elles sont choisies.
@@ -416,7 +469,7 @@ export function resolveReferenceTokens(profile, brand = null, typography = null)
     titleCardPad: "22px 30px 26px",
     capFont: capKey,
     capWeight: cMeta.capWeight,
-    capScale: dense ? 0.98 : 1.04,
+    capScale: dense ? 0.98 : 1.06,
     capCard: bg,
     capInk,
     capStroke: null,
@@ -430,6 +483,15 @@ export function resolveReferenceTokens(profile, brand = null, typography = null)
     capTracking: 0.2,
     capActiveShadow: "none",
     capActiveScale: 1,
+    // Rythme appris : cadence des coupes, première coupe, densité de texte.
+    cutIntervalSec: pacing.cutIntervalSec,
+    firstCutSec: pacing.firstCutSec,
+    textDensity: pacing.textDensity,
+    titleInSec: pacing.titleInSec,
+    decorFactor: pacing.decorFactor,
+    captionMaxWords: pacing.captionMaxWords,
+    captionMaxChars: pacing.captionMaxChars,
+    capGap: pacing.captionGap,
   };
 }
 
@@ -687,6 +749,32 @@ export function rankBrollFiles(clipText, files) {
  * (1,4 à 1,9 s) alignées sur un début de mot, avec fondu alpha.
  * Sans contexte de pertinence, l'ancienne rotation d'index est conservée (compatibilité).
  */
+/**
+ * Contexte de fenêtres B-roll d'un clip, partagé par renderClip et le worker (SFX alignés).
+ * Le style appris fournit la longueur des plans, la cadence des coupes, la 1re coupe et la
+ * densité de texte ; sans style, on retombe sur les réglages par défaut.
+ */
+export function buildBrollContext({ clipText = "", words = [], styleProfile = null, maxBrollLen = null } = {}) {
+  const pacing = referencePacing(styleProfile);
+  const shotLen = Number(styleProfile?.shotLengthSec);
+  const len = maxBrollLen != null
+    ? Number(maxBrollLen)
+    : Number.isFinite(shotLen) && shotLen > 0
+      ? Math.max(1.1, Math.min(2.6, shotLen))
+      : 1.9;
+  return {
+    relevantOnly: true,
+    clipText,
+    words,
+    maxBrollLen: len,
+    cutsPerMin: pacing.cutsPerMin,
+    cutIntervalSec: pacing.cutIntervalSec,
+    firstCutSec: pacing.firstCutSec,
+    textDensity: pacing.textDensity,
+    maxBrolls: pacing.maxBrolls,
+  };
+}
+
 export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
   const files = (brollFiles || []).filter((b) => b && b.path && Number(b.meta?.duration || 0) >= 0.8);
   if (!files.length || !Number.isFinite(duration) || duration < 10) return [];
@@ -700,34 +788,74 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
       .filter((x) => x.score > 0)
       .sort((a, b) => b.score - a.score || String(a.file.name || "").localeCompare(String(b.file.name || "")));
     if (!ranked.length) return [];
-    // Rotation parmi les meilleurs B-rolls pertinents pour varier d'un clip à l'autre.
-    const top = ranked.filter((x) => x.score >= Math.max(1, ranked[0].score * 0.6));
-    const pool = [];
-    for (let i = 0; i < Math.min(3, top.length); i++) pool.push(top[(base + i) % top.length].file);
+    // Rotation parmi les meilleurs B-rolls pertinents pour varier d'un clip à l'autre. Si un
+    // seul ressort trop fort, on complète avec les autres B-rolls pertinents pour que la cadence
+    // apprise (cutsPerMin) puisse vraiment enchaîner plusieurs coupes.
+    const top = ranked.filter((x) => x.score >= Math.max(0.6 * ranked[0].score, 1));
+    if (top.length < Math.min(ranked.length, 3)) {
+      for (const item of ranked) {
+        if (!top.includes(item)) top.push(item);
+        if (top.length >= Math.min(ranked.length, 3)) break;
+      }
+    }
     const words = Array.isArray(context.words) ? context.words : [];
-    const slots = duration >= 24 ? [{ frac: 0.22, len: 1.8 }, { frac: 0.6, len: 1.6 }] : [{ frac: 0.22, len: 1.7 }];
+    const pacing = referencePacing({
+      cutsPerMin: context.cutsPerMin,
+      firstCutSec: context.firstCutSec,
+      textDensity: context.textDensity,
+      shotLengthSec: context.maxBrollLen,
+    });
+    const hasRhythm = Boolean(pacing.hasRhythm);
+    const maxLen = Math.max(1.2, Math.min(2.6, Number(context.maxBrollLen) || 1.9));
+    let slots;
+    if (hasRhythm) {
+      // Cadence apprise : la 1re coupe donne le premier B-roll, cutsPerMin donne l'espacement
+      // et le nombre de coupes (borné par la densité de texte et la durée du clip).
+      const maxSlots = Math.max(1, Math.min(4, Math.trunc(Number(context.maxBrolls) || pacing.maxBrolls) || pacing.maxBrolls));
+      const interval = pacing.cutIntervalSec || 2.5;
+      const firstAnchor = pacing.firstCutSec && pacing.firstCutSec < duration - 2.4
+        ? pacing.firstCutSec
+        : Math.max(0.8, Math.min(duration * 0.22, interval));
+      const cadenceCount = Math.ceil(Math.max(1, duration - 2.4 - firstAnchor) / Math.max(interval * 2, 4.5)) + 1;
+      const count = Math.max(1, Math.min(maxSlots, top.length, cadenceCount));
+      const span = Math.max(0, duration - 2.4 - firstAnchor);
+      slots = Array.from({ length: count }, (_, k) => {
+        const at = count === 1 ? firstAnchor : firstAnchor + (span * k) / (count - 1);
+        const len = Math.min(maxLen, Math.max(1.2, maxLen * (k % 2 ? 0.9 : 1)));
+        return { at, len };
+      });
+    } else {
+      const defaultSlots = duration >= 24 ? [{ frac: 0.22, len: 1.8 }, { frac: 0.6, len: 1.6 }] : [{ frac: 0.22, len: 1.7 }];
+      slots = defaultSlots.map((s) => ({
+        at: Math.min(duration - 2.4, duration * s.frac),
+        len: Math.min(maxLen, s.len),
+      }));
+    }
+    const poolCount = Math.max(1, Math.min(hasRhythm ? slots.length : Math.min(3, top.length), top.length));
+    const pool = [];
+    for (let i = 0; i < poolCount; i++) pool.push(top[(base + i) % top.length].file);
     const out = [];
     const used = new Set();
-    const maxLen = Math.max(1.2, Math.min(2, Number(context.maxBrollLen) || 1.9));
     for (let k = 0; k < slots.length && k < pool.length; k++) {
       const file = pool[k];
       if (used.has(file.path)) continue;
       const bDur = Number(file.meta?.duration || 0);
       const len = Math.max(0.9, Math.min(slots[k].len, maxLen, duration - 2.4, bDur - 0.1));
       if (len < 0.9) continue;
-      let at = duration * slots[k].frac;
+      let at = slots[k].at;
+      const minAt = out.length ? out[out.length - 1].at + out[out.length - 1].len + 0.35 : 0.4;
       // Aligne la coupe sur le début d'un mot proche pour éviter de trancher une phrase.
       const wanted = words.filter((w) => w && Number.isFinite(w.s));
       if (wanted.length) {
         let best = null;
         for (const w of wanted) {
-          if (w.s < 0.5 || w.s + len > duration - 0.8) continue;
+          if (w.s < Math.max(0.5, minAt) || w.s + len > duration - 0.8) continue;
           const d = Math.abs(w.s - at);
           if (d <= 1.4 && (!best || d < best.d)) best = { w, d };
         }
         if (best) at = best.w.s;
       }
-      at = Math.max(0.4, Math.min(duration - len - 0.8, at));
+      at = Math.max(minAt, Math.min(duration - len - 0.8, at));
       if (at + len > duration - 0.3) continue;
       const maxOff = Math.max(0, bDur - len - 0.05);
       const offset = maxOff > 0 ? (base * 1.7 + k * 3.1) % maxOff : 0;
@@ -741,6 +869,7 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
         duration: bDur,
         fade: 0.14,
         reason: "mot-clé",
+        rhythm: hasRhythm ? { cutsPerMin: pacing.cutsPerMin, firstCutSec: pacing.firstCutSec, textDensity: pacing.textDensity } : null,
       });
     }
     return out;
@@ -986,7 +1115,10 @@ function round2(n) {
   return Math.round(n * 100) / 100;
 }
 
-export function buildCaptionGroups(words, duration) {
+export function buildCaptionGroups(words, duration, options = {}) {
+  const maxWords = Math.max(2, Math.min(7, Math.round(Number(options.maxWords) || 4)));
+  const maxChars = Math.max(10, Math.min(40, Math.round(Number(options.maxChars) || 22)));
+  const maxGap = Math.max(0.3, Math.min(1.2, Number(options.gap) || 0.6));
   const clean = words
     .map((w) => ({
       t: String(w.w || "").trim(),
@@ -1014,7 +1146,7 @@ export function buildCaptionGroups(words, duration) {
       const gap = w.s - prev.e;
       const chars = cur.reduce((n, x) => n + x.t.length, 0) + w.t.length;
       const sentenceEnd = /[.!?…]$/.test(prev.t) && cur.length >= 2;
-      if (gap > 0.6 || cur.length >= 4 || chars > 22 || sentenceEnd) flush();
+      if (gap > maxGap || cur.length >= maxWords || chars > maxChars || sentenceEnd) flush();
     }
     cur.push(w);
   }
@@ -1173,6 +1305,11 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
     groups,
     titleFont: title.fontSize,
     capScale: tok.capScale ?? 1,
+    titleIn: tok.titleInSec ?? 0.42,
+    decorFactor: tok.decorFactor ?? 1,
+    textDensity: tok.textDensity ?? "medium",
+    cutIntervalSec: tok.cutIntervalSec ?? 0,
+    firstCutSec: tok.firstCutSec ?? 0,
   };
 
   return `<!doctype html>
@@ -1260,14 +1397,17 @@ window.__timelines = window.__timelines || {};
 
   function render(t) {
     t = Math.max(0, Math.min(DATA.duration, t));
+    var decorFactor = Number(DATA.decorFactor) || 1;
+    var decorDur = Math.max(0.22, 0.55 * decorFactor);
     for (var di = 0; di < decoEls.length; di++) {
       var de = decoEls[di];
-      var dd = parseFloat(de.getAttribute("data-in")) || 0;
-      de.style.setProperty("--e", easeOut(clamp01((t - dd) / 0.55)).toFixed(3));
+      var dd = (parseFloat(de.getAttribute("data-in")) || 0) * decorFactor;
+      de.style.setProperty("--e", easeOut(clamp01((t - dd) / decorDur)).toFixed(3));
     }
     if (TITLE_ON && titleWrap) {
-      var e = easeOut(clamp01(t / 0.42));
-      titleWrap.style.opacity = String(clamp01(t / 0.24));
+      var titleIn = Math.max(0.22, Number(DATA.titleIn) || 0.42);
+      var e = easeOut(clamp01(t / titleIn));
+      titleWrap.style.opacity = String(clamp01(t / (titleIn * 0.57)));
       titleWrap.style.transform = "translateY(" + ((1 - e) * -38).toFixed(2) + "px) scale(" + (1.1 - 0.1 * e).toFixed(4) + ")";
     }
     if (CAPS_ON && capWrap && capBox) {
@@ -1327,17 +1467,38 @@ async function copyFontsAndScripts(assetsDir) {
   await copyFile(path.join(RUNNER_DIR, "node_modules/gsap/dist/gsap.min.js"), path.join(assetsDir, "gsap.min.js"));
 }
 
-export async function renderWithHyperframes({ compDir, out, log = () => {}, quality = "looks" }) {
-  const env = { ...process.env };
-  if (!env.PRODUCER_HEADLESS_SHELL_PATH) {
-    // HyperFrames télécharge chrome-headless-shell via `hyperframes browser ensure`
-    // (fait dans le workflow). En local, on laisse le défaut.
-  }
-  const { stdout, stderr } = await run(
-    HF_BIN,
-    ["render", compDir, "-o", out, "--fps", "30", "--quality", quality, "--workers", "auto"],
-    { cwd: RUNNER_DIR, timeoutMs: 15 * 60 * 1000 },
-  );
+/**
+ * Arguments HyperFrames « full boost » : qualité livraison (high), frames source PNG pour des
+ * couleurs nettes, et suréchantillonnage natif 4K par DPR Chrome (`--resolution portrait-4k`)
+ * quand REMOTION_SCALE=2 : le décor et les lettres sont rendus à 2160×3840, sans upscale flou.
+ */
+export function hyperframesRenderArgs({ compDir, out, quality = "delivery", scale = remotionScale() } = {}) {
+  const resolution = Number(scale) >= 2 ? "portrait-4k" : "portrait";
+  const q = quality === "looks" || !quality ? "delivery" : String(quality);
+  const frameFormat = process.env.HYPERFRAMES_FRAME_FORMAT || "png";
+  return [
+    "render",
+    compDir,
+    "-o",
+    out,
+    "--fps",
+    "30",
+    "--quality",
+    q,
+    "--resolution",
+    resolution,
+    "--video-frame-format",
+    frameFormat,
+    "--workers",
+    "auto",
+  ];
+}
+
+export async function renderWithHyperframes({ compDir, out, log = () => {}, quality = "delivery", scale = remotionScale() }) {
+  const args = hyperframesRenderArgs({ compDir, out, quality, scale });
+  const resLabel = scale >= 2 ? "2160×3840" : "1080×1920";
+  log(`hyperframes ${resLabel} (${args.includes("portrait-4k") ? "4K natif DPR" : "natif"}, qualité ${args[args.indexOf("--quality") + 1]})…`);
+  const { stdout, stderr } = await run(HF_BIN, args, { cwd: RUNNER_DIR, timeoutMs: 20 * 60 * 1000 });
   log(`hyperframes ok (${(stdout + stderr).trim().split("\n").slice(-2).join(" | ").slice(0, 200)})`);
 }
 
@@ -1421,7 +1582,7 @@ export async function renderWithFfmpeg({ base, out, ass, tmpDir, log = () => {} 
   log(`ffmpeg/ass ${OUT_W}×${OUT_H} ok`);
 }
 
-/** Suréchantillonne un rendu (ex. HyperFrames 1080×1920) en 4K vertical lanczos. */
+/** Filet de sécurité : suréchantillonne en 4K vertical si un moteur a rendu sous la cible. */
 async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => {} } = {}) {
   await run("ffmpeg", [
     "-y",
@@ -1481,18 +1642,14 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   // Coupes B-roll : uniquement des médias dont le nom correspond au contenu du clip, coupes courtes
   // alignées sur les mots, fondu alpha. La timeline ne bouge pas (sous-titres synchronisés).
   const brollPool = mix?.broll || [];
-  const brollContext = {
-    relevantOnly: true,
-    clipText,
-    words: clipWords,
-    maxBrollLen: styleProfile ? Math.max(1.1, Math.min(2.6, Number(styleProfile.shotLengthSec) || 1.9)) : 1.9,
-  };
+  const brollContext = buildBrollContext({ clipText, words: clipWords, styleProfile });
   const brollWindows = buildBrollWindows(
     speechDuration,
     idx + Math.trunc(Number(brollShift) || 0),
     brollPool,
     brollContext,
   );
+  const pacing = referencePacing(styleProfile);
   const { layout, width: baseW, height: baseH } = await prepareBaseClip({ source, meta, start, end, out: base, log, broll: brollWindows });
 
   // CTA intégré à la base AVANT l'habillage : titre, sous-titres et décor vont jusqu'au bout du CTA,
@@ -1523,7 +1680,12 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   }
 
   // Groupes de sous-titres : uniquement sur la parole (le CTA garde le titre/décor, sans sous-titres).
-  const groups = buildCaptionGroups(clipWords, speechDuration);
+  // La densité de texte apprise règle la taille des groupes, donc le rythme de lecture.
+  const groups = buildCaptionGroups(clipWords, speechDuration, {
+    maxWords: tok.captionMaxWords ?? pacing.captionMaxWords,
+    maxChars: tok.captionMaxChars ?? pacing.captionMaxChars,
+    gap: tok.capGap ?? pacing.captionGap,
+  });
 
   let usedEngine = engine === "ffmpeg" ? "ffmpeg" : engine === "remotion" ? "remotion" : "hyperframes";
   let rendered = false;
@@ -1583,9 +1745,15 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
       });
       await writeFile(path.join(compDir, "index.html"), html, "utf8");
       const hfRaw = path.join(workDir, `hf-${idx}.mp4`);
-      await renderWithHyperframes({ compDir, out: hfRaw, log, quality });
+      const targetScale = remotionScale();
+      await renderWithHyperframes({ compDir, out: hfRaw, log, quality, scale: targetScale });
       if (!existsSync(hfRaw)) throw new Error("HyperFrames n'a pas produit de fichier de sortie");
-      if (remotionScale() > 1) {
+      const hfMeta = await probe(hfRaw).catch(() => null);
+      const target = outputSize(targetScale);
+      // HyperFrames sort nativement en 2160×3840 (--resolution portrait-4k). Le suréchantillonnage
+      // FFmpeg ne sert que si le rendu est resté sous la cible (moteur externe, option ignorée).
+      if (targetScale > 1 && (!hfMeta || Number(hfMeta.width) < target.width || Number(hfMeta.height) < target.height)) {
+        log(`HyperFrames a rendu en ${hfMeta ? `${hfMeta.width}×${hfMeta.height}` : "résolution inconnue"} : suréchantillonnage 4K de secours`);
         await upscaleTo4k(hfRaw, finalOut, { log });
         await rm(hfRaw, { force: true }).catch(() => {});
       } else {
@@ -1593,6 +1761,8 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         await rm(hfRaw, { force: true }).catch(() => {});
       }
       if (!existsSync(finalOut)) throw new Error("Rendu HyperFrames impossible");
+      usedEngine = "hyperframes";
+      usedScale = remotionScale();
       rendered = true;
     } catch (e) {
       lastError = e;
@@ -1659,5 +1829,15 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
     cta: ctaApplied,
     ctaDuration,
     speechDuration: round2(speechDuration),
+    rhythm: {
+      cutsPerMin: pacing.cutsPerMin,
+      firstCutSec: pacing.firstCutSec,
+      cutIntervalSec: pacing.cutIntervalSec,
+      textDensity: pacing.textDensity,
+      maxBrolls: pacing.maxBrolls,
+      captionMaxWords: pacing.captionMaxWords,
+      captionMaxChars: pacing.captionMaxChars,
+      titleInSec: pacing.titleInSec,
+    },
   };
 }

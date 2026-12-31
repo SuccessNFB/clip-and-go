@@ -117,7 +117,7 @@ function mapProject(r: Row, withTranscript = false): Project {
     clipCount: Number(r.clip_count ?? 0),
     minDur: Number(r.min_dur ?? 15),
     maxDur: Number(r.max_dur ?? 60),
-    engine: (ENGINES.includes(r.engine as EngineId) ? r.engine : "remotion") as EngineId,
+    engine: (ENGINES.includes(r.engine as EngineId) ? r.engine : "hyperframes") as EngineId,
     options: { ...DEFAULT_OPTIONS, ...safeJsonParse<Partial<ProjectOptions>>(r.options, {}) },
     status: String(r.status ?? "queued") as Project["status"],
     progress: Number(r.progress ?? 0),
@@ -305,7 +305,7 @@ app.post("/api/projects", async (c) => {
 
   const platform = (PLATFORMS.includes(body.platform as PlatformId) ? body.platform : "tiktok") as PlatformId;
   const style = (STYLES.includes(body.style as StyleId) ? body.style : "neon") as StyleId;
-  const engine = (ENGINES.includes(body.engine as EngineId) ? body.engine : "remotion") as EngineId;
+  const engine = (ENGINES.includes(body.engine as EngineId) ? body.engine : "hyperframes") as EngineId;
   const language = /^[a-z]{2}(-[a-z]{2})?$|^auto$/i.test(str(body.language, "auto")) ? str(body.language, "auto").toLowerCase() : "auto";
   const clipCount = int(body.clipCount, 0, 0, 10000);
   let minDur = int(body.minDur, 15, 10, 90);
@@ -1363,7 +1363,7 @@ function clipUpsertStatements(
     const videoUrl = str(cl.videoUrl);
     const coverUrl = str(cl.coverUrl);
     if (idx < 0 || !/^https:\/\//i.test(videoUrl)) continue;
-    const engine = str(cl.renderEngine, "remotion");
+    const engine = str(cl.renderEngine, "hyperframes");
     const width = cl.width != null ? Number(cl.width) : null;
     const height = cl.height != null ? Number(cl.height) : null;
     const durationSec = cl.durationSec != null ? Number(cl.durationSec) : null;

@@ -167,7 +167,7 @@ Exemple de fichier pré-rempli :
 | `cpm` | CPM cible en € pour 1 000 vues : donné au LLM pour privilégier les accroches qui retiennent et convertissent. |
 | `geo` | Pays cibles (codes) : donné au LLM. |
 | `tags` | Hashtags imposés : ajoutés en priorité dans les hashtags et la légende de chaque clip. |
-| `logo` | Nom du logo (image PNG, JPG ou WEBP ≤ 600 Ko déposée dans `raw/`, ou bouton **Définir logo** qui redimensionne et compresse l'image du projet). Affiché sur la page campagne et incrusté en filigrane des clips en moteur Remotion (défaut), à la place du filigrane CLIP & GO. |
+| `logo` | Nom du logo (image PNG, JPG ou WEBP ≤ 600 Ko déposée dans `raw/`, ou bouton **Définir logo** qui redimensionne et compresse l'image du projet). Affiché sur la page campagne et incrusté en filigrane des clips HyperFrames (défaut) et Remotion, à la place du filigrane CLIP & GO. |
 | `forbidden` | Sujets et promesses interdits : le LLM doit les éviter, et un clip qui les mentionne est écarté. |
 | `accounts` | Comptes de diffusion (`{network, handle}`) : transmis au LLM pour le ton. |
 | `driveUrl` | Lien du dossier Google Drive de travail : ses fichiers sont listés, classés et importés dans le projet avant le rendu (voir « Dossier Google Drive en entier »). |
@@ -247,11 +247,15 @@ Page de la campagne → **Générer les clips** (il faut au moins une vidéo dan
    - **SFX** : *earshot* rend les effets localement (whoosh, pop) ; sinon *Openverse* en télécharge sous licence
      CC0 / domaine public (crédit dans le manifeste) ;
    - **mixage audio** : audio original (+ musique d'ambiance + SFX) ;
-   - **rendu** : par défaut **Remotion Motion 4K** — habillage motion design sur mesure (titre cinétique mot par
-     mot, sous-titres karaoké, motifs de marque par style, filigrane avec le logo `raw/` si fourni, barre de
-     progression) rendu en PNG transparents **2160×3840** puis composé sur la
-     vidéo ; au choix **HyperFrames** (HTML/CSS/GSAP) ou **FFmpeg** (ASS), avec bascule FFmpeg/ASS en secours ;
-     publication des MP4 et covers.
+   - **rendu** : par défaut **HyperFrames 4K** — habillage HTML/CSS/GSAP rendu par Chromium en **2160×3840
+     natif** (`--resolution portrait-4k`, suréchantillonnage DPR), qualité livraison et images source PNG ;
+     rythme appris sur la référence (`cutsPerMin`, `firstCutSec`, densité de texte) appliqué au premier B-roll,
+     à la cadence des coupes, à l'entrée du titre, au décor et aux groupes de sous-titres. Au choix
+     **Remotion Motion 4K** (PNG transparents 2160×3840 composés sur la vidéo) ou **FFmpeg** (ASS), avec
+     bascule FFmpeg/ASS en secours ; publication des MP4 et covers.
+   - **coupe des passages vides** : appliquée aussi au **lot rapide** (silences et mots parasites, audio et
+     vidéo coupés ensemble) ; les mots sont remappés sur la timeline compactée avant analyse, sous-titres,
+     B-rolls et SFX.
 4. Fin : le manifeste de rendu (clips, moteur, `strict`, `compliance`, `graphics` (moteur + cadrage),
    `voiceover`, `tts`, `music`, `sfx`, crédits, coupe, source de transcription) est écrit dans le stockage privé Neon
    (`manifest/<projet>`), la campagne passe en **Clips prêts** et
