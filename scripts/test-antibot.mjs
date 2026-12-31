@@ -252,6 +252,45 @@ try {
     assert.match(await readFile(cookieFile, "utf8"), /\tSID\txyz/);
   });
 
+  await check("downloadUrl : WARP_PROXY_URL (proxy local) pour YouTube seulement, YT_PROXY prioritaire", async () => {
+    const work = await mkdtemp(path.join(dir, "dl-warp-"));
+    const log = path.join(work, "args.log");
+    process.env.FAKE_YTDLP_ARGS = log;
+    process.env.WARP_PROXY_URL = "socks5h://127.0.0.1:40000";
+    try {
+      await worker.downloadUrl(YT, work).catch(() => undefined);
+    } finally {
+      delete process.env.FAKE_YTDLP_ARGS;
+    }
+    let args = await readFile(log, "utf8").catch(() => "");
+    assert.match(args, /--proxy socks5h:\/\/127\.0\.0\.1:40000/);
+    // Hors YouTube : le proxy WARP n'est pas utilisé (téléchargement direct).
+    await rm(log, { force: true });
+    process.env.FAKE_YTDLP_ARGS = log;
+    try {
+      await worker.downloadUrl("https://www.tiktok.com/@a/video/123", work).catch(() => undefined);
+    } finally {
+      delete process.env.FAKE_YTDLP_ARGS;
+    }
+    args = await readFile(log, "utf8").catch(() => "");
+    assert.ok(args.length > 0, "yt-dlp a été appelé");
+    assert.doesNotMatch(args, /--proxy/);
+    // YT_PROXY (secret explicite) reste prioritaire sur WARP, même pour YouTube.
+    await rm(log, { force: true });
+    process.env.FAKE_YTDLP_ARGS = log;
+    process.env.YT_PROXY = "http://proxy.test:8080";
+    try {
+      await worker.downloadUrl(YT, work).catch(() => undefined);
+    } finally {
+      delete process.env.FAKE_YTDLP_ARGS;
+      delete process.env.YT_PROXY;
+      delete process.env.WARP_PROXY_URL;
+    }
+    args = await readFile(log, "utf8").catch(() => "");
+    assert.match(args, /--proxy http:\/\/proxy\.test:8080/);
+    assert.doesNotMatch(args, /socks5h:\/\/127\.0\.0\.1:40000/);
+  });
+
   await check("processJob sur GitHub Actions avec YT_COOKIES : message d'échec dédié (cookies expirés)", async () => {
     calls.length = 0;
     process.env.GITHUB_ACTIONS = "true";

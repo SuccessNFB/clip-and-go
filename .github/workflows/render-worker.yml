@@ -129,6 +129,32 @@ jobs:
           npx --no-install remotion browser ensure
           npx --no-install remotion --version 2>/dev/null | head -1 || true
 
+      - name: Cloudflare WARP (proxy YouTube, contourne le blocage anti-robot des IP cloud)
+        run: |
+          set +e
+          # Proxy SOCKS5 local Cloudflare WARP : yt-dlp passe par une IP que YouTube accepte.
+          # Optionnel : si l'installation échoue, le worker tente quand même le téléchargement direct.
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $VERSION_CODENAME main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list > /dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cloudflare-warp > /dev/null 2>&1
+          warp-cli --accept-tos registration new
+          warp-cli --accept-tos mode proxy
+          warp-cli --accept-tos proxy port 40000
+          warp-cli --accept-tos connect
+          for i in $(seq 1 20); do
+            warp-cli --accept-tos status 2>/dev/null | grep -qi connected && break
+            sleep 2
+          done
+          warp-cli --accept-tos status | head -2
+          if curl -fsS -m 12 -x socks5h://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace | grep -q '^ip='; then
+            echo "WARP_PROXY_URL=socks5h://127.0.0.1:40000" >> "$GITHUB_ENV"
+            echo "Proxy WARP prêt : socks5h://127.0.0.1:40000"
+          else
+            echo "Proxy WARP indisponible : téléchargement YouTube en direct (risque de blocage anti-robot)."
+          fi
+
       - name: Run cloud render worker
         env:
           # Optionnels : cookies YouTube (format Netscape ou base64) et proxy pour les liens

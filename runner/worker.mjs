@@ -61,6 +61,7 @@ import {
   YOUTUBE_ANTIBOT_MESSAGE,
   YOUTUBE_ANTIBOT_RETRY_FAILED_MESSAGE,
   isYouTubeAntiBotError,
+  isYouTubeUrl,
 } from "./lib/youtube.mjs";
 
 // Moteur de rendu 100 % cloud : lancé par le workflow GitHub Actions (.github/workflows/render-worker.yml).
@@ -281,12 +282,23 @@ function ensureYtCookiesFile() {
   return file;
 }
 
+// Proxy pour yt-dlp : YT_PROXY (secret) s'applique partout ; WARP_PROXY_URL (proxy SOCKS5 local
+// Cloudflare WARP démarré par le workflow GitHub Actions) ne s'applique qu'aux liens YouTube,
+// dont les IP de runners cloud sont refusées par YouTube.
+function resolveYtProxy(url = "") {
+  const explicit = String(process.env.YT_PROXY || "").trim();
+  if (explicit) return explicit;
+  const warp = String(process.env.WARP_PROXY_URL || "").trim();
+  if (warp && isYouTubeUrl(url)) return warp;
+  return "";
+}
+
 /** Options yt-dlp communes : runtime JS (deno), cookies/proxy éventuels + provider PO token bgutil. */
-function ytdlpExtraArgs() {
+function ytdlpExtraArgs(url = "") {
   const args = ["--js-runtimes", "deno"];
   const cookies = ensureYtCookiesFile();
   if (cookies) args.push("--cookies", cookies);
-  const proxy = String(process.env.YT_PROXY || "").trim();
+  const proxy = resolveYtProxy(url);
   if (proxy) args.push("--proxy", proxy);
   const bgutilHome =
     process.env.BGUTIL_SERVER_HOME || path.join(os.homedir(), "bgutil-ytdlp-pot-provider", "server");
@@ -318,7 +330,7 @@ async function downloadUrl(url, dir) {
     "--no-warnings",
     "--no-progress",
     "--restrict-filenames",
-    ...ytdlpExtraArgs(),
+    ...ytdlpExtraArgs(url),
     "-f",
     "bv*[height<=2160][ext=mp4]+ba[ext=m4a]/bv*[height<=2160][ext=mp4]+ba/b[height<=2160][ext=mp4]/bv*[height<=2160]+ba/b[height<=2160]/b",
     "--merge-output-format",
