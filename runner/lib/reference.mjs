@@ -9,6 +9,7 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { run } from "./render.mjs";
+import { ytdlpExtraArgs } from "./ytdlp.mjs";
 
 const ALLOWED_HOSTS = [
   "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "fb.watch",
@@ -355,7 +356,7 @@ export async function analyzeReferenceUrl(rawUrl, { dir, log = () => {} } = {}) 
   if (!url) throw new Error("Lien de référence invalide : utilisez une URL TikTok, YouTube ou Instagram en https.");
   const base = path.join(dir, "ref");
   const args = [
-    "--no-playlist", "--no-warnings", "--no-progress", "--max-filesize", "90M",
+    "--no-playlist", "--no-warnings", "--no-progress", ...ytdlpExtraArgs(url), "--max-filesize", "90M",
     "-f", "bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]/b[height<=720]/b",
     "--merge-output-format", "mp4",
     "-o", `${base}.%(ext)s`,

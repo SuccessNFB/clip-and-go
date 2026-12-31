@@ -5,7 +5,7 @@
 // (2160×3840 : Remotion par défaut, HyperFrames ou FFmpeg/ASS), publie les
 // fichiers en GitHub Release et prévient le Worker.
 
-import { createWriteStream, existsSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rename, copyFile, rm, stat, writeFile, appendFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -54,6 +54,7 @@ import {
 import { analyzeAudioMedia, analyzeVideoMedia } from "./lib/mediaAnalysis.mjs";
 import { fetchDriveDirect, isTemporaryDriveError } from "./lib/drive.mjs";
 import { analyzeReferenceUrl, mergeReferenceProfiles } from "./lib/reference.mjs";
+import { rotateWarpProxy, ytdlpExtraArgs, ytProxyFor } from "./lib/ytdlp.mjs";
 import {
   YOUTUBE_ANTIBOT_FINAL_MESSAGE,
   YOUTUBE_ANTIBOT_GH_COOKIES_MESSAGE,
@@ -61,7 +62,6 @@ import {
   YOUTUBE_ANTIBOT_MESSAGE,
   YOUTUBE_ANTIBOT_RETRY_FAILED_MESSAGE,
   isYouTubeAntiBotError,
-  isYouTubeUrl,
 } from "./lib/youtube.mjs";
 
 // Moteur de rendu 100 % cloud : lancé par le workflow GitHub Actions (.github/workflows/render-worker.yml).
@@ -260,53 +260,7 @@ async function directDownload(url, dir) {
   return null;
 }
 
-// YouTube refuse les IP des runners cloud : cookies (secret GitHub YT_COOKIES, format Netscape
-// ou base64) et proxy optionnel (YT_PROXY) sont transmis à yt-dlp quand ils sont configurés.
-let ytCookiesCache = { raw: "", file: "" };
-function ensureYtCookiesFile() {
-  const raw = String(process.env.YT_COOKIES || "").trim();
-  if (!raw) return "";
-  if (ytCookiesCache.raw === raw && ytCookiesCache.file && existsSync(ytCookiesCache.file)) return ytCookiesCache.file;
-  let text = raw;
-  if (!text.includes("\t")) {
-    try {
-      const decoded = Buffer.from(text, "base64").toString("utf8");
-      if (decoded.includes("\t")) text = decoded;
-    } catch {
-      // pas du base64 : on garde la valeur telle quelle
-    }
-  }
-  const file = path.join(os.tmpdir(), "cg-yt-cookies.txt");
-  writeFileSync(file, text.endsWith("\n") ? text : `${text}\n`, { mode: 0o600 });
-  ytCookiesCache = { raw, file };
-  return file;
-}
-
-// Proxy pour yt-dlp : YT_PROXY (secret) s'applique partout ; WARP_PROXY_URL (proxy SOCKS5 local
-// Cloudflare WARP démarré par le workflow GitHub Actions) ne s'applique qu'aux liens YouTube,
-// dont les IP de runners cloud sont refusées par YouTube.
-function resolveYtProxy(url = "") {
-  const explicit = String(process.env.YT_PROXY || "").trim();
-  if (explicit) return explicit;
-  const warp = String(process.env.WARP_PROXY_URL || "").trim();
-  if (warp && isYouTubeUrl(url)) return warp;
-  return "";
-}
-
-/** Options yt-dlp communes : runtime JS (deno), cookies/proxy éventuels + provider PO token bgutil. */
-function ytdlpExtraArgs(url = "") {
-  const args = ["--js-runtimes", "deno"];
-  const cookies = ensureYtCookiesFile();
-  if (cookies) args.push("--cookies", cookies);
-  const proxy = resolveYtProxy(url);
-  if (proxy) args.push("--proxy", proxy);
-  const bgutilHome =
-    process.env.BGUTIL_SERVER_HOME || path.join(os.homedir(), "bgutil-ytdlp-pot-provider", "server");
-  if (existsSync(path.join(bgutilHome, "build", "generate_once.js"))) {
-    args.push("--extractor-args", `youtubepot-bgutilscript:server_home=${bgutilHome}`);
-  }
-  return args;
-}
+// Options yt-dlp (cookies, proxy, deno, bgutil, rotation WARP) : voir lib/ytdlp.mjs.
 
 // curl_cffi (impersonation navigateur) n'est pas toujours installé (sandbox cloud notamment).
 // On ne tente --impersonate chrome que si yt-dlp annonce une cible Chrome disponible.
@@ -322,39 +276,6 @@ async function hasChromeImpersonation() {
       .catch(() => false);
   }
   return impersonateCheck;
-}
-
-// IP de sortie WARP partagées : certaines reçoivent le contrôle anti-robot de YouTube.
-// Déconnexion/reconnexion WARP donne une nouvelle IP ; on vérifie que le proxy répond.
-async function rotateWarpProxy() {
-  const proxy = String(process.env.WARP_PROXY_URL || "").trim();
-  if (!proxy) return false;
-  try {
-    log("yt-dlp : IP WARP refusée par YouTube, rotation du proxy WARP");
-    await run("warp-cli", ["--accept-tos", "disconnect"], { allowFail: true, timeoutMs: 15000 }).catch(() => null);
-    await sleep(2500);
-    await run("warp-cli", ["--accept-tos", "connect"], { allowFail: true, timeoutMs: 15000 }).catch(() => null);
-    for (let i = 0; i < 15; i++) {
-      const st = await run("warp-cli", ["--accept-tos", "status"], { allowFail: true, timeoutMs: 10000 }).catch(() => null);
-      const text = `${st?.stdout || ""}\n${st?.stderr || ""}`;
-      if (/status update:\s*connected/i.test(text)) {
-        const probe = await run(
-          "curl",
-          ["-s", "-m", "10", "-x", proxy, "https://www.cloudflare.com/cdn-cgi/trace"],
-          { allowFail: true, timeoutMs: 15000 },
-        ).catch(() => null);
-        const ip = String(probe?.stdout || "").match(/^ip=(.+)$/m)?.[1] || "";
-        if (ip) {
-          log(`yt-dlp : nouvelle IP WARP ${ip}`);
-          return true;
-        }
-      }
-      await sleep(1500);
-    }
-  } catch {
-    // Rotation impossible : on garde l'erreur anti-robot d'origine.
-  }
-  return false;
 }
 
 async function downloadUrl(url, dir) {
@@ -381,16 +302,14 @@ async function downloadUrl(url, dir) {
   ];
   if (await hasChromeImpersonation()) attempts.push(["--impersonate", "chrome"]);
   // Proxy WARP du runner : nouvelle série d'essais après rotation de l'IP (3 IP au maximum).
-  const warpEligible =
-    Boolean(String(process.env.WARP_PROXY_URL || "").trim()) &&
-    !String(process.env.YT_PROXY || "").trim() &&
-    isYouTubeUrl(url);
+  const warpEligible = ytProxyFor(url).source === "warp";
   if (warpEligible) log("yt-dlp : YouTube via le proxy WARP du runner");
   const maxRounds = warpEligible ? 3 : 1;
   let lastErr = "";
   let antiBotErr = "";
   for (let round = 0; round < maxRounds; round++) {
     let roundAntiBot = false;
+    let fatalHit = false;
     for (let i = 0; i < attempts.length; i++) {
       const res = await run("yt-dlp", [...baseArgs, ...attempts[i], url], { allowFail: true, timeoutMs: 12 * 60 * 1000 });
       if (res.code === 0) {
@@ -415,11 +334,19 @@ async function downloadUrl(url, dir) {
         roundAntiBot = true;
       }
       // Erreurs définitives (vidéo privée, supprimée, lien inconnu) : inutile d'essayer d'autres clients.
-      const fatal = !antiBot && /video is unavailable|private video|has been removed|is not available|unsupported url|is not a valid url|not found|404/i.test(lastErr);
-      if (fatal || (!antiBot && !/youtube|sign in|bot|cookies|nsig|player|impersonate|drm|too many requests|try again/i.test(lastErr))) break;
+      const fatal = !antiBot && /video is unavailable|video unavailable|private video|has been removed|is not available|unsupported url|is not a valid url|not found|404/i.test(lastErr);
+      if (fatal) {
+        // L'erreur définitive prime sur un échec anti-robot précédent : pas de rotation WARP.
+        fatalHit = true;
+        roundAntiBot = false;
+        antiBotErr = "";
+        break;
+      }
+      if (!antiBot && !/youtube|sign in|bot|cookies|nsig|player|impersonate|drm|too many requests|try again/i.test(lastErr)) break;
       log(`yt-dlp essai ${i + 1} échoué : ${tail.slice(0, 180)}`);
     }
-    if (roundAntiBot && round + 1 < maxRounds && (await rotateWarpProxy())) continue;
+    if (fatalHit) break;
+    if (roundAntiBot && round + 1 < maxRounds && (await rotateWarpProxy(log))) continue;
     break;
   }
   // Liens directs vers un fichier vidéo : téléchargement HTTP simple.
@@ -432,7 +359,7 @@ async function downloadUrl(url, dir) {
     ? "Le moteur de rendu cloud n'a pas pu lancer yt-dlp. Réessayez dans quelques minutes."
     : /unsupported url|is not a valid url/i.test(lastErr)
       ? "Ce lien n'est pas reconnu. Utilisez un lien YouTube, TikTok, Instagram ou un lien direct vers un fichier .mp4."
-      : /video is unavailable|private video|has been removed|is not available|not found/i.test(lastErr)
+      : /video is unavailable|video unavailable|private video|has been removed|is not available|not found/i.test(lastErr)
         ? "Cette vidéo est indisponible ou privée sur la plateforme source. Vérifiez le lien ou importez le fichier vidéo MP4."
         : /sign in|bot|cookies|login|age-restricted|drm/i.test(lastErr)
           ? isYouTube

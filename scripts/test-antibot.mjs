@@ -37,6 +37,13 @@ fi
 if [ "$1" = "--list-impersonate-targets" ]; then
   exit 0
 fi
+if [ -n "$FAKE_YTDLP_FATAL_FILE" ]; then
+  if [ -f "$FAKE_YTDLP_FATAL_FILE" ]; then
+    printf '%s\\n' 'ERROR: [youtube] dQw4w9WgXcQ: Video unavailable' >&2
+    exit 1
+  fi
+  touch "$FAKE_YTDLP_FATAL_FILE"
+fi
 printf '%s\\n' 'ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication.' >&2
 exit 1
 `,
@@ -61,8 +68,17 @@ const fakeCurl = path.join(binDir, "curl");
 await writeFile(
   fakeCurl,
   `#!/bin/sh
-printf 'ip=203.0.113.7\\ncolo=TST\\n'
-printf '\\n' >&2
+if [ -n "$FAKE_CURL_FIXED_IP" ]; then
+  printf 'ip=198.51.100.9\\ncolo=TST\\n'
+  exit 0
+fi
+N=0
+if [ -n "$FAKE_CURL_COUNT" ]; then
+  if [ -f "$FAKE_CURL_COUNT" ]; then N=$(cat "$FAKE_CURL_COUNT"); fi
+  N=$((N + 1))
+  echo "$N" > "$FAKE_CURL_COUNT"
+fi
+printf 'ip=203.0.113.%s\\ncolo=TST\\n' "\${N}"
 exit 0
 `,
 );
@@ -322,6 +338,7 @@ try {
     const warpLog = path.join(work, "warp.log");
     process.env.FAKE_YTDLP_ARGS = log;
     process.env.FAKE_WARP_LOG = warpLog;
+    process.env.FAKE_CURL_COUNT = path.join(work, "curl-count");
     process.env.WARP_PROXY_URL = "socks5h://127.0.0.1:40000";
     let err = null;
     try {
@@ -331,6 +348,7 @@ try {
     } finally {
       delete process.env.FAKE_YTDLP_ARGS;
       delete process.env.FAKE_WARP_LOG;
+      delete process.env.FAKE_CURL_COUNT;
       delete process.env.WARP_PROXY_URL;
     }
     assert.ok(err && err.name === "YouTubeAntiBotError", "erreur anti-robot propagée après les rotations");
@@ -339,7 +357,77 @@ try {
     assert.match(warpCalls, /--accept-tos connect/);
     const args = await readFile(log, "utf8").catch(() => "");
     const proxyCalls = args.split("\n").filter((l) => l.includes("--proxy socks5h://127.0.0.1:40000")).length;
-    assert.equal(proxyCalls, 12, "4 clients × 3 IP WARP essayées");
+    assert.equal(proxyCalls, 12, "4 clients × 3 IP WARP distinctes");
+  });
+
+  await check("downloadUrl : WARP reconnecté sur la même IP → rotation abandonnée, une seule série d'essais", async () => {
+    const work = await mkdtemp(path.join(dir, "dl-sameip-"));
+    const log = path.join(work, "args.log");
+    const warpLog = path.join(work, "warp.log");
+    process.env.FAKE_YTDLP_ARGS = log;
+    process.env.FAKE_WARP_LOG = warpLog;
+    process.env.FAKE_CURL_FIXED_IP = "1";
+    process.env.WARP_PROXY_URL = "socks5h://127.0.0.1:40000";
+    let err = null;
+    try {
+      await worker.downloadUrl(YT, work).catch((e) => {
+        err = e;
+      });
+    } finally {
+      delete process.env.FAKE_YTDLP_ARGS;
+      delete process.env.FAKE_WARP_LOG;
+      delete process.env.FAKE_CURL_FIXED_IP;
+      delete process.env.WARP_PROXY_URL;
+    }
+    assert.ok(err && err.name === "YouTubeAntiBotError");
+    const warpCalls = await readFile(warpLog, "utf8").catch(() => "");
+    assert.equal(warpCalls.split("\n").filter((l) => l.includes("--accept-tos disconnect")).length, 3, "3 tentatives de rotation");
+    const args = await readFile(log, "utf8").catch(() => "");
+    const proxyCalls = args.split("\n").filter((l) => l.includes("--proxy socks5h://127.0.0.1:40000")).length;
+    assert.equal(proxyCalls, 4, "une seule série de 4 clients sur une IP identique");
+  });
+
+  await check("downloadUrl : erreur fatale après un anti-robot → pas de rotation, message « indisponible » prioritaire", async () => {
+    const work = await mkdtemp(path.join(dir, "dl-fatal-"));
+    const log = path.join(work, "args.log");
+    const warpLog = path.join(work, "warp.log");
+    process.env.FAKE_YTDLP_ARGS = log;
+    process.env.FAKE_WARP_LOG = warpLog;
+    process.env.FAKE_YTDLP_FATAL_FILE = path.join(work, "fatal.flag");
+    process.env.WARP_PROXY_URL = "socks5h://127.0.0.1:40000";
+    let err = null;
+    try {
+      await worker.downloadUrl(YT, work).catch((e) => {
+        err = e;
+      });
+    } finally {
+      delete process.env.FAKE_YTDLP_ARGS;
+      delete process.env.FAKE_WARP_LOG;
+      delete process.env.FAKE_YTDLP_FATAL_FILE;
+      delete process.env.WARP_PROXY_URL;
+    }
+    assert.ok(err, "downloadUrl doit échouer");
+    assert.notEqual(err.name, "YouTubeAntiBotError", "l'erreur fatale prime sur l'anti-robot");
+    assert.match(err.message, /indisponible|privée/i);
+    const warpCalls = await readFile(warpLog, "utf8").catch(() => "");
+    assert.equal(warpCalls, "", "aucune rotation WARP après une erreur fatale");
+    const args = await readFile(log, "utf8").catch(() => "");
+    const proxyCalls = args.split("\n").filter((l) => l.includes("--proxy socks5h://127.0.0.1:40000")).length;
+    assert.equal(proxyCalls, 2, "deux essais : anti-robot puis erreur fatale");
+  });
+
+  await check("ytdlpExtraArgs (partagé avec les références) : proxy WARP pour YouTube seul, dédié aux cookies", async () => {
+    const { ytdlpExtraArgs } = await import("../runner/lib/ytdlp.mjs");
+    process.env.WARP_PROXY_URL = "socks5h://127.0.0.1:40000";
+    try {
+      const ytArgs = ytdlpExtraArgs(YT);
+      assert.ok(ytArgs.includes("--proxy") && ytArgs.includes("socks5h://127.0.0.1:40000"));
+      assert.ok(ytArgs.includes("--js-runtimes") && ytArgs.includes("deno"));
+      const ttArgs = ytdlpExtraArgs("https://www.tiktok.com/@a/video/1");
+      assert.ok(!ttArgs.includes("--proxy"), "pas de proxy WARP hors YouTube");
+    } finally {
+      delete process.env.WARP_PROXY_URL;
+    }
   });
 
   await check("processJob sur GitHub Actions avec YT_COOKIES : message d'échec dédié (cookies expirés)", async () => {
