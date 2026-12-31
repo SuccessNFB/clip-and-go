@@ -9,7 +9,7 @@ type StepState = "done" | "active" | "todo" | "error";
 
 /**
  * Workflow de l'agent Clipio : les 5 étapes réelles (brief & rushs, transcription,
- * meilleurs moments, assemblage, rendu 4K & publication) avec leur état et leurs compteurs.
+ * meilleurs moments, assemblage, rendu 1080×1920 & publication) avec leur état et leurs compteurs.
  */
 export default function AgentWorkflow({
   project,
@@ -99,13 +99,13 @@ export default function AgentWorkflow({
     {
       key: "render",
       icon: Zap,
-      title: "Rendu 4K & publication",
-      sub: "Chaque clip sort en 2160×3840 dans la Bibliothèque.",
+      title: "Rendu 1080×1920 & publication",
+      sub: "Chaque clip sort en 1080×1920 dans la Bibliothèque.",
       detail: rendered
         ? `${rendered} clip${plural(rendered)} publié${plural(rendered)} · ${engineShort(project?.engine || "remotion")}`
         : status === "rendering"
           ? `Rendu en cours · ${Math.round(progress)} %`
-          : "2160×3840 prêt à poster",
+          : "1080×1920 prêt à poster",
     },
   ];
 

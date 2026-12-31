@@ -1420,9 +1420,10 @@ async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => 
 // ---------------------------------------------------------------------------
 
 export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0, styleProfile = null }) {
-  const safeStyleId = styleId in STYLE_TOKENS ? styleId : "neon";
-  const effectiveStyle = styleProfile ? "ref" : safeStyleId;
-  const tok = styleProfile ? resolveReferenceTokens(styleProfile, brand) : resolveBrandTokens(safeStyleId, brand);
+  // Plus de style préfait : le montage est toujours sobre ("ref"), teinté par la vidéo de référence
+  // et la palette de marque quand elles existent.
+  const effectiveStyle = "ref";
+  const tok = styleProfile ? resolveReferenceTokens(styleProfile, brand) : resolveReferenceTokens(null, brand);
   const idx = clip.idx;
   const start = Number(clip.startSec);
   const end = Number(clip.endSec);
@@ -1541,7 +1542,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         hook: clip.hook || clip.title,
         groups,
         options,
-        styleId: safeStyleId,
+        styleId: effectiveStyle,
         layout,
         logoDataUrl: logoDataUrl || null,
         tokens: tok,
@@ -1569,11 +1570,11 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
   if (!rendered) {
     try {
       const ass = buildAss({
-        duration: speechDuration,
+        duration: totalDuration,
         hook: clip.hook || clip.title,
         groups,
         options,
-        styleId: safeStyleId,
+        styleId: effectiveStyle,
         tokens: tok,
       });
       await renderWithFfmpeg({

@@ -700,8 +700,8 @@ function extractLabels(slice: Sentence[], startSec: number): { title: string; ho
   const title = titleSrc.length <= 88 ? titleSrc : shortClause(titleSrc, 88);
   const others = pool.filter((t) => t !== titleSrc && t !== hookSrc);
   const description = clipSentence(others.length ? others.slice(0, 2).join(" ") : pool[0], 180);
-  const quoteSrc = hookSrc.length <= 180 ? hookSrc : titleSrc.length <= 180 ? titleSrc : title;
-  return { title, hook, description, quote: clipSentence(quoteSrc, 180) };
+  // La citation (quotation) n'est plus générée ni stockée sur les nouveaux clips.
+  return { title, hook, description, quote: "" };
 }
 
 /**
@@ -777,7 +777,7 @@ function fallbackClip(ctx: AnalyzeContext, sentences: Sentence[], total: number)
     title: shortClause(formatted, 88),
     hook: shortClause(formatted, 60),
     description: clipSentence(formatted, 180),
-    quote: clipSentence(formatted, 180),
+    quote: "",
   };
   const opening = openingText(ctx.utterances, s);
   return makeWorkingClip(labels, s, e, text, opening, ctx);

@@ -573,12 +573,12 @@ export default function Landing({ authed }: { authed: boolean | null }) {
                 <W i={3} lt>aux clips prêts à publier</W>
               </h2>
               <p className="lp-lead">
-                Chaque clip sort en 2160×3840 (4K vertical), rendu dans le cloud Vercel.
+                Chaque clip sort en 1080×1920, rendu dans le cloud Vercel.
               </p>
               <div className="lp-prod-facts">
-                <span>Format 9:16 · 2160×3840</span>
+                <span>Format 9:16 · 1080×1920</span>
                 <span>Sous-titres mot-à-mot</span>
-                <span>Moteur Remotion 4K</span>
+                <span>Moteur Remotion 1080×1920</span>
                 <span>Export MP4 prêt à publier</span>
               </div>
               <Link to={studioHref} className="lp-btn-dark lp-prod-btn">Créer mes clips</Link>

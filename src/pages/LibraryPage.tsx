@@ -179,7 +179,7 @@ export default function LibraryPage() {
           <h1 className="ax-title">Vos clips, prêts à publier</h1>
           <p className="ax-sub">
             Chaque clip est rangé dans sa campagne. Ouvrez-en un pour corriger son titre ou sa légende, ou téléchargez
-            directement le MP4 en 4K.
+            directement le MP4 en 1080×1920.
           </p>
         </div>
         <div className="ax-hero-actions">
@@ -299,7 +299,7 @@ export default function LibraryPage() {
             <Icon name="clips" size={32} />
           </span>
           <h2>La bibliothèque est vide</h2>
-          <p>Lancez un projet : chaque clip rendu arrive ici, classé par campagne, avec son MP4 en 4K.</p>
+          <p>Lancez un projet : chaque clip rendu arrive ici, classé par campagne, avec son MP4 en 1080×1920.</p>
           <div className="ax-hero-actions">
             <Link to="/studio" className="btn btn-primary">
               <Icon name="sparkles" size={17} /> Créer des clips

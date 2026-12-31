@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  buildBrollWindows,
   buildUtterances,
   pickRotating,
   probe,
@@ -28,6 +29,7 @@ import {
   looksLikeCtaText,
   normalizeBrief,
   resolveVideoRole,
+  roleFromFileName,
   remapTime,
   remapWords,
   resolveRawFile,
@@ -984,6 +986,7 @@ async function probeCampaignAssets(campDir, names) {
 /** Classe les fichiers raw/ par rôle sans télécharger les vidéos. */
 function classifyRawFiles(files, brief) {
   const driveFiles = brief.driveFiles && typeof brief.driveFiles === "object" ? brief.driveFiles : {};
+  const manualCats = brief.fileCategories && typeof brief.fileCategories === "object" ? brief.fileCategories : {};
   const out = { mains: [], brolls: [], ctas: [], audios: [], images: [] };
   for (const f of files) {
     if (!f || f.folder !== "raw" || !f.name) continue;
@@ -997,7 +1000,24 @@ function classifyRawFiles(files, brief) {
     }
     if (f.kind !== "video") continue;
     const fromDrive = Object.prototype.hasOwnProperty.call(driveFiles, f.name);
-    const role = resolveVideoRole(f.name, brief.mediaRoles, fromDrive);
+    const manual = manualCats[f.name];
+    // Catégorie choisie dans la médiathèque : elle prime toujours sur le nom et le rôle Drive.
+    if (manual === "music" || manual === "logo" || manual === "consignes" || manual === "other") continue;
+    if (manual === "broll") {
+      out.brolls.push(f);
+      continue;
+    }
+    if (manual === "cta") {
+      out.ctas.push(f);
+      continue;
+    }
+    let role = manual === "talks" ? "auto" : resolveVideoRole(f.name, brief.mediaRoles, fromDrive);
+    // Fichier uploadé sans rôle Drive : les indices du nom (broll_…, cta_…) servent au classement,
+    // comme dans la médiathèque, pour ne pas traiter un B-roll ou un CTA comme un talk.
+    if (role === "auto" && !fromDrive && manual !== "talks") {
+      const byName = roleFromFileName(f.name);
+      if (byName === "broll" || byName === "cta") role = byName;
+    }
     if (role === "broll") out.brolls.push(f);
     else if (role === "cta") out.ctas.push(f);
     else if (role === "auto") out.mains.push(f);
@@ -1077,6 +1097,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       method: "POST",
       body: {
         ...(extra.clips ? { clips: extra.clips } : {}),
+        ...(Array.isArray(extra.doneVideos) && extra.doneVideos.length ? { doneVideos: extra.doneVideos } : {}),
         checkpoint: {
           doneVideos: [...doneSet],
           nextIdx: idxOffset,
@@ -1098,9 +1119,12 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   // 1. Classement des médias sans téléchargement.
   await progress(id, "downloading", 6, "Classement des médias (sans téléchargement)", 1800);
   let rawFiles = [];
-  if (!linkedUrl) {
+  try {
     const listRes = await api(`/api/runner/campaigns/${campaign.id}/files`);
     rawFiles = (Array.isArray(listRes?.files) ? listRes.files : []).filter((f) => f.folder === "raw");
+  } catch (e) {
+    if (!linkedUrl) throw e;
+    log(`liste des médias indisponible en mode lien : ${String(e?.message || e).slice(0, 140)}`);
   }
   const sets = classifyRawFiles(rawFiles, brief);
   log(`médias classés : ${sets.mains.length} talk(s), ${sets.brolls.length} B-roll(s), ${sets.ctas.length} CTA, ${sets.audios.length} audio(s)`);
@@ -1392,6 +1416,21 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     const musicForClip = musicItems.length ? pickRotating(musicItems, clipIdx) : null;
     const ctaForClip = ctaAssets.length ? pickRotating(ctaAssets, clipIdx) : null;
     const keywordAt = keywordCueAt(talk.words, Number(clip.startSec), Number(clip.endSec));
+    // Mêmes fenêtres B-roll que renderClip : sert à caler les ticks SFX sur les coupes réelles.
+    const relWords = (talk.words || [])
+      .filter((w) => w && w.e > Number(clip.startSec) + 0.02 && w.s < Number(clip.endSec) - 0.02)
+      .map((w) => ({
+        w: String(w.w || "").trim(),
+        s: round2(Math.max(0, w.s - Number(clip.startSec))),
+        e: round2(Math.min(dur, w.e - Number(clip.startSec))),
+      }))
+      .filter((w) => w.w && w.e > w.s);
+    const brollWindows = buildBrollWindows(dur, clipIdx, brollAssets, {
+      relevantOnly: true,
+      clipText: clipTextWithWords(clip, talk),
+      words: relWords,
+      maxBrollLen: styleProfile ? Math.max(1.1, Math.min(2.6, Number(styleProfile.shotLengthSec) || 1.9)) : 1.9,
+    });
     await progress(
       id,
       "rendering",
@@ -1403,7 +1442,11 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       const audioMix = {
         music: musicForClip ? { path: musicForClip.path, gain: 0.3 } : null,
         sfx: brief.sfx
-          ? sfxCuesForClip(sfxBank, dur, { keywordAt, ctaAt: ctaForClip ? dur - 0.32 : undefined })
+          ? sfxCuesForClip(sfxBank, dur, {
+              keywordAt,
+              brollAt: brollWindows.map((w) => w.at),
+              ctaAt: ctaForClip ? dur - 0.32 : undefined,
+            })
           : [],
       };
       const res = await renderClip({
@@ -1520,11 +1563,14 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
     });
   }
   idxOffset += rendered.length;
-  for (const n of scannedNames) doneSet.add(n);
+  // Seuls les talks dont au moins un clip est rendu sont marqués comme clippés : les talks scannés
+  // dont aucun clip n'a été retenu ou dont le rendu a échoué restent disponibles pour une relance.
+  const renderedTalks = [...new Set(rendered.map((r) => r.sourceFile).filter((n) => typeof n === "string" && n))];
+  for (const n of renderedTalks) doneSet.add(n);
   if (Array.isArray(savedCp.doneVideos)) {
     for (const n of savedCp.doneVideos) doneSet.add(n);
   }
-  await saveCheckpoint({ clips: payload, published: rendered.length });
+  await saveCheckpoint({ clips: payload, published: rendered.length, doneVideos: renderedTalks });
 
   const finalTotal = publishedBefore + rendered.length;
   const metaInfo = {

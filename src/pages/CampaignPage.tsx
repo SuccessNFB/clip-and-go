@@ -396,10 +396,9 @@ export default function CampaignPage() {
         fastBatch: true,
       });
       const detailMsg = res.dispatch?.detail || "";
-      const styleLabel = STYLES.find((s) => s.id === gen.style)?.name || gen.style;
       toast(
         res.dispatch?.ok
-          ? `Création lancée en style ${styleLabel} ! Clipio monte vos clips dans le cloud Vercel.`
+          ? "Création lancée : Clipio monte les 10 meilleurs clips dans le cloud (style appris sur tes références)."
           : detailMsg
             ? `Création en file : ${detailMsg}`
             : "Création en file : Clipio démarre dès que possible.",

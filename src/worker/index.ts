@@ -1542,6 +1542,7 @@ app.post("/api/runner/projects/:id/checkpoint", async (c) => {
   if (!row) return error("Projet introuvable.", 404);
   const body = (await c.req.json().catch(() => ({}))) as {
     doneVideo?: string;
+    doneVideos?: unknown;
     clips?: RenderedClipInput[];
     checkpoint?: Record<string, unknown>;
   };
@@ -1549,7 +1550,13 @@ app.post("/api/runner/projects/:id/checkpoint", async (c) => {
   const prev = await getProjectCheckpoint(env, id);
   const merged = sanitizeCheckpoint(body.checkpoint, prev);
   const doneVideo = str(body.doneVideo).slice(0, 200).trim();
-  if (doneVideo && !merged.doneVideos.includes(doneVideo)) merged.doneVideos.push(doneVideo);
+  const doneList = [
+    ...(doneVideo ? [doneVideo] : []),
+    ...(Array.isArray(body.doneVideos) ? body.doneVideos.map((v) => str(v).slice(0, 200).trim()).filter(Boolean) : []),
+  ];
+  for (const name of doneList) {
+    if (!merged.doneVideos.includes(name)) merged.doneVideos.push(name);
+  }
   const rendered = Array.isArray(body.clips) ? body.clips : [];
   let count = 0;
   const batch: D1Prepared[] = [];
@@ -1571,10 +1578,10 @@ app.post("/api/runner/projects/:id/checkpoint", async (c) => {
   const settingUpsert =
     "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at";
   batch.push(env.DB.prepare(settingUpsert).bind(checkpointKey(id), JSON.stringify(merged), now));
-  if (doneVideo && row.source_type === "campaign" && row.campaign_id) {
+  if (doneList.length && row.source_type === "campaign" && row.campaign_id) {
     const cid = String(row.campaign_id);
     const clipped = await getCampaignClipped(env, cid);
-    if (!clipped.includes(doneVideo)) clipped.push(doneVideo);
+    for (const name of doneList) if (!clipped.includes(name)) clipped.push(name);
     batch.push(env.DB.prepare(settingUpsert).bind(campaignClippedKey(cid), JSON.stringify(clipped.slice(-2000)), now));
   }
   await env.DB.batch(batch);

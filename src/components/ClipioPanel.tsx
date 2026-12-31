@@ -16,7 +16,7 @@ interface Msg {
 }
 
 const GREETING =
-  "Salut, je suis Clipio 👋 Dis-moi ce que tu veux changer sur ce clip : titre, accroche, légende, hashtags, description, style, copy ou montage (musique, CTA, B-roll, silences). Je m'occupe du reste.";
+  "Salut, je suis Clipio 👋 Dis-moi ce que tu veux changer sur ce clip : titre, accroche, légende, hashtags, description, copy ou montage (musique, CTA, B-roll, silences). Je m'occupe du reste.";
 
 type QuickItem = { label: string; icon: React.ReactNode; send?: string; picker?: boolean };
 
@@ -25,7 +25,6 @@ const QUICK: QuickItem[] = [
   { label: "Accroche plus courte", icon: <Scissors size={13} />, send: "Accroche plus courte" },
   { label: "Ajoute des hashtags", icon: <Hash size={13} />, send: "Ajoute des hashtags" },
   { label: "Refais le copy", icon: <RefreshCw size={13} />, send: "Refais le copy" },
-  { label: "Changer de style", icon: <Palette size={13} />, picker: true },
 ];
 
 function errText(e: unknown): string {
@@ -128,12 +127,11 @@ export default function ClipioPanel({
       if (res.clip) onUpdated({ ...clip, ...res.clip });
       const action = res.action;
       if (action?.type === "restyle") {
-        const style = action.style;
-        const meta = STYLES.find((s) => s.id === style);
-        setRestyling(style);
-        const r = await api.projects.restyle(clip.projectId, { style });
-        push("assistant", `Nouveau montage lancé en style ${meta?.name || style}. J'ouvre la session…`, "ok");
-        navigate(`/studio/session/${r.project.id}`);
+        push(
+          "assistant",
+          "Les styles préfaits sont supprimés. Ajoute une vidéo de référence dans le brief du projet puis relance la création : Clipio apprend le montage à partir de cette vidéo.",
+          "info",
+        );
         return;
       }
       if (action?.type === "recopy") {
@@ -161,7 +159,7 @@ export default function ClipioPanel({
     setRestyling(style);
     try {
       const r = await api.projects.restyle(clip.projectId, { style });
-      push("assistant", `Je relance un montage 4K en style ${meta?.name || style}. La nouvelle session s'ouvre dans un instant.`, "ok");
+      push("assistant", `Je relance un montage 1080×1920 en style ${meta?.name || style}. La nouvelle session s'ouvre dans un instant.`, "ok");
       navigate(`/studio/session/${r.project.id}`);
     } catch (e) {
       push("assistant", errText(e), "err");
@@ -243,38 +241,6 @@ export default function ClipioPanel({
           ),
         )}
       </div>
-
-      {pickerOpen && (
-        <div className="cp-styles">
-          <div className="cp-styles-head">
-            <b>Choisis le nouveau style</b>
-            <span>Clipio relance un montage 4K avec ce style.</span>
-          </div>
-          <div className="cp-styles-grid">
-            {STYLES.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className="cp-style"
-                onClick={() => void restyle(s.id)}
-                disabled={busy}
-                aria-label={`Relancer en style ${s.name}`}
-              >
-                <span className="cp-style-prev" style={{ background: s.bg, color: s.ink }}>
-                  <i style={{ background: s.accent }} />
-                  {s.preview}
-                </span>
-                <span className="cp-style-name">{s.name}</span>
-                {restyling === s.id && (
-                  <span className="cp-style-loading">
-                    <Loader2 size={11} className="spin" /> Relance…
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       <form
         className="cp-form"

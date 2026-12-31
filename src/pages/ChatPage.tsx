@@ -488,7 +488,7 @@ export default function ChatPage() {
       }
       const brandLine = brandNote(proposal.brand);
       const soundLine = proposal.sounds?.length
-        ? `[Son conseillé] ${proposal.sounds[0].title}${proposal.sounds[0].artist ? ` — ${proposal.sounds[0].artist}` : ""} À ajouter dans ${proposal.platformLabel} au moment de publier (pas dans le rendu 4K).`
+        ? `[Son conseillé] ${proposal.sounds[0].title}${proposal.sounds[0].artist ? ` — ${proposal.sounds[0].artist}` : ""} À ajouter dans ${proposal.platformLabel} au moment de publier (pas dans le rendu du clip).`
         : "";
       notes = [notes, brandLine, soundLine].filter(Boolean).join("\n\n").slice(0, 6000);
 
@@ -825,7 +825,7 @@ export default function ChatPage() {
                 setPrompt(v);
                 if (error) setError("");
               }}
-              placeholder={chatState?.started ? "Ajuste (style, durée, « go »)…" : "Marque, créateur, lien vidéo ou question clipping…"}
+              placeholder={chatState?.started ? "Ajuste (durée, « go »)…" : "Marque, créateur, lien vidéo ou question clipping…"}
               chips={[]}
               activeChips={[]}
               onAttach={() => fileInputRef.current?.click()}
@@ -998,11 +998,8 @@ function ProposalCard({
           <b>{proposal.platformLabel || platformMeta?.label || proposal.platform}</b>
         </div>
         <div className="cs-prop-row">
-          <span>Style</span>
-          <b>
-            {proposal.styleName || styleMeta?.name || proposal.style}
-            {brand ? " · palette de marque" : ""}
-          </b>
+          <span>Montage</span>
+          <b>{brand ? "Style appris sur tes références · palette de marque" : "Style appris sur tes vidéos de référence"}</b>
         </div>
         <div className="cs-prop-row">
           <span>Durée</span>
@@ -1033,9 +1030,9 @@ function ProposalCard({
         </div>
       </div>
 
-      {proposal.styleReason && (
+      {brand?.styleRationale && (
         <p className="cs-proposal-reason">
-          <Palette size={13} /> {proposal.styleReason}
+          <Palette size={13} /> {brand.styleRationale}
         </p>
       )}
 
@@ -1081,7 +1078,7 @@ function ProposalCard({
 // ---------------------------------------------------------------------------
 
 function BrandCard({ brand }: { brand: BrandKit }) {
-  const styleName = STYLES.find((s) => s.id === brand.baseStyle)?.name || brand.baseStyle;
+  const styleName = "Montage sur mesure";
   return (
     <section className="cs-side-card cs-brand">
       <div className="cs-side-head">
@@ -1113,8 +1110,8 @@ function BrandCard({ brand }: { brand: BrandKit }) {
         </div>
       )}
       <p className="cs-side-line">
-        <b>Layout :</b> {styleName}
-        {brand.styleRationale ? ` — ${brand.styleRationale}` : ""}
+        <b>Montage :</b> {styleName}
+        {brand.styleRationale ? ` · ${brand.styleRationale}` : ""}
       </p>
       {brand.audience && (
         <p className="cs-side-line">
@@ -1284,7 +1281,7 @@ function InsightsCard({
                     <div className="cs-recent-top">
                       <b>{r.title}</b>
                       <small>
-                        {STYLES.find((s) => s.id === r.style)?.name || r.style} · {PLATFORMS.find((p) => p.id === r.platform)?.label || r.platform}
+                        {PLATFORMS.find((p) => p.id === r.platform)?.label || r.platform}
                         {r.clipsCount ? ` · ${r.clipsCount} clip(s)` : ""}
                         {r.status === "done" ? " · rendu prêt" : r.status === "error" ? " · erreur" : r.status ? " · en cours" : ""}
                       </small>
