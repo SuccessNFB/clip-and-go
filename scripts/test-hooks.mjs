@@ -119,7 +119,8 @@ async function analyzeTalk(rows) {
 function assertCleanLabels(clip) {
   for (const [name, v] of [["hook", clip.hook], ["title", clip.title]]) {
     assert.ok(v && /^[A-ZÀ-Ý]/.test(v), `${name} commence par une majuscule : « ${v} »`);
-    assert.ok(/[.!?…]$/.test(v), `${name} est ponctué : « ${v} »`);
+    if (name === "hook") assert.ok(/[.!?…]$/.test(v), `hook est ponctué : « ${v} »`);
+    else assert.ok(!/[.!?…]$/.test(v), `title n'a pas de point final (anti-slop) : « ${v} »`);
     assert.ok(!v.includes("…"), `${name} n'est pas coupé en milieu de phrase : « ${v} »`);
     assert.ok(!/\s['’]|['’]\s/.test(v), `${name} sans espace parasite : « ${v} »`);
     assert.ok(!/^La permettait|^La technique surtout|^te brûler/i.test(v), `${name} ne commence pas sur un fragment : « ${v} »`);

@@ -64,6 +64,7 @@ await build({
   entryPoints: {
     ai: path.resolve("src/worker/ai.ts"),
     copy: path.resolve("src/worker/copy.ts"),
+    copyos: path.resolve("src/worker/copyos.ts"),
     copyRules: path.resolve("src/worker/copyRules.ts"),
     viral: path.resolve("src/shared/viralEvidence.ts"),
     campaigns: path.resolve("src/worker/campaigns.ts"),
@@ -78,6 +79,7 @@ await build({
 const mod = (n) => import(pathToFileURL(path.join(dir, `${n}.js`)).href);
 const AI = await mod("ai");
 const COPY = await mod("copy");
+const COPYOS = await mod("copyos");
 const RULES = await mod("copyRules");
 const VIRAL = await mod("viral");
 const CAMP = await mod("campaigns");
@@ -151,6 +153,47 @@ await check("Copyos : copy extractif anti-slop, sans gabarit, CTA ni hashtag gé
   assert.ok(!out.hashtags.some((h) => /^#(fyp|pourtoi|viral|virales|tiktok|reels|shorts)$/i.test(h)));
   assert.ok(!/à retenir|le point clé|ce qui compte|enregistre ce clip|abonne-toi/i.test(`${out.title} ${out.hook} ${out.caption}`));
   assert.equal(RULES.antiSlopIssues(`${out.title} ${out.hook} ${out.description}`, { hashtags: out.hashtags }).length, 0);
+});
+
+await check("Copyos : une phrase unique reste propre, sans titre dupliqué ni description-gabarit", () => {
+  const out = COPYOS.copyosExtractCopy({
+    clip: { idx: 0, title: "", hook: "", caption: "", description: "", quote: "Une phrase concrète et seule.", hashtags: [], score: 70 },
+    project: { platform: "tiktok", language: "fr" },
+    round: 0,
+  });
+  assert.notEqual(out.title.toLowerCase(), out.hook.toLowerCase().replace(/[.!?]+$/, ""));
+  assert.ok(!/Le passage revient sur/i.test(out.description));
+  assert.ok(out.hashtags.length >= 3 && out.hashtags.length <= 5);
+  assert.ok(!out.caption.includes("Une phrase concrète et seule. Une phrase concrète et seule."), "pas de phrase dupliquée");
+  assert.equal(RULES.antiSlopIssues(`${out.title} ${out.hook} ${out.description}`, { hashtags: out.hashtags }).length, 0);
+});
+
+await check("Copyos : une transcription étrangère à la plage du clip est ignorée", () => {
+  const foreign = [{ s: 0, e: 10, text: "Le salariat commence à 8h et il y a un patron." }];
+  const out = COPYOS.copyosExtractCopy({
+    clip: {
+      idx: 0,
+      title: "Ciblage précis ou full broad : le vrai calcul",
+      hook: "220 visites par jour, et pas 50 commandes.",
+      caption: "",
+      description: "Avec 220 à 250 visites par jour et des CPM élevés, le volume ne suit pas jusqu'à 50 commandes quotidiennes.",
+      quote: "",
+      hashtags: ["#ecommerce", "#publicite", "#cpm"],
+      score: 80,
+      startSec: 0,
+      endSec: 39.66,
+    },
+    project: { platform: "tiktok", language: "fr", title: "la RGT" },
+    round: 1,
+    transcript: foreign,
+  });
+  assert.ok(!/salariat|patron/i.test(`${out.title} ${out.hook} ${out.description}`), "pas de fuite d'un autre talk");
+  assert.match(`${out.hook} ${out.description}`, /220|visites|commandes/i);
+  assert.equal(RULES.antiSlopIssues(`${out.title} ${out.hook} ${out.description}`, { hashtags: out.hashtags }).length, 0);
+});
+
+await check("Copyos : les sigles comme ROAS ne sont pas pris pour des majuscules d'insistance", () => {
+  assert.deepEqual(RULES.antiSlopIssues("Le ROAS monte à 3 sur cette campagne.", { hashtags: ["#roas", "#publicite", "#metaads"] }), []);
 });
 
 // ---------------------------------------------------------------------------

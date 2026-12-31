@@ -16,6 +16,7 @@ import {
   COPYOS_AGENT,
   antiSlopIssues,
   cleanTopicHashtags,
+  isGenericHashtag,
   polishHook,
   polishProse,
   polishTitle,
@@ -27,7 +28,7 @@ import {
 export { COPYOS_AGENT };
 
 const LLM_PRIMARY = "@cf/openai/gpt-oss-120b";
-const LLM_FALLBACK = "@cf/meta/llama-3.1-8b-instruct";
+const LLM_FALLBACK = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
 export interface CopyosClipInput {
   clip: Pick<Clip, "idx" | "title" | "hook" | "caption" | "description" | "quote" | "hashtags" | "score"> & {
@@ -38,6 +39,8 @@ export interface CopyosClipInput {
   round: number;
   /** Transcription du projet (ou passage ciblé) pour retrouver les mots et chiffres réels. */
   transcript?: Utterance[] | string | null;
+  /** Accroche déjà choisie par l'analyse extractive : Copyos la garde et écrit le reste autour. */
+  preferHook?: string;
 }
 
 export interface CopyosOutput {
@@ -58,11 +61,49 @@ const STOPWORDS = new Set(
     "suis es sommes etes pas plus moins tres bien fait faire fais font dit dire dis avec sans pour par sur sous dans entre vers chez comme si " +
     "tout tous toute toutes autre autres meme aussi alors quand comment pourquoi parce ceci cela ca lui eux je j t n l s c qu c'est " +
     "the to and of in is it that this for you on with as be are was were mais alors voila vraiment juste genre truc chose choses " +
-    "oui non ok voila voilà la les des un une du au aux en y a est c'est j'ai t'as n'est qu'on peut doit faut va vas ont sont avec sans pour"
+    "oui non ok voila voilà la les des un une du au aux en y a est c'est j'ai t'as n'est qu'on peut doit faut va vas ont sont avec sans pour " +
+    "nouvelles nouveau nouvelle cherche chercher cherchent etudie etudier etudies tourne tourner autour passe passer passez mettre mets prend prendre " +
+    "voir vois voyez savoir sais savez pense penser croire crois croire falloir faut devoir doit pouvoir peut vouloir veut aller va venir vient " +
+    "donne donner parle parler revenir revient comprendre comprend change changer marche marcher trouve trouver besoin toujours jamais encore deja " +
+    "comme quand parce donc alors voila vraiment juste tres bien tout tous toute toutes autre autres meme chose choses trucs gens personne monde " +
+    "parle revient passage fois faon maniere peu beaucoup trop assez ici la bas aujourd hui demain hier"
   ).split(/\s+/),
 );
 
-const GENERIC_TAGS = /^#(viral|virales|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|vues|follow|like)$/i;
+const PHRASE_TAGS: [RegExp, string][] = [
+  [/\bchiffre d['’]?affaires\b/i, "#chiffredaffaires"],
+  [/\bajout(?:s)? au panier\b/i, "#ajoutaupanier"],
+  [/\btaux de conversion\b|\bconversion\b/i, "#conversion"],
+  [/\bpoches? d['’]?audience\b|\baudience\b/i, "#audience"],
+  [/\bpublicit[eé]\b|\bpub\b|\bads?\b/i, "#publicite"],
+  [/\bcpm\b/i, "#cpm"],
+  [/\bpanier\b/i, "#panier"],
+  [/\bcommandes?\b/i, "#commandes"],
+  [/\bvisites?\b/i, "#visites"],
+  [/\bavatar client\b/i, "#avatarclient"],
+  [/\bangle marketing\b/i, "#anglemarketing"],
+  [/\be-?commerce\b/i, "#ecommerce"],
+  [/\bsalariat\b/i, "#salariat"],
+  [/\bplaystation\b/i, "#playstation"],
+  [/\bhabitudes?\b/i, "#habitudes"],
+  [/\bdiscipline\b/i, "#discipline"],
+  [/\bfocus\b/i, "#focus"],
+  [/\bobjectif\b/i, "#objectif"],
+  [/\bentrepreneuriat\b|\bbusiness\b/i, "#business"],
+  [/\bcouple\b/i, "#couple"],
+  [/\bincubateur\b/i, "#incubateur"],
+  [/\bartisan\b/i, "#artisan"],
+];
+
+const PHRASE_TITLES: [RegExp, string][] = [
+  [/\bchiffre d['’]?affaires\b/i, "Chiffre d'affaires"],
+  [/\bajout(?:s)? au panier\b/i, "Ajout au panier"],
+  [/\btaux de conversion\b|\bconversion\b/i, "Taux de conversion"],
+  [/\bpoches? d['’]?audience\b/i, "Poches d'audience"],
+  [/\bavatar client\b/i, "Avatar client"],
+  [/\bangle marketing\b/i, "Angle marketing"],
+  [/\bplaystation\b/i, "PlayStation"],
+];
 
 function norm(s: string): string {
   return String(s || "")
@@ -82,17 +123,41 @@ function cap(s: string): string {
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
 }
 
+function wordTokens(text: string): string[] {
+  return norm(repairTranscriptText(text))
+    .replace(/['’]/g, " ")
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !STOPWORDS.has(w));
+}
+
 export function extractKeywords(text: string, max = 8): string[] {
   const counts = new Map<string, number>();
-  for (const raw of norm(repairTranscriptText(text)).split(/[^a-z0-9']+/)) {
-    const w = raw.replace(/^'+|'+$/g, "");
-    if (w.length < 4 || STOPWORDS.has(w)) continue;
-    counts.set(w, (counts.get(w) || 0) + 1);
-  }
+  for (const w of wordTokens(text)) counts.set(w, (counts.get(w) || 0) + 1);
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
     .slice(0, max)
     .map(([w]) => w);
+}
+
+function orderedKeywords(text: string, max = 6): string[] {
+  const out: string[] = [];
+  for (const w of wordTokens(text)) {
+    if (!out.includes(w)) out.push(w);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function trimDangling(s: string): string {
+  let out = s.trim();
+  let prev = "";
+  while (out !== prev) {
+    prev = out;
+    out = out
+      .replace(/\s+(?:le|la|les|un|une|des|du|de|d|l|et|ou|à|a|au|aux|en|dans|sur|pour|par|avec|sans|ce|cet|cette|ces|son|sa|ses|leur|leurs|qui|que|qu|ne|se|me|te|nous|vous|ils|elles|il|elle|on|est|sont|ont|pas|plus|moins|très|d'|l'|qu')$/i, "")
+      .replace(/[,;:\s.]+$/g, "");
+  }
+  return out;
 }
 
 function truncateClause(text: string, max: number): string {
@@ -100,17 +165,17 @@ function truncateClause(text: string, max: number): string {
   if (s.length <= max) return s;
   const cut = s.slice(0, max);
   const clauseEnd = Math.max(cut.lastIndexOf("."), cut.lastIndexOf("!"), cut.lastIndexOf("?"), cut.lastIndexOf(","), cut.lastIndexOf(";"));
-  if (clauseEnd >= max * 0.45) return cut.slice(0, clauseEnd).replace(/[,;:\s.]+$/g, "").trim();
+  if (clauseEnd >= max * 0.45) return trimDangling(cut.slice(0, clauseEnd));
+  const connector = cut.search(/\s(?:qui|que|qu'|dont|où|parce que|car|mais|donc|alors|et|puis|si|quand|lorsque|entre|sur|dans|pour|avec|sans|par)\s/i);
+  if (connector >= max * 0.35) return trimDangling(cut.slice(0, connector));
   const sp = cut.lastIndexOf(" ");
-  return (sp > max * 0.55 ? cut.slice(0, sp) : cut).replace(/[,;:\s.]+$/g, "").trim();
+  return trimDangling(sp > max * 0.55 ? cut.slice(0, sp) : cut);
 }
 
 function cleanChunk(raw: string): string {
   let s = normalizeFrSpacing(stripSpokenFillers(stripAiTells(repairTranscriptText(raw))));
   s = s.replace(/^[,;:\s\-]+/, "").replace(/[,;:\s\-]+$/, "").trim();
-  if (!s) return "";
-  // Ne conserve pas les bribes trop courtes ou les débuts de phrase coupés.
-  if (s.split(/\s+/).length < 3) return "";
+  if (!s || s.split(/\s+/).length < 3) return "";
   return formatSentence(s);
 }
 
@@ -125,12 +190,10 @@ function transcriptText(transcript?: Utterance[] | string | null): string {
 }
 
 function splitSentences(text: string): string[] {
-  const repaired = repairTranscriptText(text);
-  const rough = repaired
+  const rough = repairTranscriptText(text)
     .split(/(?<=[.!?…])\s+|\n+/)
     .map((x) => x.trim())
     .filter(Boolean);
-  // Whisper livre parfois de longs blocs sans ponctuation : on coupe aux connecteurs de phrase.
   const out: string[] = [];
   for (const part of rough) {
     if (part.length <= 150) {
@@ -171,51 +234,101 @@ function scoreSentence(s: string, index: number): number {
   return score;
 }
 
-function reliableText(input: CopyosClipInput): string {
-  const parts: string[] = [];
-  if (input.clip.quote) parts.push(input.clip.quote);
-  const tr = transcriptText(input.transcript);
-  if (tr) parts.push(tr);
-  if (!parts.length) {
-    parts.push(input.clip.description || "", input.clip.hook || "", input.clip.title || "");
+/**
+ * Extrait la transcription qui correspond au clip.
+ * - Si le clip a une citation, elle est prioritaire.
+ * - Sinon on découpe la transcription sur startSec/endSec.
+ * - Si le passage découpé ne partage aucun mot-clé ni chiffre avec le copy existant du clip
+ *   (transcription de projet écrasée par un autre talk), on l'ignore pour ne pas réécrire
+ *   le clip avec un contenu étranger.
+ */
+function sliceTranscript(input: CopyosClipInput): string {
+  const tr = input.transcript;
+  if (!Array.isArray(tr) || !tr.length) return transcriptText(tr);
+  const start = Number(input.clip.startSec);
+  const end = Number(input.clip.endSec);
+  const hasRange = Number.isFinite(start) && Number.isFinite(end) && end > start;
+  const slice = hasRange
+    ? tr.filter((u) => {
+        const s = Number(u?.s);
+        const e = Number(u?.e);
+        return Number.isFinite(s) && Number.isFinite(e) && e > start - 0.4 && s < end + 0.4;
+      })
+    : tr;
+  const text = slice
+    .map((u) => (u && typeof u.text === "string" ? u.text : ""))
+    .filter(Boolean)
+    .join(" ");
+  if (!text.trim()) return "";
+  const own = `${input.clip.title || ""} ${input.clip.hook || ""} ${input.clip.description || ""}`;
+  if (own.trim()) {
+    const ownKw = extractKeywords(own, 10);
+    const trKw = new Set(extractKeywords(text, 30));
+    const overlap = ownKw.filter((k) => trKw.has(k)).length;
+    const nums = (s: string) => new Set(s.replace(/,/g, ".").match(/\d+(?:\.\d+)?/g) || []);
+    const ownNums = nums(own);
+    const numOverlap = [...ownNums].some((n) => nums(text).has(n));
+    if (ownKw.length >= 2 && overlap === 0 && !numOverlap) return "";
   }
-  return parts.filter(Boolean).join(" ");
+  return text;
+}
+
+function reliableText(input: CopyosClipInput): string {
+  const fields = [input.clip.description, input.clip.hook, input.clip.title].filter(Boolean).join(" ").trim();
+  const quote = input.clip.quote ? input.clip.quote.trim() : "";
+  // Un copy existant déjà propre et complet reste la source du recopy : le bouton Copyos
+  // reformule sans repartir d'une transcription brute qui pourrait dégrader le clip.
+  const descLen = String(input.clip.description || "").trim().length;
+  const cleanOwn = !input.preferHook && descLen >= 60 && antiSlopIssues(fields).length === 0;
+  if (cleanOwn) return fields;
+  if (quote.length >= 80) return quote;
+  const slice = sliceTranscript(input);
+  if (slice.trim()) return slice;
+  if (quote) return [quote, fields].filter(Boolean).join(" ");
+  return fields;
 }
 
 function buildHashtags(keywords: string[], extraText: string, fallbackTags: string[] = []): string[] {
-  const raw = [...fallbackTags, ...keywords.map((k) => `#${norm(k).replace(/[^a-z0-9]/g, "")}`)];
-  const tags = cleanTopicHashtags(raw, 5).filter((t) => !GENERIC_TAGS.test(t));
-  if (tags.length < 3) {
-    for (const w of norm(extraText).split(/[^a-z0-9]+/)) {
-      if (w.length < 4 || STOPWORDS.has(w)) continue;
-      const t = `#${w}`;
-      if (GENERIC_TAGS.test(t)) continue;
-      if (!tags.some((x) => x.toLowerCase() === t)) tags.push(t);
-      if (tags.length >= 4) break;
-    }
-  }
-  return tags.slice(0, 5);
+  const raw: string[] = [];
+  const add = (t: string) => {
+    if (t && !isGenericHashtag(t)) raw.push(t);
+  };
+  for (const t of fallbackTags) add(t);
+  for (const [re, tag] of PHRASE_TAGS) if (re.test(extraText)) add(tag);
+  for (const kw of keywords) add(`#${norm(kw).replace(/[^a-z0-9]/g, "")}`);
+  for (const w of wordTokens(extraText)) add(`#${w}`);
+  return cleanTopicHashtags(raw, 5);
 }
 
-function titleVariants(sentences: string[], hook: string, keywords: string[]): string[] {
+/** Hashtags précis dérivés d'un texte (fallback partagé avec ai.ts et l'assistant). */
+export function hashtagsFromText(text: string, max = 5): string[] {
+  return buildHashtags(extractKeywords(text, 8), text).slice(0, max);
+}
+
+function titleVariants(sentences: string[], hook: string, keywords: string[], source: string): string[] {
   const out: string[] = [];
   const seen = new Set<string>([keyOf(hook)]);
   const push = (raw: string) => {
-    const t = polishTitle(raw, 60);
+    const t = polishTitle(truncateClause(raw, 60), 60);
     const k = keyOf(t);
     if (!t || !k || seen.has(k)) return;
     seen.add(k);
     out.push(t);
   };
   for (const s of sentences) push(s);
-  if (out.length < 2 && keywords.length >= 2) {
-    push(`${cap(keywords[0])} et ${keywords[1]}`);
+  if (out.length < 2) {
+    const body = hook.replace(/[.!?…]+$/g, "").trim();
+    const clause = body.split(/[,;:]/)[0].trim();
+    if (clause && clause.split(/\s+/).length >= 3 && keyOf(clause) !== keyOf(hook)) push(clause);
+    for (const [re, title] of PHRASE_TITLES) if (re.test(source)) push(title);
+    const ordered = orderedKeywords(source, 2);
+    if (ordered.length) push(cap(ordered.join(" ")));
   }
-  if (!out.length && keywords.length) push(cap(keywords.slice(0, 3).join(" ")));
+  if (!out.length && keywords.length) push(cap(keywords.slice(0, 2).join(" ")));
   return out;
 }
 
-function buildDescription(hook: string, title: string, sentences: string[], source: string, keywords: string[]): string {
+function buildDescription(sentences: string[], source: string, hook: string, title: string, preferHook: boolean): string {
   const used = new Set([keyOf(hook), keyOf(title)]);
   const picked: string[] = [];
   for (const s of sentences) {
@@ -226,21 +339,15 @@ function buildDescription(hook: string, title: string, sentences: string[], sour
     if (picked.length >= 2) break;
   }
   if (!picked.length) {
-    const alt = sentences.find((s) => keyOf(s) !== keyOf(hook)) || "";
+    const alt = sentences.find((s) => keyOf(s) !== keyOf(hook));
     if (alt) picked.push(alt);
   }
-  if (!picked.length) {
-    const kw = keywords.slice(0, 3).join(", ");
-    if (kw) picked.push(`Le passage revient sur ${kw}.`);
-  }
   let desc = picked.join(" ").trim();
-  if (desc.length < 70) {
-    const extra = sentences.find((s) => !used.has(keyOf(s)) && !picked.some((p) => keyOf(p) === keyOf(s)));
-    if (extra) desc = `${desc} ${extra}`.trim();
+  if (!desc) {
+    desc = stripAiTells(source).trim();
+    if (!desc || keyOf(desc) === keyOf(hook)) desc = preferHook ? stripAiTells(hook) : stripAiTells(source).trim();
   }
-  desc = stripAiTells(desc);
-  if (!desc) desc = stripAiTells(source).slice(0, 180);
-  return polishProse(desc, 230);
+  return polishProse(desc || hook, 230);
 }
 
 /** Moteur déterministe de Copyos : extractif, sans gabarit ni fait inventé. */
@@ -248,38 +355,58 @@ export function copyosExtractCopy(input: CopyosClipInput): CopyosOutput {
   const source = reliableText(input);
   const sentences = splitSentences(source);
   if (!sentences.length) {
-    const fallbackTitle = polishTitle(input.clip.title || "Moment fort", 60) || "Moment fort";
-    const rawHook = polishHook(input.clip.hook || fallbackTitle);
-    const hook = rawHook || `${fallbackTitle}.`;
-    const keywords = extractKeywords(`${fallbackTitle} ${input.clip.description || ""}`);
-    const hashtags = buildHashtags(keywords, `${fallbackTitle} ${input.clip.description || ""}`, input.clip.hashtags || []);
+    const baseTitle = polishTitle(input.clip.title || input.project.title || "Moment fort", 60) || "Moment fort";
+    const rawHook = polishHook(input.clip.hook || input.clip.description || input.project.title || baseTitle, 60);
+    const hook = rawHook || `${baseTitle}.`;
+    let title = baseTitle;
+    if (keyOf(title) === keyOf(hook)) {
+      const altTitle = polishTitle(input.project.title || "Moment fort", 60);
+      title = keyOf(altTitle) === keyOf(hook) ? "Moment fort" : altTitle;
+    }
+    const context = `${title} ${hook} ${input.clip.description || ""} ${input.project.title || ""}`;
+    const hashtags = buildHashtags(extractKeywords(context, 8), context, input.clip.hashtags || []);
     const description = polishProse(stripAiTells(input.clip.description || input.clip.caption || hook), 230) || hook;
+    const captionTextEmpty = keyOf(description) === keyOf(hook) ? hook : `${hook} ${description}`;
     return {
-      title: fallbackTitle === hook ? polishTitle(description, 60) || fallbackTitle : fallbackTitle,
+      title,
       hook,
       description,
-      caption: `${hook} ${description}\n\n${hashtags.join(" ")}`.trim(),
+      caption: `${captionTextEmpty}\n\n${hashtags.join(" ")}`.trim(),
       hashtags,
-      reason: "Phrase concrete et lisible des le debut.",
+      reason: "Le texte de depart est deja clair.",
       agent: "copyos",
       mode: "local",
     };
   }
 
-  const ranked = sentences
-    .map((s, i) => ({ s, i, score: scoreSentence(s, i) }))
-    .sort((a, b) => b.score - a.score || a.i - b.i);
-  // L'accroche reste stable d'un passage a l'autre : c'est la phrase la plus solide du clip.
-  const hookSentence = ranked[0].s;
-  let hook = polishHook(hookSentence, 60);
-  if (hook.length > 61) hook = polishHook(truncateClause(hookSentence, 60), 60);
+  let hookSentence = "";
+  let hook = "";
+  if (input.preferHook) {
+    const cleaned = formatSentence(stripSpokenFillers(stripAiTells(repairTranscriptText(input.preferHook))));
+    if (cleaned && cleaned.length >= 8 && classifyOpening(cleaned) !== "fragment") {
+      hookSentence = sentences.find((s) => keyOf(s) === keyOf(cleaned)) || cleaned;
+      hook = polishHook(cleaned, 60);
+      if (hook.length > 61) hook = polishHook(truncateClause(cleaned, 60), 60);
+    }
+  }
+  if (!hook || !hookSentence) {
+    const ranked = sentences
+      .map((s, i) => ({ s, i, score: scoreSentence(s, i) }))
+      .sort((a, b) => b.score - a.score || a.i - b.i);
+    hookSentence = ranked[0].s;
+    hook = polishHook(hookSentence, 60);
+    if (hook.length > 61) hook = polishHook(truncateClause(hookSentence, 60), 60);
+  }
   if (!hook) hook = `${polishTitle(hookSentence, 58)}.`;
 
   const ordered = sentences;
+  const keywordSource = `${source} ${input.clip.title || ""}`;
+  const keywords = extractKeywords(keywordSource, 8);
   const titles = titleVariants(
     ordered.filter((s) => keyOf(s) !== keyOf(hookSentence)),
     hookSentence,
-    extractKeywords(`${source} ${input.clip.title || ""}`),
+    keywords,
+    source,
   );
   const fallbackTitle = polishTitle(hookSentence.replace(/[.!?…]+$/g, ""), 60);
   let title = fallbackTitle;
@@ -288,26 +415,24 @@ export function copyosExtractCopy(input: CopyosClipInput): CopyosOutput {
     title = titles[idx];
   }
   if (!title || keyOf(title) === keyOf(hook)) {
-    title = titles.find((t) => keyOf(t) !== keyOf(hook)) || fallbackTitle;
+    title = titles.find((t) => keyOf(t) !== keyOf(hook)) || (keyOf(fallbackTitle) === keyOf(hook) ? "Moment fort" : fallbackTitle);
   }
   if (!title) title = polishTitle(input.clip.title || "Moment fort", 60) || "Moment fort";
 
-  const keywords = extractKeywords(`${source} ${title} ${input.clip.title || ""}`);
-  const description = buildDescription(hook, title, sentences, source, keywords);
+  const description = buildDescription(sentences, source, hook, title, Boolean(input.preferHook));
   const hashtags = buildHashtags(keywords, `${source} ${title}`, input.clip.hashtags || []);
   const reason =
     /\d/.test(hookSentence) || /%|euros?|dollars?/i.test(hookSentence)
       ? "Le chiffre ouvre le clip et pose le sujet sans detour."
       : "La phrase de depart est complete, concrete et donne envie de connaitre la suite.";
-  const captionText = stripAiTells(`${hook} ${description}`).replace(/\s+/g, " ").trim();
-  const caption = `${captionText}\n\n${hashtags.join(" ")}`.trim();
+  const captionText = (keyOf(description) === keyOf(hook) ? hook : stripAiTells(`${hook} ${description}`)).replace(/\s+/g, " ").trim();
   return {
     title,
     hook,
     description,
-    caption,
+    caption: `${captionText}\n\n${hashtags.join(" ")}`.trim(),
     hashtags,
-    reason: reason.length > 140 ? reason.slice(0, 137).trimEnd() + "." : reason,
+    reason: reason.length > 140 ? `${reason.slice(0, 137).trimEnd()}.` : reason,
     agent: "copyos",
     mode: "local",
   };
@@ -327,14 +452,10 @@ Do not quote the transcript with quotation marks. Do not add a CTA. No em dash.`
 }
 
 export function copyosUserPrompt(input: CopyosClipInput): string {
-  const tr = transcriptText(input.transcript).slice(0, 6000);
-  const source = reliableText(input).slice(0, 3000);
+  const promptText = input.clip.quote || sliceTranscript(input) || `${input.clip.title || ""} ${input.clip.hook || ""} ${input.clip.description || ""}`;
   return `Clip index: ${input.clip.idx}
 Passage (transcription brute, a nettoyer sans inventer):
-${source || "(vide)"}
-
-Contexte élargi du projet (extrait):
-${tr || "(pas de transcription disponible)"}
+${promptText.slice(0, 4000) || "(vide)"}
 
 Ancien copy (a ne pas recopier):
 title: ${input.clip.title || ""}
@@ -350,14 +471,17 @@ function sanitizeLlmOutput(raw: unknown, input: CopyosClipInput, fallback: Copyo
   const title = polishTitle(String(obj.title || ""), 60);
   const hook = polishHook(String(obj.hook || ""), 60);
   let description = polishProse(String(obj.description || ""), 230);
-  const hashtags = buildHashtags([], "", Array.isArray(obj.hashtags) ? obj.hashtags.map(String) : []);
   const reason = polishProse(String(obj.reason || ""), 140);
-  if (!title || !hook || !description || hashtags.length < 3) return null;
+  if (!title || !hook || !description) return null;
   if (keyOf(title) === keyOf(hook)) return null;
+  const context = `${title} ${hook} ${description}`;
+  const llmTags = Array.isArray(obj.hashtags) ? obj.hashtags.map(String) : [];
+  const hashtags = buildHashtags(extractKeywords(context, 6), context, llmTags);
+  if (!hashtags.length) return null;
   const all = `${title} ${hook} ${description} ${reason}`;
   if (antiSlopIssues(all, { hashtags }).length) return null;
   if (description.length < 60) description = polishProse(`${description} ${fallback.description}`, 230);
-  const caption = stripAiTells(`${hook} ${description}`).replace(/\s+/g, " ").trim();
+  const caption = (keyOf(description) === keyOf(hook) ? hook : stripAiTells(`${hook} ${description}`)).replace(/\s+/g, " ").trim();
   if (!caption) return null;
   return {
     title,
@@ -427,9 +551,4 @@ export async function copyosRewrite(env: Partial<Bindings>, input: CopyosClipInp
     if (llm) return llm;
   }
   return fallback;
-}
-
-/** Variante synchrone pour les appels existants (tests, anciens imports). */
-export function copyosRewriteLocal(input: CopyosClipInput): CopyosOutput {
-  return copyosExtractCopy(input);
 }

@@ -32,7 +32,9 @@ const AI_TELL_PATTERNS: RegExp[] = [
   /“|”|«|»/g,
   /\b(?:dans un monde o[uù]|il est important de noter|il convient de noter|il faut absolument|voici pourquoi|lib[eè]re tout ton potentiel|change la donne|r[eé]volutionnaire|game[- ]?changer|et ce n'est pas tout|mais ce n'est pas tout|en r[eé]sum[eé]|en conclusion|voici ce qu'il faut retenir|la v[eé]rit[eé] que personne ne te dit|ce que personne ne te dit)\b[,.:!?]?/gi,
   /\b(?:in a world where|it'?s not just [^,.]+, it'?s|game[- ]?changer|unlock your potential|dive right in|in summary|in conclusion|that changes everything|and that'?s not all)\b[,.:!?]?/gi,
-  /(?:^|[.!?]\s+)(?:à retenir|le point cl[eé]|ce qui compte|ce passage dit tout|c'est la phrase [àa] garder|enregistre ce (?:clip|reel)|partage-le [àa] quelqu'un|abonne-toi pour ne pas manquer la suite|regarde la vid[eé]o compl[eè]te|la conclusion r[eé]sume tout|le r[eé]sultat\s*\?|le pire\s*\?|honn[eê]tement\s*\?|en vrai\s*,?|voici ce qu'il faut retenir)\b[,.:!?]?/gi,
+  /\b(?:à retenir|le point cl[eé]|ce qui compte|ce passage dit tout|c'est la phrase [àa] garder|enregistre ce (?:clip|reel)|partage-le [àa] quelqu'un|abonne-toi pour ne pas manquer la suite|regarde la vid[eé]o compl[eè]te|la conclusion r[eé]sume tout|voici ce qu'il faut retenir)\b[,.:!?]?\s*/gi,
+  /\b(?:le r[eé]sultat|le pire|honn[eê]tement)\s*\?\s*/gi,
+  /(?:^|[.!?]\s+)en vrai\s*,?\s*/gi,
 ];
 
 /** Retire les tics d'écriture IA et la ponctuation interdite, sans toucher au sens. */
@@ -75,6 +77,11 @@ export function repairTranscriptText(input: string): string {
     .replace(/(^|[\s,;.!?])n\s+(est|a|avait|ont|y|as|ai|étais|etais|est|sera)\b/g, "$1n'$2")
     .replace(/(^|[\s,;.!?])qu\s+(il|elle|on|ils|elles|un|une|on|est|a|avait|il)\b/g, "$1qu'$2")
     .replace(/(^|[\s,;.!?])d\s+(un|une|accord|ailleurs|autre|autres|avoir|être|etre|ici|y)\b/g, "$1d'$2")
+    .replace(/\bil y (un|une)\b/gi, "il y a $1")
+    .replace(/\bce pas\b/gi, "ce n'est pas")
+    .replace(/\btu n pas (le|la|les|un|une|du|de|des|besoin|envie)\b/gi, "tu n'as pas $1")
+    .replace(/\btu n pas (oblig[eé]e?|pr[eê]t[e]?|seul[e]?|focus|bien|s[uû]r[e]?)\b/gi, "tu n'es pas $1")
+    .replace(/\b(tu|il|elle|on)\s+(m|t|s)\s+(couch[eé]e?|lanc[eé]e?|lev[eé]e?|mis[e]?|arr[eê]t[eé]e?|tromp[eé]e?|rendu[e]?)\b/gi, (_m, su, pr, pa) => (String(pr).toLowerCase() === "t" ? `${su} t'es ${pa}` : `${su} s'est ${pa}`))
   // Tirets et espaces de transcription.
   s = s
     .replace(/\s+-\s*(?=[A-Za-zÀ-ÿ])/g, "-")
@@ -107,11 +114,13 @@ export function antiSlopIssues(input: string, opts: { hashtags?: string[]; allow
   ];
   for (const re of banned) if (re.test(s)) issues.push(`formule IA ou CTA cliché : ${String(re).slice(0, 60)}`);
   if ((s.match(/!/g) || []).length > (opts.allowExclamation ? 2 : 1)) issues.push("trop de points d'exclamation");
-  const caps = s.match(/\b[A-ZÀ-Ý]{4,}\b/g) || [];
+  const CAPS_OK = new Set([
+    "ROAS", "CPM", "CPC", "CTR", "CPA", "AOV", "LTV", "SEO", "SEA", "SMM", "UGC", "KPI", "ROI", "TVA", "HT", "TTC", "EUR", "USD", "GBP", "USD", "HTML", "JSON", "IA", "API", "SaaS", "B2B", "B2C", "PME", "SAAS",
+  ]);
+  const caps = (s.match(/\b[A-ZÀ-Ý]{4,}\b/g) || []).filter((w) => !CAPS_OK.has(w));
   if (caps.length > 0) issues.push(`mot en majuscules : ${caps[0]}`);
   const tags = Array.isArray(opts.hashtags) ? opts.hashtags : [];
-  const generic = /^#(viral|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|follow|like|pourtoi|vues)$/i;
-  if (tags.some((h) => generic.test(String(h)))) issues.push("hashtag générique interdit");
+  if (tags.some((h) => isGenericHashtag(String(h)))) issues.push("hashtag générique interdit");
   return issues;
 }
 
@@ -138,7 +147,12 @@ export function polishTitle(input: string, max = 60): string {
     const sp = cut.lastIndexOf(" ");
     s = (sp > max * 0.55 ? cut.slice(0, sp) : cut).replace(/[\s,;:.\-]+$/g, "");
   }
-  return s.charAt(0).toUpperCase() + s.slice(1);
+  let prev = "";
+  while (s !== prev) {
+    prev = s;
+    s = s.replace(/\s+(?:le|la|les|un|une|des|du|de|d|l|et|ou|à|a|au|aux|en|dans|sur|pour|par|avec|sans|ce|cet|cette|ces|son|sa|ses|leur|leurs|qui|que|qu|ne|se|me|te|nous|vous|ils|elles|il|elle|on|est|sont|ont|pas|plus|moins|très|d'|l'|qu')$/i, "").replace(/[\s,;:.\-]+$/g, "");
+  }
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
 }
 
 /** Accroche LLM : phrase complète, sans guillemets, sans tics IA, 90 caractères max. */
@@ -170,7 +184,12 @@ export function polishProse(input: string, max = 240): string {
   return s;
 }
 
-const GENERIC_TAG = /^#(viral|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|vues|follow|like)$/i;
+const GENERIC_TAG_RE = /^#?(viral|virales|fyp|foryou|pourtoi|tiktok|tiktokfrance|reels|reelsfrance|instagram|shorts|youtubeshorts|youtube|explore|trending|vues|follow|like)$/i;
+
+/** Un hashtag de plateforme générique est interdit par l'anti-slop ; un tag précis est accepté. */
+export function isGenericHashtag(tag: string): boolean {
+  return GENERIC_TAG_RE.test(String(tag || "").trim());
+}
 
 /** Hashtags LLM : 3 à 5 tags ciblés (les tags imposés par le brief sont conservés à part). */
 export function cleanTopicHashtags(list: unknown, max = 5): string[] {
@@ -179,7 +198,7 @@ export function cleanTopicHashtags(list: unknown, max = 5): string[] {
     const t = raw.trim().replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "");
     if (!t || t.length > 28) return;
     const tag = `#${t}`;
-    if (GENERIC_TAG.test(tag)) return;
+    if (isGenericHashtag(tag)) return;
     if (!out.some((x) => x.toLowerCase() === tag.toLowerCase())) out.push(tag);
   };
   const items = Array.isArray(list) ? list : typeof list === "string" ? list.split(/[\s,]+/) : [];

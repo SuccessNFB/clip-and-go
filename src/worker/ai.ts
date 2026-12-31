@@ -11,6 +11,7 @@ import type { ClipScores, PlatformId, Utterance, Word } from "../shared/types";
 import { clamp, extractJson, round, toBase64 } from "./util";
 import { buildSentencesFromUtterances, buildSentencesFromWords, clipSentence, formatSentence, normalizeFrSpacing, type Sentence } from "./sentences";
 import { ANTI_SLOP_COPY_RULES, cleanTopicHashtags, polishHook, polishProse, polishTitle, repairTranscriptText, stripAiTells, stripSpokenFillers } from "./copyRules";
+import { copyosExtractCopy, hashtagsFromText } from "./copyos";
 import { viralPromptBlock } from "../shared/viralEvidence";
 
 export interface AiBinding {
@@ -372,19 +373,8 @@ ${lines}`;
 }
 
 function hashFromText(title: string, _platform: PlatformId): string[] {
-  const stop = new Set([
-    "the","and","for","with","that","this","from","your","you","are","was","were","have","has","not","but","all","can","will","how","why","what","when","who","its","it's","dans","pour","avec","les","des","une","vous","nous","mais","pas","que","qui","sur","par","plus","sans","est","sont","cette","comme","tout","tous","faire","être","avoir","d'un","d'une","au","aux","du","de","la","le","et","en","à","a","un","ce","ces","ses","son","sa","leur","leurs","donc","alors","voici","voilà","clip","clips",
-  ]);
-  const words = title
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .filter((w) => w.length >= 4 && !stop.has(w));
-  // Anti-slop : uniquement des hashtags précis tirés du texte, jamais de tags de plateforme génériques.
-  const uniq = Array.from(new Set(words)).slice(0, 5);
-  return uniq.map((w) => `#${w}`);
+  // Anti-slop : hashtags précis gérés par Copyos, jamais de tags de plateforme génériques.
+  return hashtagsFromText(title, 5);
 }
 
 function cleanHashtags(input: unknown, fallbackSeed: string, platform: PlatformId): string[] {
@@ -793,25 +783,37 @@ function makeWorkingClip(
   opening: string,
   ctx: AnalyzeContext,
 ): WorkingClip {
-  const hashtags = hashFromText(`${labels.title} ${text}`, ctx.platform);
   const { score: sc, scores } = scoreExtractive(text, opening, labels, e - s);
-  const dur = Math.round((e - s) * 10) / 10;
-  const reasonCore = /\d/.test(labels.hook)
-    ? "Chiffre concret dès l'accroche"
-    : CALLOUT_RE.test(labels.hook)
-      ? "Callout direct qui interpelle dès la première phrase"
-      : STRONG_HOOK_RE.test(labels.hook)
-        ? "Affirmation forte dès la première phrase"
-        : "Idée complète et claire dès l'ouverture";
+  // Copyos produit le copy initial en mode strict/extractif : même moteur que le bouton de réécriture.
+  const copy = copyosExtractCopy({
+    clip: {
+      idx: 0,
+      title: labels.title,
+      hook: labels.hook,
+      caption: "",
+      description: labels.description,
+      quote: text,
+      hashtags: [],
+      score: sc,
+      startSec: s,
+      endSec: e,
+    },
+    project: { platform: ctx.platform, language: ctx.language, title: ctx.videoTitle },
+    round: 0,
+    transcript: text,
+    preferHook: labels.hook,
+  });
+  const hashtags = copy.hashtags.length ? copy.hashtags : hashFromText(`${labels.title} ${text}`, ctx.platform);
+  const description = copy.description || labels.description;
   return {
     idx: 0,
-    title: labels.title,
-    hook: labels.hook,
-    caption: `${labels.hook}\n\n${labels.description}\n\n${hashtags.join(" ")}`,
-    description: labels.description,
+    title: copy.title || labels.title,
+    hook: copy.hook || labels.hook,
+    caption: copy.caption || `${copy.hook || labels.hook}\n\n${description}\n\n${hashtags.join(" ")}`,
+    description,
     hashtags,
     quote: labels.quote,
-    reason: `${reasonCore}, clip de ${dur} s qui se termine sur une conclusion claire.`,
+    reason: copy.reason || `Clip de ${Math.round((e - s) * 10) / 10} s avec une idée complète et une chute claire.`,
     startSec: round(s, 2),
     endSec: round(e, 2),
     durationSec: round(e - s, 2),
@@ -1029,8 +1031,8 @@ function toAnalyzedClips(selected: WorkingClip[], preserveOrder = false): Analyz
 
 /**
  * Campagne stricte : extraction purement déterministe, sans aucune branche LLM.
- * Titre, accroche, citation et texte de légende sont des phrases mot pour mot de la transcription ;
- * seuls les hashtags sont complétés (brief, mots du texte, plateforme).
+ * Titre, accroche et légende passent par le moteur extractif Copyos (anti-slop), sans aucun fait inventé ;
+ * les hashtags précis viennent de Copyos, puis les tags imposés par le brief sont ajoutés.
  */
 function qualityThreshold(ctx: AnalyzeContext): number {
   const qMin = clamp(Math.round(Number(ctx.minScore || 0)), 0, 100);
