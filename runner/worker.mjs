@@ -324,6 +324,39 @@ async function hasChromeImpersonation() {
   return impersonateCheck;
 }
 
+// IP de sortie WARP partagées : certaines reçoivent le contrôle anti-robot de YouTube.
+// Déconnexion/reconnexion WARP donne une nouvelle IP ; on vérifie que le proxy répond.
+async function rotateWarpProxy() {
+  const proxy = String(process.env.WARP_PROXY_URL || "").trim();
+  if (!proxy) return false;
+  try {
+    log("yt-dlp : IP WARP refusée par YouTube, rotation du proxy WARP");
+    await run("warp-cli", ["--accept-tos", "disconnect"], { allowFail: true, timeoutMs: 15000 }).catch(() => null);
+    await sleep(2500);
+    await run("warp-cli", ["--accept-tos", "connect"], { allowFail: true, timeoutMs: 15000 }).catch(() => null);
+    for (let i = 0; i < 15; i++) {
+      const st = await run("warp-cli", ["--accept-tos", "status"], { allowFail: true, timeoutMs: 10000 }).catch(() => null);
+      const text = `${st?.stdout || ""}\n${st?.stderr || ""}`;
+      if (/status update:\s*connected/i.test(text)) {
+        const probe = await run(
+          "curl",
+          ["-s", "-m", "10", "-x", proxy, "https://www.cloudflare.com/cdn-cgi/trace"],
+          { allowFail: true, timeoutMs: 15000 },
+        ).catch(() => null);
+        const ip = String(probe?.stdout || "").match(/^ip=(.+)$/m)?.[1] || "";
+        if (ip) {
+          log(`yt-dlp : nouvelle IP WARP ${ip}`);
+          return true;
+        }
+      }
+      await sleep(1500);
+    }
+  } catch {
+    // Rotation impossible : on garde l'erreur anti-robot d'origine.
+  }
+  return false;
+}
+
 async function downloadUrl(url, dir) {
   const baseArgs = [
     "--no-playlist",
@@ -347,32 +380,47 @@ async function downloadUrl(url, dir) {
     ["--extractor-args", "youtube:player_client=web,web_creator"],
   ];
   if (await hasChromeImpersonation()) attempts.push(["--impersonate", "chrome"]);
+  // Proxy WARP du runner : nouvelle série d'essais après rotation de l'IP (3 IP au maximum).
+  const warpEligible =
+    Boolean(String(process.env.WARP_PROXY_URL || "").trim()) &&
+    !String(process.env.YT_PROXY || "").trim() &&
+    isYouTubeUrl(url);
+  if (warpEligible) log("yt-dlp : YouTube via le proxy WARP du runner");
+  const maxRounds = warpEligible ? 3 : 1;
   let lastErr = "";
   let antiBotErr = "";
-  for (let i = 0; i < attempts.length; i++) {
-    const res = await run("yt-dlp", [...baseArgs, ...attempts[i], url], { allowFail: true, timeoutMs: 12 * 60 * 1000 });
-    if (res.code === 0) {
-      const file = await tryFindSourceFile(dir);
-      if (file) {
-        const st = await stat(file);
-        log(`yt-dlp ok (${(st.size / 1048576).toFixed(1)} Mo) essai ${i + 1}`);
-        return file;
+  for (let round = 0; round < maxRounds; round++) {
+    let roundAntiBot = false;
+    for (let i = 0; i < attempts.length; i++) {
+      const res = await run("yt-dlp", [...baseArgs, ...attempts[i], url], { allowFail: true, timeoutMs: 12 * 60 * 1000 });
+      if (res.code === 0) {
+        const file = await tryFindSourceFile(dir);
+        if (file) {
+          const st = await stat(file);
+          log(`yt-dlp ok (${(st.size / 1048576).toFixed(1)} Mo) essai ${i + 1}`);
+          return file;
+        }
+        lastErr = "yt-dlp n'a produit aucun fichier téléchargeable";
+      } else {
+        lastErr = res.stderr || res.stdout || "";
       }
-      lastErr = "yt-dlp n'a produit aucun fichier téléchargeable";
-    } else {
-      lastErr = res.stderr || res.stdout || "";
+      // Nettoie les fichiers partiels avant un nouvel essai.
+      for (const f of await readdir(dir)) {
+        if (f.startsWith("source.")) await rm(path.join(dir, f), { force: true }).catch(() => {});
+      }
+      const tail = String(lastErr).trim().split("\n").filter(Boolean).slice(-1)[0] || "";
+      const antiBot = isYouTubeAntiBotError(url, lastErr);
+      if (antiBot) {
+        antiBotErr = lastErr;
+        roundAntiBot = true;
+      }
+      // Erreurs définitives (vidéo privée, supprimée, lien inconnu) : inutile d'essayer d'autres clients.
+      const fatal = !antiBot && /video is unavailable|private video|has been removed|is not available|unsupported url|is not a valid url|not found|404/i.test(lastErr);
+      if (fatal || (!antiBot && !/youtube|sign in|bot|cookies|nsig|player|impersonate|drm|too many requests|try again/i.test(lastErr))) break;
+      log(`yt-dlp essai ${i + 1} échoué : ${tail.slice(0, 180)}`);
     }
-    // Nettoie les fichiers partiels avant un nouvel essai.
-    for (const f of await readdir(dir)) {
-      if (f.startsWith("source.")) await rm(path.join(dir, f), { force: true }).catch(() => {});
-    }
-    const tail = String(lastErr).trim().split("\n").filter(Boolean).slice(-1)[0] || "";
-    const antiBot = isYouTubeAntiBotError(url, lastErr);
-    if (antiBot) antiBotErr = lastErr;
-    // Erreurs définitives (vidéo privée, supprimée, lien inconnu) : inutile d'essayer d'autres clients.
-    const fatal = !antiBot && /video is unavailable|private video|has been removed|is not available|unsupported url|is not a valid url|not found|404/i.test(lastErr);
-    if (fatal || (!antiBot && !/youtube|sign in|bot|cookies|nsig|player|impersonate|drm|too many requests|try again/i.test(lastErr))) break;
-    log(`yt-dlp essai ${i + 1} échoué : ${tail.slice(0, 180)}`);
+    if (roundAntiBot && round + 1 < maxRounds && (await rotateWarpProxy())) continue;
+    break;
   }
   // Liens directs vers un fichier vidéo : téléchargement HTTP simple.
   const direct = await directDownload(url, dir);

@@ -42,6 +42,31 @@ exit 1
 `,
 );
 await chmod(fakeYtDlp, 0o755);
+// Faux warp-cli et curl : simulent la rotation du proxy WARP du runner GitHub Actions.
+const fakeWarpCli = path.join(binDir, "warp-cli");
+await writeFile(
+  fakeWarpCli,
+  `#!/bin/sh
+if [ -n "$FAKE_WARP_LOG" ]; then
+  printf '%s\\n' "$*" >> "$FAKE_WARP_LOG"
+fi
+case "$*" in
+  *status*) echo "Status update: Connected";;
+esac
+exit 0
+`,
+);
+await chmod(fakeWarpCli, 0o755);
+const fakeCurl = path.join(binDir, "curl");
+await writeFile(
+  fakeCurl,
+  `#!/bin/sh
+printf 'ip=203.0.113.7\\ncolo=TST\\n'
+printf '\\n' >&2
+exit 0
+`,
+);
+await chmod(fakeCurl, 0o755);
 
 // Serveur local simulant l'API du Worker (progress, anti-bot, fail, brief de campagne).
 const calls = [];
@@ -289,6 +314,32 @@ try {
     args = await readFile(log, "utf8").catch(() => "");
     assert.match(args, /--proxy http:\/\/proxy\.test:8080/);
     assert.doesNotMatch(args, /socks5h:\/\/127\.0\.0\.1:40000/);
+  });
+
+  await check("downloadUrl : IP WARP refusée par YouTube → rotation du proxy et nouvelle série d'essais", async () => {
+    const work = await mkdtemp(path.join(dir, "dl-rotate-"));
+    const log = path.join(work, "args.log");
+    const warpLog = path.join(work, "warp.log");
+    process.env.FAKE_YTDLP_ARGS = log;
+    process.env.FAKE_WARP_LOG = warpLog;
+    process.env.WARP_PROXY_URL = "socks5h://127.0.0.1:40000";
+    let err = null;
+    try {
+      await worker.downloadUrl(YT, work).catch((e) => {
+        err = e;
+      });
+    } finally {
+      delete process.env.FAKE_YTDLP_ARGS;
+      delete process.env.FAKE_WARP_LOG;
+      delete process.env.WARP_PROXY_URL;
+    }
+    assert.ok(err && err.name === "YouTubeAntiBotError", "erreur anti-robot propagée après les rotations");
+    const warpCalls = await readFile(warpLog, "utf8").catch(() => "");
+    assert.match(warpCalls, /--accept-tos disconnect/);
+    assert.match(warpCalls, /--accept-tos connect/);
+    const args = await readFile(log, "utf8").catch(() => "");
+    const proxyCalls = args.split("\n").filter((l) => l.includes("--proxy socks5h://127.0.0.1:40000")).length;
+    assert.equal(proxyCalls, 12, "4 clients × 3 IP WARP essayées");
   });
 
   await check("processJob sur GitHub Actions avec YT_COOKIES : message d'échec dédié (cookies expirés)", async () => {

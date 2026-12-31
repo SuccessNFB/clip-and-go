@@ -148,9 +148,10 @@ jobs:
             sleep 2
           done
           warp-cli --accept-tos status | head -2
-          if curl -fsS -m 12 -x socks5h://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace | grep -q '^ip='; then
+          TRACE=$(curl -fsS -m 12 -x socks5h://127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null)
+          if echo "$TRACE" | grep -q '^ip='; then
             echo "WARP_PROXY_URL=socks5h://127.0.0.1:40000" >> "$GITHUB_ENV"
-            echo "Proxy WARP prêt : socks5h://127.0.0.1:40000"
+            echo "Proxy WARP prêt : socks5h://127.0.0.1:40000 ($(echo "$TRACE" | grep -E '^(ip|colo)=' | tr '\n' ' '))"
           else
             echo "Proxy WARP indisponible : téléchargement YouTube en direct (risque de blocage anti-robot)."
           fi
