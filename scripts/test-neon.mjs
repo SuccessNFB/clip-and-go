@@ -74,7 +74,7 @@ const dir = await mkdtemp(path.join(tmpdir(), "cg-neon-"));
 const outfile = path.join(dir, "neon.mjs");
 const modulePath = path.resolve("src/worker/neon.ts");
 await build({ entryPoints: [modulePath], bundle: true, format: "esm", platform: "node", outfile, logLevel: "error" });
-const { sqliteToPg, withNeon, purgeExpiredNeonKV } = await import(pathToFileURL(outfile).href);
+const { sqliteToPg, withNeon, purgeExpiredNeonKV, qualifyTables, neonD1, neonKV } = await import(pathToFileURL(outfile).href);
 const URL_TEST = "postgresql://u:p@ep-test.eu-central-1.aws.neon.tech/db?sslmode=require";
 const env = withNeon({ NEON_DATABASE_URL: URL_TEST, DB: null, UPLOADS: null });
 
@@ -132,6 +132,52 @@ try {
     store.set("up/old/0", { text: null, b64, expires: Date.now() - 1000 });
     assert.equal(await env.UPLOADS.get("up/old/0", "arrayBuffer"), null);
     assert.equal(store.has("up/old/0"), false, "entrée expirée supprimée à la lecture");
+  });
+
+  await check("espace ami : tables qualifiées (schéma ami) et stockage isolé", async () => {
+    assert.equal(qualifyTables("SELECT * FROM projects WHERE id = ?", "ami"), "SELECT * FROM ami.projects WHERE id = ?");
+    assert.equal(
+      qualifyTables("SELECT * FROM campaigns c JOIN projects p ON p.campaign_id = c.id WHERE p.id = ?", "ami"),
+      "SELECT * FROM ami.campaigns c JOIN ami.projects p ON p.campaign_id = c.id WHERE p.id = ?",
+    );
+    assert.equal(
+      qualifyTables("CREATE TABLE IF NOT EXISTS agent_conversations (id TEXT PRIMARY KEY)", "ami"),
+      "CREATE TABLE IF NOT EXISTS ami.agent_conversations (id TEXT PRIMARY KEY)",
+    );
+    assert.equal(
+      qualifyTables("CREATE INDEX IF NOT EXISTS idx_m ON agent_messages (conversation_id)", "ami"),
+      "CREATE INDEX IF NOT EXISTS idx_m ON ami.agent_messages (conversation_id)",
+    );
+    assert.equal(
+      qualifyTables("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", "ami"),
+      "INSERT INTO ami.settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    );
+    assert.equal(
+      qualifyTables("SELECT 'FROM projects' AS x FROM settings WHERE key = ? AND note = ?", "ami"),
+      "SELECT 'FROM projects' AS x FROM ami.settings WHERE key = ? AND note = ?",
+    );
+    assert.equal(qualifyTables("SELECT * FROM public.projects", "ami"), "SELECT * FROM public.projects");
+    assert.equal(qualifyTables("SELECT * FROM projects", null), "SELECT * FROM projects");
+    calls.length = 0;
+    const db = neonD1(URL_TEST, "friend");
+    await db.prepare("SELECT key, value FROM settings WHERE key = ?").bind("k").all();
+    assert.equal(calls[calls.length - 1].query, "SELECT key, value FROM ami.settings WHERE key = $1");
+    calls.length = 0;
+    await db.batch([db.prepare("DELETE FROM clips WHERE project_id = ?").bind("p1")]);
+    assert.equal(calls[calls.length - 1].batch[0].query, "DELETE FROM ami.clips WHERE project_id = $1");
+    calls.length = 0;
+    const kv = neonKV(URL_TEST, "friend");
+    await kv.put("k", "v");
+    assert.match(calls[calls.length - 1].query, /^INSERT INTO ami\.kv_store /);
+    calls.length = 0;
+    await kv.get("k");
+    assert.equal(
+      calls[calls.length - 1].query,
+      "SELECT text_value, encode(data, 'base64') AS data_b64, expires_at FROM ami.kv_store WHERE key = $1",
+    );
+    calls.length = 0;
+    await kv.delete("k");
+    assert.equal(calls[calls.length - 1].query, "DELETE FROM ami.kv_store WHERE key = $1");
   });
 
   await check("purge des entrées expirées : actif seulement avec Neon", async () => {

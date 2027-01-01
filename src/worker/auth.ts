@@ -1,6 +1,9 @@
 // Session simple par cookie signé (HMAC-SHA256). Code d'accès studio principal + second code facultatif.
+// Le rôle (propriétaire ou ami) est inscrit dans le cookie signé : l'ami a son propre espace isolé.
 
 import { safeEqual } from "./util";
+
+export type SessionRole = "owner" | "friend";
 
 const COOKIE_NAME = "cg_session";
 const SESSION_TTL_SEC = 60 * 60 * 24 * 30;
@@ -23,10 +26,10 @@ async function hmac(secret: string, data: string): Promise<string> {
   return b64url(new Uint8Array(sig));
 }
 
-export async function createSessionCookie(secret: string, secure = true): Promise<string> {
+export async function createSessionCookie(secret: string, secure = true, role: SessionRole = "owner"): Promise<string> {
   const exp = Math.floor(Date.now() / 1000) + SESSION_TTL_SEC;
-  const sig = await hmac(secret, `cg1:${exp}`);
-  const value = `${exp}.${sig}`;
+  const sig = await hmac(secret, `cg2:${exp}:${role}`);
+  const value = `${exp}.${role}.${sig}`;
   const parts = [
     `${COOKIE_NAME}=${value}`,
     "Path=/",
@@ -56,14 +59,22 @@ function readCookie(request: Request, name: string): string | null {
 }
 
 export async function isAuthenticated(request: Request, secret: string | undefined): Promise<boolean> {
-  if (!secret) return false;
+  return (await sessionRole(request, secret)) !== null;
+}
+
+/** Rôle porté par le cookie signé (null si absent, expiré, altéré ou ancien format). */
+export async function sessionRole(request: Request, secret: string | undefined): Promise<SessionRole | null> {
+  if (!secret) return null;
   const raw = readCookie(request, COOKIE_NAME);
-  if (!raw) return false;
-  const [expRaw, sig] = raw.split(".");
+  if (!raw) return null;
+  const parts = raw.split(".");
+  if (parts.length !== 3) return null;
+  const [expRaw, role, sig] = parts;
+  if (role !== "owner" && role !== "friend") return null;
   const exp = parseInt(expRaw, 10);
-  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
-  const expected = await hmac(secret, `cg1:${exp}`);
-  return safeEqual(sig || "", expected);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return null;
+  const expected = await hmac(secret, `cg2:${exp}:${role}`);
+  return (await safeEqual(sig || "", expected)) ? role : null;
 }
 
 export async function checkPassword(input: string, expected: string | undefined): Promise<boolean> {

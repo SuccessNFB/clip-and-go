@@ -134,7 +134,7 @@ function runnerEnv(env: Bindings, sandboxName: string): Record<string, string> {
     MAX_RUN_SECONDS: "2100",
     IDLE_EXIT_SECONDS: "30",
     REMOTION_CONCURRENCY: "4",
-    REMOTION_SCALE: "2",
+    REMOTION_SCALE: "1",
     HYPERFRAMES_QUALITY: "delivery",
     HOME: ROOT,
     PATH: `${ROOT}/.local/bin:${ROOT}/.deno/bin:/vercel/.local/bin:/vercel/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,

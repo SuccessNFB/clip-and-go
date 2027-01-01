@@ -140,7 +140,7 @@ function buildHashtags(message: string, clip: Clip, _platform: PlatformId): stri
 }
 
 const EMPTY_REPLY =
-  "Je peux modifier ce clip pour toi : « titre : … », « accroche plus courte », « ajoute des hashtags », « description : … », « passe en style clean », « refais le copy » ou le montage : « enlève la musique », « change la musique », « retire le CTA », « change le B-roll », « coupe les silences ». Tout part de la transcription, rien n'est inventé.";
+  "Je peux modifier ce clip pour toi : « titre : … », « accroche plus courte », « ajoute des hashtags », « description : … », « passe en style clean », « refais le copy » ou le montage : « enlève la musique », « change la musique », « retire le CTA », « change le B-roll », « coupe les silences », « enlève les sous-titres », « sous-titres auto », « passe en Remotion », « moteur auto », « typo Playfair », « plus punchy », « plus calme », « énergie normale », « enlève l'habillage », « habillage auto ». Tout part de la transcription, rien n'est inventé.";
 
 /** Actions Clipio sur le montage (relance du rendu du clip avec les réglages demandés). */
 function planMontageEdit(n: string): { edits: import("../shared/types").ClipEditInput; reply: string } | null {
@@ -185,6 +185,91 @@ function planMontageEdit(n: string): { edits: import("../shared/types").ClipEdit
     }
     if (restore || /\b(remets?|remettre|originale?)\b/.test(n)) {
       return { edits: { broll: "original" }, reply: "Je remets les B-rolls d'origine et je relance le rendu de ce clip." };
+    }
+  }
+
+  // Sous-titres : « enlève les sous-titres », « remets les sous-titres », « sous-titres auto ».
+  if (/\b(sous[- ]?titres?|subtitles?|captions?)\b/.test(n)) {
+    if (/\b(auto|automatiques?|selon la video|comme la video)\b/.test(n)) {
+      return {
+        edits: { captions: "auto" },
+        reply:
+          "Je remets les sous-titres en auto : le montage les retire si la vidéo source en a déjà, et les ajoute sinon. Je relance le rendu.",
+      };
+    }
+    if (remove && !restore) {
+      return {
+        edits: { captions: "off" },
+        reply:
+          "Je retire les sous-titres du montage et je relance le rendu de ce clip. S'ils sont incrustés dans la vidéo source, ils restent visibles.",
+      };
+    }
+    if (restore || /\b(ajoute[rz]?|mets?|mettre|affiche[rz]?|force[rz]?)\b/.test(n)) {
+      return {
+        edits: { captions: "on" },
+        reply: "J'ajoute les sous-titres du montage, même si la vidéo source en a déjà, et je relance le rendu de ce clip.",
+      };
+    }
+  }
+
+  // Moteur de rendu : « passe en Remotion », « moteur HyperFrames », « moteur auto ».
+  if (/\b(moteur|engine|hyperframes?|remotion)\b/.test(n)) {
+    if (/\b(auto|projet|defaut)\b/.test(n)) {
+      return { edits: { engine: "auto" }, reply: "Je remets le moteur du projet pour ce clip et je relance son rendu." };
+    }
+    if (/\bremotion\b/.test(n)) {
+      return { edits: { engine: "remotion" }, reply: "Je passe ce clip sur le moteur Remotion et je relance son rendu." };
+    }
+    if (/\bhyperframes?\b/.test(n)) {
+      return { edits: { engine: "hyperframes" }, reply: "Je passe ce clip sur le moteur HyperFrames et je relance son rendu." };
+    }
+  }
+
+  // Typographie : « typo Playfair », « police Caveat », « typo auto ».
+  if (/\b(typo|typographie|police|font|ecriture|lettrage)\b/.test(n)) {
+    if (/\bauto\b/.test(n)) {
+      return { edits: { typography: "auto" }, reply: "Je remets la typographie automatique (variée selon le clip) et je relance le rendu." };
+    }
+    const typos: [RegExp, import("../shared/types").TypographyId, string][] = [
+      [/\b(anton|display)\b/, "display", "Anton"],
+      [/\b(bebas|condensee?|condensed)\b/, "condensed", "Bebas Neue"],
+      [/\b(playfair|editoriale?|editorial)\b/, "editorial", "Playfair Display"],
+      [/\b(dm serif|serif)\b/, "serif", "DM Serif Display"],
+      [/\b(caveat|manuscrite?|script)\b/, "script", "Caveat"],
+      [/\b(inter|sans)\b/, "sans", "Inter"],
+    ];
+    for (const [re, id, label] of typos) {
+      if (re.test(n)) {
+        return { edits: { typography: id }, reply: `Je passe la typographie de ce clip en ${label} et je relance son rendu.` };
+      }
+    }
+  }
+
+  // Énergie du montage : « plus punchy », « plus calme », « énergie normale ». Un champ du copy
+  // cité (« accroche plus punchy ») ou un nom de style (« Neon Punch ») n'est pas un réglage d'énergie.
+  const mentionsStyle = STYLE_HINTS.some((s) => s.re.test(n));
+  if (!mentionedField(n) && !mentionsStyle && /\b(energie|rythme|punchy|punch|calme|dynamique|doux|pose|intense|nerveux)\b/.test(n)) {
+    if (/\b(calme|doux|posee?|tranquille|soft|leger|legere?|discret|discrete?)\b/.test(n)) {
+      return { edits: { energy: "calm" }, reply: "Je passe ce clip en énergie calme (zoom doux, textes plus petits) et je relance son rendu." };
+    }
+    if (/\b(punchy|punch|dynamique|energique|intense|nerveux|forte?|rapide)\b/.test(n)) {
+      return { edits: { energy: "punchy" }, reply: "Je passe ce clip en énergie punchy (zoom marqué, punch-in sur les coupes, textes plus grands) et je relance son rendu." };
+    }
+    if (/\b(normale?|standard|auto|moyenne?)\b/.test(n)) {
+      return { edits: { energy: "auto" }, reply: "Je remets l'énergie normale du montage et je relance le rendu de ce clip." };
+    }
+  }
+
+  // Habillage Opuscar : « enlève l'habillage », « remets l'habillage auto ».
+  if (/\b(habillage|opuscar|direction artistique|decor|etalonnage)\b/.test(n)) {
+    if (/\b(auto|suggestion|projet)\b/.test(n)) {
+      return { edits: { da: "auto" }, reply: "Je remets l'habillage Opuscar automatique et je relance le rendu de ce clip." };
+    }
+    if (remove && !restore) {
+      return { edits: { da: "none" }, reply: "Je retire l'habillage Opuscar de ce clip et je relance son rendu." };
+    }
+    if (restore && !remove) {
+      return { edits: { da: "auto" }, reply: "Je remets l'habillage Opuscar automatique et je relance le rendu de ce clip." };
     }
   }
 

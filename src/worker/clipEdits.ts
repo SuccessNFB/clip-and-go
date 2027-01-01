@@ -6,6 +6,14 @@ import type { Clip, ClipEditInput, ClipEditState, ClipRerenderState } from "../s
 import { newId, nowMs, safeJsonParse, str } from "./util";
 import { deleteSetting, getSettings, setSetting } from "./settings";
 import { triggerRunner } from "./sandboxRunner";
+import {
+  clipEditActive,
+  describeClipEdit,
+  mergeClipEdits,
+  normalizeClipEditInput,
+} from "./clipEditRules";
+
+export { describeClipEdit, mergeClipEdits, normalizeClipEditInput } from "./clipEditRules";
 
 export interface ClipEditJob {
   id: string;
@@ -43,24 +51,11 @@ export function pendingClipJobs(settings: Record<string, string>): ClipEditJob[]
   return clipJobQueue(settings).filter((j) => j.status === "queued" || j.status === "running");
 }
 
-function editActive(edit: ClipEditState | null | undefined): boolean {
-  if (!edit) return false;
-  return (
-    edit.music === "off" ||
-    Number(edit.musicShift || 0) !== 0 ||
-    edit.cta === "off" ||
-    edit.brollOff === true ||
-    Number(edit.brollShift || 0) !== 0 ||
-    edit.cutSilences === true ||
-    edit.cutSilences === false
-  );
-}
-
 export function readClipEditState(settings: Record<string, string>, clipId: string): ClipEditState | null {
   const raw = settings[editKey(clipId)];
   if (!raw) return null;
   const edit = parseJson<ClipEditState | null>(raw, null);
-  return edit && typeof edit === "object" && editActive(edit) ? edit : null;
+  return edit && typeof edit === "object" && clipEditActive(edit) ? edit : null;
 }
 
 export function readClipRerenderState(settings: Record<string, string>, clipId: string): ClipRerenderState | null {
@@ -81,79 +76,6 @@ export function attachClipEdit(clip: Clip, settings: Record<string, string>): Cl
     if (out.coverUrl) out.coverUrl = `${out.coverUrl}${out.coverUrl.includes("?") ? "&" : "?"}${stamp}`;
   }
   return out;
-}
-
-/** Valide le corps de POST /api/clips/:id/edit (champs connus uniquement). */
-export function normalizeClipEditInput(raw: unknown): { input?: ClipEditInput; error?: string } {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "Modification invalide." };
-  const src = raw as Record<string, unknown>;
-  const input: ClipEditInput = {};
-  if (src.reset === true) input.reset = true;
-  if (src.music !== undefined) {
-    const v = str(src.music).trim().toLowerCase();
-    if (!["off", "original", "next"].includes(v)) return { error: "Réglage musique invalide." };
-    input.music = v as ClipEditInput["music"];
-  }
-  if (src.cta !== undefined) {
-    const v = str(src.cta).trim().toLowerCase();
-    if (!["off", "original"].includes(v)) return { error: "Réglage CTA invalide." };
-    input.cta = v as ClipEditInput["cta"];
-  }
-  if (src.broll !== undefined) {
-    const v = str(src.broll).trim().toLowerCase();
-    if (!["off", "original", "next"].includes(v)) return { error: "Réglage B-roll invalide." };
-    input.broll = v as ClipEditInput["broll"];
-  }
-  if (src.cutSilences !== undefined) {
-    if (typeof src.cutSilences !== "boolean") return { error: "Réglage silences invalide." };
-    input.cutSilences = src.cutSilences;
-  }
-  if (!Object.keys(input).length) return { error: "Aucune modification du montage demandée." };
-  return { input };
-}
-
-export function mergeClipEdits(prev: ClipEditState | null, input: ClipEditInput, now = nowMs()): ClipEditState {
-  const next: ClipEditState = input.reset ? {} : { ...(prev || {}) };
-  if (input.music === "off") {
-    next.music = "off";
-  } else if (input.music === "original") {
-    next.music = "original";
-    next.musicShift = 0;
-  } else if (input.music === "next") {
-    const base = input.reset || prev?.music === "off" ? 0 : Math.trunc(Number(prev?.musicShift) || 0);
-    next.music = "original";
-    next.musicShift = base + 1;
-  }
-  if (input.cta === "off" || input.cta === "original") next.cta = input.cta;
-  if (input.broll === "next") {
-    next.brollOff = false;
-    next.brollShift = (input.reset ? 0 : Math.trunc(Number(prev?.brollShift) || 0)) + 1;
-  } else if (input.broll === "off") {
-    next.brollOff = true;
-  } else if (input.broll === "original") {
-    next.brollOff = false;
-    next.brollShift = 0;
-  }
-  if (typeof input.cutSilences === "boolean") next.cutSilences = input.cutSilences;
-  next.updatedAt = now;
-  return next;
-}
-
-/** Libellé court d'une modification pour les réponses et toasts. */
-export function describeClipEdit(input: ClipEditInput, prev?: ClipEditState | null): string {
-  const parts: string[] = [];
-  if (input.reset) return "montage d'origine remis";
-  if (input.music === "off") parts.push("musique retirée");
-  else if (input.music === "next") parts.push("musique changée");
-  else if (input.music === "original") parts.push(prev?.music === "off" ? "musique remise" : "musique d'origine");
-  if (input.cta === "off") parts.push("CTA retiré");
-  else if (input.cta === "original") parts.push("CTA remis");
-  if (input.broll === "next") parts.push("B-roll changé");
-  else if (input.broll === "off") parts.push("B-roll retiré");
-  else if (input.broll === "original") parts.push("B-roll d'origine");
-  if (input.cutSilences === true) parts.push("silences coupés");
-  else if (input.cutSilences === false) parts.push("coupe des silences retirée");
-  return parts.join(", ") || "montage modifié";
 }
 
 export interface QueueClipResult {
@@ -313,6 +235,16 @@ async function updateManifestAfterEdit(
       cut: meta.cutSilences ?? prev?.cut ?? null,
       brollShift: Number(meta.brollShift || 0),
       brollOff: Boolean(meta.brollDisabled),
+      brollPick: Array.isArray(meta.brollPick) ? meta.brollPick : Array.isArray(job.edits.brollPick) ? job.edits.brollPick : [],
+      brollWindows: Array.isArray(meta.brollWindows) ? meta.brollWindows : prev?.brollWindows ?? [],
+      lookShift: Number(meta.lookShift || job.edits.lookShift || 0),
+      look: meta.look ?? prev?.look ?? null,
+      da: meta.da ?? prev?.da ?? null,
+      engine: meta.engine ?? prev?.engine ?? null,
+      captions: meta.captions ?? prev?.captions ?? null,
+      burnedSubtitles: meta.burnedSubtitles ?? prev?.burnedSubtitles ?? null,
+      typography: meta.typography ?? prev?.typography ?? null,
+      energy: meta.energy ?? prev?.energy ?? null,
       editedAt: nowMs(),
     };
     if (idx >= 0) byClip[idx] = nextEntry;
@@ -406,7 +338,7 @@ export async function failClipJob(
   await setSetting(env, rerenderKey(job.clipId), JSON.stringify(st));
   // Échec du rendu : le réglage affiché revient à l'état précédent (aucune retouche fantôme).
   if (!queue.some((j) => j.clipId === job.clipId)) {
-    if (editActive(job.prevEdit)) await setSetting(env, editKey(job.clipId), JSON.stringify(job.prevEdit));
+    if (clipEditActive(job.prevEdit)) await setSetting(env, editKey(job.clipId), JSON.stringify(job.prevEdit));
     else await deleteSetting(env, editKey(job.clipId));
   }
   return { ok: true, clipId: job.clipId };

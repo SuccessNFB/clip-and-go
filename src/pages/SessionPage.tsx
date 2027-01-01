@@ -10,6 +10,7 @@ import LiveStudio from "../components/LiveStudio";
 import { ClipioCompanion } from "../components/ClipioCompanion";
 import AgentWorkflow from "../components/AgentWorkflow";
 import ClipioPanel from "../components/ClipioPanel";
+import ClipMontageEditor from "../components/ClipMontageEditor";
 import { capitalizeCopy } from "../lib/copyText";
 import { estimateDuration, formatEta } from "../lib/eta";
 import "../components/clip-workspace.css";
@@ -360,7 +361,7 @@ export default function SessionPage() {
                   : `Temps estimé : ~${formatEta(eta.totalSec)}`}
               </span>
             )}
-            <span className="sess-pill sess-pill-strong">4K 2160×3840</span>
+            <span className="sess-pill sess-pill-strong">HD 1080×1920</span>
           </div>
           {project.conversationId && (
             <Link
@@ -391,13 +392,13 @@ export default function SessionPage() {
                 : project.status === "error"
                   ? "Relance le rendu : je reprends là où on s'était arrêté."
                   : queued
-                    ? "Dès que le moteur de rendu est disponible, je lance la transcription et le montage des clips en 4K (2160×3840)."
+                    ? "Dès que le moteur de rendu est disponible, je lance la transcription et le montage des clips en HD (1080×1920)."
                     : "Je transcris, je repère les meilleurs moments puis je monte les 10 meilleurs clips en parallèle."
             }
             tips={
               done
                 ? ["Copyos réécrit titres, accroches et légendes avec les règles anti-slop.", "Modifie tes vidéos de référence dans le brief du projet pour changer de montage.", "Les clips sont aussi rangés dans la Bibliothèque."]
-                : ["La transcription se fait localement (Whisper).", "Les meilleurs moments sont classés avec les données de performance 2026.", "Chaque clip sort en 4K (2160×3840)."]
+                : ["La transcription se fait localement (Whisper).", "Les meilleurs moments sont classés avec les données de performance 2026.", "Chaque clip sort en HD (1080×1920)."]
             }
             actions={
               done
@@ -504,7 +505,7 @@ export default function SessionPage() {
                 <h2>
                   {clips.length} clip{clips.length > 1 ? "s" : ""} prêt{clips.length > 1 ? "s" : ""} à publier
                 </h2>
-                <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en 4K (2160×3840).</p>
+                <p>Classés du meilleur au dernier. Lecture, copie et téléchargement en HD (1080×1920).</p>
               </div>
 
               <div className="ce-layout ce sess-ce">
@@ -559,7 +560,7 @@ export default function SessionPage() {
                         </span>
                         <span className="sess-meta-score">Score {Math.round(selectedClip.score)}</span>
                         <span className="sess-meta-res">
-                          {selectedClip.width && selectedClip.height ? `${selectedClip.width}×${selectedClip.height}` : "2160×3840"}
+                          {selectedClip.width && selectedClip.height ? `${selectedClip.width}×${selectedClip.height}` : "1080×1920"}
                         </span>
                         <h3>{clipTitle}</h3>
                       </div>
@@ -600,7 +601,7 @@ export default function SessionPage() {
                               <a
                                 className="btn btn-primary btn-sm"
                                 href={selectedClip.videoUrl}
-                                download={`clip-${selectedClip.idx + 1}-4k.mp4`}
+                                download={`clip-${selectedClip.idx + 1}-1080x1920.mp4`}
                                 target="_blank"
                                 rel="noopener noreferrer"
                               >
@@ -609,6 +610,18 @@ export default function SessionPage() {
                             </div>
                           )}
                         </div>
+                      </section>
+
+                      <section className="ce-montage" aria-label="Montage du clip">
+                        <header className="ce-section-head">
+                          <h3>Montage</h3>
+                          <p>Change le B-roll, l'habillage Opuscar ou la variante : le rendu du clip est relancé.</p>
+                        </header>
+                        <ClipMontageEditor
+                          clip={selectedClip}
+                          onUpdated={handleClipUpdated}
+                          onNotify={(message, kind) => toast(message, kind === "ok" ? "success" : "error")}
+                        />
                       </section>
 
                       {selectedClip.rerender && (

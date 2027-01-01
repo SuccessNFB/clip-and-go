@@ -197,7 +197,7 @@ export default function AutomationPanel({
             />
             <small>
               {!state.telegramBotConfigured
-                ? "Bot assistant non configuré : ajoutez TELEGRAM_BOT_TOKEN dans les variables d'environnement Vercel."
+                ? "Bot assistant non configuré : ajoutez le secret TELEGRAM_BOT_TOKEN dans les variables Cloudflare Workers (wrangler secret put TELEGRAM_BOT_TOKEN)."
                 : state.telegramConfigured
                   ? "Bot assistant prêt : messages et test partent aussi sur Telegram."
                   : "Jeton du bot présent : indiquez le chat ID qui reçoit les messages."}

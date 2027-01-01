@@ -24,6 +24,7 @@ await build({
     path.resolve("src/worker/agent.ts"),
     path.resolve("src/worker/copy.ts"),
     path.resolve("src/worker/campaigns.ts"),
+    path.resolve("src/worker/assist.ts"),
   ],
   outdir: dir,
   bundle: true,
@@ -34,6 +35,7 @@ await build({
 const { buildAgentPlan, buildAgentConversation } = await import(pathToFileURL(path.join(dir, "agent.js")).href);
 const { recopyClip, extractKeywords } = await import(pathToFileURL(path.join(dir, "copy.js")).href);
 const { parseGenerateOverrides } = await import(pathToFileURL(path.join(dir, "campaigns.js")).href);
+const { planClipAssist } = await import(pathToFileURL(path.join(dir, "assist.js")).href);
 const { buildCompositionHtml, buildAss, resolveBrandTokens } = await import(pathToFileURL(path.resolve("runner/lib/render.mjs")).href);
 
 const camp = (id, name) => ({ id, slug: name.toLowerCase().replace(/\s+/g, "-"), name, status: "done", generationId: "prj_1", folder: "campaigns/x", createdAt: 1, updatedAt: 1 });
@@ -450,6 +452,33 @@ try {
     assert.ok(!ass.includes("by SuccessNFB"), "pas de signature");
     assert.ok(!ass.includes("Style: Wm,"), "pas de style filigrane");
     assert.ok(!ass.includes("\\p1"), "aucune pastille dessinée");
+  });
+
+  await check("chat Clipio : sous-titres, moteur, typo, énergie et habillage pilotent le montage du clip", () => {
+    const clip = { id: "c1", title: "Titre test", hook: "Accroche test", caption: "Légende test", description: "", hashtags: ["#test"], duration: 20, transcript: "Bonjour tout le monde" };
+    const edit = (msg) => planClipAssist(msg, clip, "tiktok").action;
+    const of = (msg) => {
+      const a = edit(msg);
+      assert.ok(a && a.type === "edit", `« ${msg} » doit relancer le montage`);
+      return a.edits;
+    };
+    assert.equal(of("enlève les sous-titres").captions, "off");
+    assert.equal(of("sous-titres auto").captions, "auto");
+    assert.equal(of("remets les sous-titres").captions, "on");
+    assert.equal(of("passe en Remotion").engine, "remotion");
+    assert.equal(of("moteur HyperFrames").engine, "hyperframes");
+    assert.equal(of("moteur auto").engine, "auto");
+    assert.equal(of("typo Playfair").typography, "editorial");
+    assert.equal(of("police Caveat").typography, "script");
+    assert.equal(of("typo auto").typography, "auto");
+    assert.equal(of("plus punchy").energy, "punchy");
+    assert.equal(of("plus calme").energy, "calm");
+    assert.equal(of("énergie normale").energy, "auto");
+    assert.equal(of("enlève l'habillage").da, "none");
+    assert.equal(of("habillage auto").da, "auto");
+    // Un champ du copy cité (« accroche plus punchy ») reste une réécriture de copy, pas un réglage d'énergie.
+    const copy = edit("accroche plus punchy");
+    assert.ok(!copy || copy.type !== "edit" || copy.edits.energy === undefined, "pas de réglage énergie sur le copy");
   });
 } finally {
   await rm(dir, { recursive: true, force: true });

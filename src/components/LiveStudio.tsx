@@ -120,7 +120,7 @@ function LivePreview({ project, live, picked }: { project: Project; live: Projec
           />
         ) : (
           <div className="sl-slate">
-            <span className="sl-slate-format">9:16 · 2160×3840</span>
+            <span className="sl-slate-format">9:16 · 1080×1920</span>
             <span className="sl-slate-phase">
               <span className="sess-live-dot" /> {phase}
             </span>

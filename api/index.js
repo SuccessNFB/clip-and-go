@@ -2528,7 +2528,7 @@ function cleanPurpose(raw, maxLen) {
     if (cleanTok) words.push(cleanTok);
     if (boundary || words.length >= 7) break;
   }
-  while (words.length > 2 && PURPOSE_TAIL_WORDS.has(words[words.length - 1].toLowerCase())) words.pop();
+  while (words.length >= 2 && PURPOSE_TAIL_WORDS.has(words[words.length - 1].toLowerCase())) words.pop();
   let out = "";
   for (const w of words) {
     const next = out ? `${out} ${w}` : w;
@@ -8760,7 +8760,7 @@ function buildHashtags2(message, clip, _platform) {
   for (const kw of extractKeywords(`${clip.title} ${clip.hook} ${clip.quote} ${clip.description}`, 10)) add(tagify(kw));
   return tags.slice(0, 10);
 }
-var EMPTY_REPLY = "Je peux modifier ce clip pour toi : \xAB titre : \u2026 \xBB, \xAB accroche plus courte \xBB, \xAB ajoute des hashtags \xBB, \xAB description : \u2026 \xBB, \xAB passe en style clean \xBB, \xAB refais le copy \xBB ou le montage : \xAB enl\xE8ve la musique \xBB, \xAB change la musique \xBB, \xAB retire le CTA \xBB, \xAB change le B-roll \xBB, \xAB coupe les silences \xBB. Tout part de la transcription, rien n'est invent\xE9.";
+var EMPTY_REPLY = "Je peux modifier ce clip pour toi : \xAB titre : \u2026 \xBB, \xAB accroche plus courte \xBB, \xAB ajoute des hashtags \xBB, \xAB description : \u2026 \xBB, \xAB passe en style clean \xBB, \xAB refais le copy \xBB ou le montage : \xAB enl\xE8ve la musique \xBB, \xAB change la musique \xBB, \xAB retire le CTA \xBB, \xAB change le B-roll \xBB, \xAB coupe les silences \xBB, \xAB enl\xE8ve les sous-titres \xBB, \xAB sous-titres auto \xBB, \xAB passe en Remotion \xBB, \xAB moteur auto \xBB, \xAB typo Playfair \xBB, \xAB plus punchy \xBB, \xAB plus calme \xBB, \xAB \xE9nergie normale \xBB, \xAB enl\xE8ve l'habillage \xBB, \xAB habillage auto \xBB. Tout part de la transcription, rien n'est invent\xE9.";
 function planMontageEdit(n) {
   const remove = /\b(enleve[rz]?|retire[rz]?|supprime[rz]?|vire[rz]?|ote[rz]?|sans|plus de|off|desactive[rz]?|coupe[rz]?|pas de)\b/.test(n);
   const restore = /\b(remets?|remettre|rajoute[rz]?|ajoute[rz]?|active[rz]?|avec|garde[rz]?|laisse[rz]?|originale?|d'origine)\b/.test(n);
@@ -8799,6 +8799,78 @@ function planMontageEdit(n) {
     }
     if (restore || /\b(remets?|remettre|originale?)\b/.test(n)) {
       return { edits: { broll: "original" }, reply: "Je remets les B-rolls d'origine et je relance le rendu de ce clip." };
+    }
+  }
+  if (/\b(sous[- ]?titres?|subtitles?|captions?)\b/.test(n)) {
+    if (/\b(auto|automatiques?|selon la video|comme la video)\b/.test(n)) {
+      return {
+        edits: { captions: "auto" },
+        reply: "Je remets les sous-titres en auto : le montage les retire si la vid\xE9o source en a d\xE9j\xE0, et les ajoute sinon. Je relance le rendu."
+      };
+    }
+    if (remove && !restore) {
+      return {
+        edits: { captions: "off" },
+        reply: "Je retire les sous-titres du montage et je relance le rendu de ce clip. S'ils sont incrust\xE9s dans la vid\xE9o source, ils restent visibles."
+      };
+    }
+    if (restore || /\b(ajoute[rz]?|mets?|mettre|affiche[rz]?|force[rz]?)\b/.test(n)) {
+      return {
+        edits: { captions: "on" },
+        reply: "J'ajoute les sous-titres du montage, m\xEAme si la vid\xE9o source en a d\xE9j\xE0, et je relance le rendu de ce clip."
+      };
+    }
+  }
+  if (/\b(moteur|engine|hyperframes?|remotion)\b/.test(n)) {
+    if (/\b(auto|projet|defaut)\b/.test(n)) {
+      return { edits: { engine: "auto" }, reply: "Je remets le moteur du projet pour ce clip et je relance son rendu." };
+    }
+    if (/\bremotion\b/.test(n)) {
+      return { edits: { engine: "remotion" }, reply: "Je passe ce clip sur le moteur Remotion et je relance son rendu." };
+    }
+    if (/\bhyperframes?\b/.test(n)) {
+      return { edits: { engine: "hyperframes" }, reply: "Je passe ce clip sur le moteur HyperFrames et je relance son rendu." };
+    }
+  }
+  if (/\b(typo|typographie|police|font|ecriture|lettrage)\b/.test(n)) {
+    if (/\bauto\b/.test(n)) {
+      return { edits: { typography: "auto" }, reply: "Je remets la typographie automatique (vari\xE9e selon le clip) et je relance le rendu." };
+    }
+    const typos = [
+      [/\b(anton|display)\b/, "display", "Anton"],
+      [/\b(bebas|condensee?|condensed)\b/, "condensed", "Bebas Neue"],
+      [/\b(playfair|editoriale?|editorial)\b/, "editorial", "Playfair Display"],
+      [/\b(dm serif|serif)\b/, "serif", "DM Serif Display"],
+      [/\b(caveat|manuscrite?|script)\b/, "script", "Caveat"],
+      [/\b(inter|sans)\b/, "sans", "Inter"]
+    ];
+    for (const [re, id, label] of typos) {
+      if (re.test(n)) {
+        return { edits: { typography: id }, reply: `Je passe la typographie de ce clip en ${label} et je relance son rendu.` };
+      }
+    }
+  }
+  const mentionsStyle = STYLE_HINTS2.some((s) => s.re.test(n));
+  if (!mentionedField(n) && !mentionsStyle && /\b(energie|rythme|punchy|punch|calme|dynamique|doux|pose|intense|nerveux)\b/.test(n)) {
+    if (/\b(calme|doux|posee?|tranquille|soft|leger|legere?|discret|discrete?)\b/.test(n)) {
+      return { edits: { energy: "calm" }, reply: "Je passe ce clip en \xE9nergie calme (zoom doux, textes plus petits) et je relance son rendu." };
+    }
+    if (/\b(punchy|punch|dynamique|energique|intense|nerveux|forte?|rapide)\b/.test(n)) {
+      return { edits: { energy: "punchy" }, reply: "Je passe ce clip en \xE9nergie punchy (zoom marqu\xE9, punch-in sur les coupes, textes plus grands) et je relance son rendu." };
+    }
+    if (/\b(normale?|standard|auto|moyenne?)\b/.test(n)) {
+      return { edits: { energy: "auto" }, reply: "Je remets l'\xE9nergie normale du montage et je relance le rendu de ce clip." };
+    }
+  }
+  if (/\b(habillage|opuscar|direction artistique|decor|etalonnage)\b/.test(n)) {
+    if (/\b(auto|suggestion|projet)\b/.test(n)) {
+      return { edits: { da: "auto" }, reply: "Je remets l'habillage Opuscar automatique et je relance le rendu de ce clip." };
+    }
+    if (remove && !restore) {
+      return { edits: { da: "none" }, reply: "Je retire l'habillage Opuscar de ce clip et je relance son rendu." };
+    }
+    if (restore && !remove) {
+      return { edits: { da: "auto" }, reply: "Je remets l'habillage Opuscar automatique et je relance le rendu de ce clip." };
     }
   }
   if (/\b(silences?|blancs?|passages? vides?|pauses?|temps?vides?)\b/.test(n) || /\b(coupe[rz]?|couper|supprime[rz]?|enleve[rz]?|retire[rz]?)\b.*\b(vides?|blancs?)\b/.test(n)) {
@@ -9211,7 +9283,7 @@ function runnerEnv(env, sandboxName) {
     MAX_RUN_SECONDS: "2100",
     IDLE_EXIT_SECONDS: "30",
     REMOTION_CONCURRENCY: "4",
-    REMOTION_SCALE: "2",
+    REMOTION_SCALE: "1",
     HYPERFRAMES_QUALITY: "delivery",
     HOME: ROOT,
     PATH: `${ROOT}/.local/bin:${ROOT}/.deno/bin:/vercel/.local/bin:/vercel/.deno/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`
@@ -9365,48 +9437,10 @@ async function restartInFreshSandbox(env) {
   }
 }
 
-// src/worker/clipEdits.ts
-var EDIT_PREFIX = "clip_edit_";
-var RERENDER_PREFIX = "clip_rerender_";
-var QUEUE_KEY = "clip_rerender_queue";
-var JOB_STALE_MS = 20 * 60 * 1e3;
-var editKey = (clipId) => `${EDIT_PREFIX}${clipId}`;
-var rerenderKey = (clipId) => `${RERENDER_PREFIX}${clipId}`;
-function parseJson(raw, fallback) {
-  if (raw == null) return fallback;
-  if (typeof raw === "object") return raw;
-  return safeJsonParse(raw, fallback);
-}
-function clipJobQueue(settings) {
-  const parsed = parseJson(settings[QUEUE_KEY], []);
-  return Array.isArray(parsed) ? parsed.filter((j) => j && typeof j === "object" && j.id) : [];
-}
-function editActive(edit) {
+// src/worker/clipEditRules.ts
+function clipEditActive(edit) {
   if (!edit) return false;
-  return edit.music === "off" || Number(edit.musicShift || 0) !== 0 || edit.cta === "off" || edit.brollOff === true || Number(edit.brollShift || 0) !== 0 || edit.cutSilences === true || edit.cutSilences === false;
-}
-function readClipEditState(settings, clipId) {
-  const raw = settings[editKey(clipId)];
-  if (!raw) return null;
-  const edit = parseJson(raw, null);
-  return edit && typeof edit === "object" && editActive(edit) ? edit : null;
-}
-function readClipRerenderState(settings, clipId) {
-  const raw = settings[rerenderKey(clipId)];
-  if (!raw) return null;
-  const st = parseJson(raw, null);
-  return st && typeof st === "object" ? st : null;
-}
-function attachClipEdit(clip, settings) {
-  const edit = readClipEditState(settings, clip.id);
-  const rerender = readClipRerenderState(settings, clip.id);
-  const out = { ...clip, edit: edit || null, rerender: rerender || null };
-  if (rerender?.status === "done" && rerender.finishedAt) {
-    const stamp = `v=${rerender.finishedAt}`;
-    if (out.videoUrl) out.videoUrl = `${out.videoUrl}${out.videoUrl.includes("?") ? "&" : "?"}${stamp}`;
-    if (out.coverUrl) out.coverUrl = `${out.coverUrl}${out.coverUrl.includes("?") ? "&" : "?"}${stamp}`;
-  }
-  return out;
+  return edit.music === "off" || Number(edit.musicShift || 0) !== 0 || edit.cta === "off" || edit.brollOff === true || Number(edit.brollShift || 0) !== 0 || Array.isArray(edit.brollPick) && edit.brollPick.length > 0 || Boolean(edit.da) || Number(edit.lookShift || 0) !== 0 || Boolean(edit.engine) || Boolean(edit.captions) || Boolean(edit.typography) || Boolean(edit.energy && edit.energy !== "standard") || edit.cutSilences === true || edit.cutSilences === false;
 }
 function normalizeClipEditInput(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "Modification invalide." };
@@ -9427,6 +9461,54 @@ function normalizeClipEditInput(raw) {
     const v = str(src.broll).trim().toLowerCase();
     if (!["off", "original", "next"].includes(v)) return { error: "R\xE9glage B-roll invalide." };
     input.broll = v;
+  }
+  if (src.brollPick !== void 0) {
+    if (src.brollPick === null) {
+      input.brollPick = null;
+    } else if (Array.isArray(src.brollPick)) {
+      const picks = Array.from(new Set(src.brollPick.map((n) => str(n).trim()).filter(Boolean)));
+      if (picks.length > 3) return { error: "Trois B-rolls au maximum pour un clip." };
+      if (picks.some((n) => n.length > 200)) return { error: "Nom de B-roll invalide." };
+      input.brollPick = picks.length ? picks : null;
+    } else {
+      return { error: "Choix de B-roll invalide." };
+    }
+  }
+  if (src.da !== void 0) {
+    const v = str(src.da).trim();
+    if (!v || v === "auto") input.da = "auto";
+    else if (v === "none") input.da = "none";
+    else if (opuscarBySlug(v)) input.da = v;
+    else return { error: "Direction artistique Opuscar inconnue." };
+  }
+  if (src.lookShift !== void 0) {
+    const v = str(src.lookShift).trim().toLowerCase();
+    if (v !== "next" && v !== "original") return { error: "Variante de montage invalide." };
+    input.lookShift = v;
+  }
+  if (src.engine !== void 0) {
+    const v = str(src.engine).trim().toLowerCase();
+    if (v === "auto" || v === "") input.engine = "auto";
+    else if (["hyperframes", "remotion"].includes(v)) input.engine = v;
+    else return { error: "Moteur de rendu inconnu." };
+  }
+  if (src.captions !== void 0) {
+    const v = src.captions === true ? "on" : src.captions === false ? "off" : str(src.captions).trim().toLowerCase();
+    if (!["auto", "on", "off"].includes(v)) return { error: "R\xE9glage sous-titres invalide." };
+    input.captions = v;
+  }
+  if (src.typography !== void 0) {
+    const v = str(src.typography).trim().toLowerCase();
+    if (v === "auto" || v === "") input.typography = "auto";
+    else if (["display", "sans", "condensed", "editorial", "serif", "script"].includes(v)) {
+      input.typography = v;
+    } else return { error: "Typographie inconnue." };
+  }
+  if (src.energy !== void 0) {
+    const v = str(src.energy).trim().toLowerCase();
+    if (v === "auto" || v === "") input.energy = "auto";
+    else if (["calm", "standard", "punchy"].includes(v)) input.energy = v;
+    else return { error: "\xC9nergie de montage invalide." };
   }
   if (src.cutSilences !== void 0) {
     if (typeof src.cutSilences !== "boolean") return { error: "R\xE9glage silences invalide." };
@@ -9450,12 +9532,48 @@ function mergeClipEdits(prev, input, now = nowMs()) {
   if (input.cta === "off" || input.cta === "original") next.cta = input.cta;
   if (input.broll === "next") {
     next.brollOff = false;
+    next.brollPick = void 0;
     next.brollShift = (input.reset ? 0 : Math.trunc(Number(prev?.brollShift) || 0)) + 1;
   } else if (input.broll === "off") {
     next.brollOff = true;
   } else if (input.broll === "original") {
     next.brollOff = false;
     next.brollShift = 0;
+    next.brollPick = void 0;
+  }
+  if (input.brollPick !== void 0) {
+    if (Array.isArray(input.brollPick) && input.brollPick.length) {
+      next.brollPick = input.brollPick.slice(0, 3);
+      next.brollOff = false;
+      next.brollShift = 0;
+    } else {
+      next.brollPick = void 0;
+    }
+  }
+  if (input.da !== void 0) {
+    if (input.da === "auto") next.da = void 0;
+    else next.da = input.da;
+  }
+  if (input.lookShift === "next") {
+    next.lookShift = (input.reset ? 0 : Math.trunc(Number(prev?.lookShift) || 0)) + 1;
+  } else if (input.lookShift === "original") {
+    next.lookShift = 0;
+  }
+  if (input.engine !== void 0) {
+    if (input.engine === "auto") next.engine = void 0;
+    else next.engine = input.engine;
+  }
+  if (input.captions !== void 0) {
+    if (input.captions === "auto") next.captions = void 0;
+    else next.captions = input.captions;
+  }
+  if (input.typography !== void 0) {
+    if (input.typography === "auto") next.typography = void 0;
+    else next.typography = input.typography;
+  }
+  if (input.energy !== void 0) {
+    if (input.energy === "auto") next.energy = void 0;
+    else next.energy = input.energy;
   }
   if (typeof input.cutSilences === "boolean") next.cutSilences = input.cutSilences;
   next.updatedAt = now;
@@ -9472,9 +9590,57 @@ function describeClipEdit(input, prev) {
   if (input.broll === "next") parts.push("B-roll chang\xE9");
   else if (input.broll === "off") parts.push("B-roll retir\xE9");
   else if (input.broll === "original") parts.push("B-roll d'origine");
+  if (input.brollPick !== void 0) parts.push(Array.isArray(input.brollPick) && input.brollPick.length ? "B-roll choisi" : "B-roll automatique remis");
+  if (input.da !== void 0) parts.push(input.da === "auto" ? "habillage Opuscar auto" : input.da === "none" ? "habillage Opuscar retir\xE9" : "habillage Opuscar chang\xE9");
+  if (input.lookShift === "next") parts.push("variante de montage chang\xE9e");
+  else if (input.lookShift === "original") parts.push("variante de montage d'origine");
+  if (input.engine !== void 0) parts.push(input.engine === "auto" ? "moteur du projet" : `moteur ${input.engine}`);
+  if (input.captions !== void 0) parts.push(input.captions === "auto" ? "sous-titres auto" : input.captions === "off" ? "sous-titres retir\xE9s" : "sous-titres ajout\xE9s");
+  if (input.typography !== void 0) parts.push(input.typography === "auto" ? "typographie auto" : "typographie chang\xE9e");
+  if (input.energy !== void 0) parts.push(input.energy === "auto" ? "\xE9nergie normale" : `\xE9nergie ${input.energy}`);
   if (input.cutSilences === true) parts.push("silences coup\xE9s");
   else if (input.cutSilences === false) parts.push("coupe des silences retir\xE9e");
   return parts.join(", ") || "montage modifi\xE9";
+}
+
+// src/worker/clipEdits.ts
+var EDIT_PREFIX = "clip_edit_";
+var RERENDER_PREFIX = "clip_rerender_";
+var QUEUE_KEY = "clip_rerender_queue";
+var JOB_STALE_MS = 20 * 60 * 1e3;
+var editKey = (clipId) => `${EDIT_PREFIX}${clipId}`;
+var rerenderKey = (clipId) => `${RERENDER_PREFIX}${clipId}`;
+function parseJson(raw, fallback) {
+  if (raw == null) return fallback;
+  if (typeof raw === "object") return raw;
+  return safeJsonParse(raw, fallback);
+}
+function clipJobQueue(settings) {
+  const parsed = parseJson(settings[QUEUE_KEY], []);
+  return Array.isArray(parsed) ? parsed.filter((j) => j && typeof j === "object" && j.id) : [];
+}
+function readClipEditState(settings, clipId) {
+  const raw = settings[editKey(clipId)];
+  if (!raw) return null;
+  const edit = parseJson(raw, null);
+  return edit && typeof edit === "object" && clipEditActive(edit) ? edit : null;
+}
+function readClipRerenderState(settings, clipId) {
+  const raw = settings[rerenderKey(clipId)];
+  if (!raw) return null;
+  const st = parseJson(raw, null);
+  return st && typeof st === "object" ? st : null;
+}
+function attachClipEdit(clip, settings) {
+  const edit = readClipEditState(settings, clip.id);
+  const rerender = readClipRerenderState(settings, clip.id);
+  const out = { ...clip, edit: edit || null, rerender: rerender || null };
+  if (rerender?.status === "done" && rerender.finishedAt) {
+    const stamp = `v=${rerender.finishedAt}`;
+    if (out.videoUrl) out.videoUrl = `${out.videoUrl}${out.videoUrl.includes("?") ? "&" : "?"}${stamp}`;
+    if (out.coverUrl) out.coverUrl = `${out.coverUrl}${out.coverUrl.includes("?") ? "&" : "?"}${stamp}`;
+  }
+  return out;
 }
 async function queueClipEdit(env, params) {
   const { clip, projectRow, edits } = params;
@@ -9595,6 +9761,16 @@ async function updateManifestAfterEdit(env, job, clipIdx, meta) {
       cut: meta.cutSilences ?? prev?.cut ?? null,
       brollShift: Number(meta.brollShift || 0),
       brollOff: Boolean(meta.brollDisabled),
+      brollPick: Array.isArray(meta.brollPick) ? meta.brollPick : Array.isArray(job.edits.brollPick) ? job.edits.brollPick : [],
+      brollWindows: Array.isArray(meta.brollWindows) ? meta.brollWindows : prev?.brollWindows ?? [],
+      lookShift: Number(meta.lookShift || job.edits.lookShift || 0),
+      look: meta.look ?? prev?.look ?? null,
+      da: meta.da ?? prev?.da ?? null,
+      engine: meta.engine ?? prev?.engine ?? null,
+      captions: meta.captions ?? prev?.captions ?? null,
+      burnedSubtitles: meta.burnedSubtitles ?? prev?.burnedSubtitles ?? null,
+      typography: meta.typography ?? prev?.typography ?? null,
+      energy: meta.energy ?? prev?.energy ?? null,
       editedAt: nowMs()
     };
     if (idx >= 0) byClip[idx] = nextEntry;
@@ -9676,7 +9852,7 @@ async function failClipJob(env, jobId, errorMessage) {
   };
   await setSetting(env, rerenderKey(job.clipId), JSON.stringify(st));
   if (!queue.some((j) => j.clipId === job.clipId)) {
-    if (editActive(job.prevEdit)) await setSetting(env, editKey(job.clipId), JSON.stringify(job.prevEdit));
+    if (clipEditActive(job.prevEdit)) await setSetting(env, editKey(job.clipId), JSON.stringify(job.prevEdit));
     else await deleteSetting(env, editKey(job.clipId));
   }
   return { ok: true, clipId: job.clipId };
@@ -9704,6 +9880,91 @@ async function readClipSourceInfo(env, projectId) {
 
 // src/worker/neon.ts
 import { neon } from "@neondatabase/serverless";
+var FRIEND_SCHEMA = "ami";
+var APP_TABLES = /* @__PURE__ */ new Set([
+  "projects",
+  "clips",
+  "posts",
+  "settings",
+  "campaigns",
+  "campaign_files",
+  "kv_store",
+  "agent_memory",
+  "agent_trends",
+  "agent_launches",
+  "agent_feedback",
+  "agent_conversations",
+  "agent_messages",
+  "project_live"
+]);
+var TABLE_INTRODUCERS = /* @__PURE__ */ new Set(["from", "join", "into", "update", "table", "exists", "on"]);
+function qualifyTables(sql, schema) {
+  if (!schema) return sql;
+  let out = "";
+  let prevWord = "";
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < n) {
+        if (sql[j] === "'") {
+          if (sql[j + 1] === "'") j += 2;
+          else {
+            j++;
+            break;
+          }
+        } else j++;
+      }
+      out += sql.slice(i, j);
+      i = j;
+      prevWord = "";
+      continue;
+    }
+    if (ch === "-" && sql[i + 1] === "-") {
+      let j = sql.indexOf("\n", i);
+      if (j === -1) j = n;
+      out += sql.slice(i, j);
+      i = j;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < n) {
+        if (sql[j] === '"') {
+          if (sql[j + 1] === '"') j += 2;
+          else {
+            j++;
+            break;
+          }
+        } else j++;
+      }
+      out += sql.slice(i, j);
+      i = j;
+      prevWord = '"';
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(sql[j])) j++;
+      const word = sql.slice(i, j);
+      const lower = word.toLowerCase();
+      out += APP_TABLES.has(lower) && TABLE_INTRODUCERS.has(prevWord) ? `${schema}.${word}` : word;
+      prevWord = lower;
+      i = j;
+      continue;
+    }
+    out += ch;
+    if (ch === ".") {
+      prevWord = ".";
+    } else if (!/\s/.test(ch)) {
+      prevWord = "";
+    }
+    i++;
+  }
+  return out;
+}
 function sqliteToPg(sql) {
   let out = "";
   let n = 0;
@@ -9730,20 +9991,23 @@ function sqliteToPg(sql) {
 function normalizeParams(values) {
   return values.map((v) => v === void 0 ? null : v);
 }
-function neonD1(connectionString) {
+function neonD1(connectionString, workspace = "owner") {
   const sql = neon(connectionString);
+  const schema = workspace === "friend" ? FRIEND_SCHEMA : null;
   class Prepared {
     text;
     params;
-    constructor(text, params = []) {
+    schema;
+    constructor(text, params = [], schema2 = null) {
       this.text = text;
       this.params = params;
+      this.schema = schema2;
     }
     bind(...values) {
-      return new Prepared(this.text, normalizeParams(values));
+      return new Prepared(this.text, normalizeParams(values), this.schema);
     }
     query() {
-      return sql.query(sqliteToPg(this.text), this.params);
+      return sql.query(qualifyTables(sqliteToPg(this.text), this.schema), this.params);
     }
     async first() {
       const rows = await this.query();
@@ -9761,7 +10025,7 @@ function neonD1(connectionString) {
   }
   return {
     prepare(query) {
-      return new Prepared(query);
+      return new Prepared(query, [], schema);
     },
     async batch(statements) {
       if (!statements.length) return [];
@@ -9786,18 +10050,19 @@ function base64ToBytes(b64) {
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
-function neonKV(connectionString) {
+function neonKV(connectionString, workspace = "owner") {
   const sql = neon(connectionString);
+  const kvTable = workspace === "friend" ? `${FRIEND_SCHEMA}.kv_store` : "kv_store";
   return {
     async get(key, type) {
       const rows = await sql.query(
-        "SELECT text_value, encode(data, 'base64') AS data_b64, expires_at FROM kv_store WHERE key = $1",
+        `SELECT text_value, encode(data, 'base64') AS data_b64, expires_at FROM ${kvTable} WHERE key = $1`,
         [key]
       );
       const row = rows[0];
       if (!row) return null;
       if (row.expires_at != null && Number(row.expires_at) < Date.now()) {
-        await sql.query("DELETE FROM kv_store WHERE key = $1", [key]).catch(() => void 0);
+        await sql.query(`DELETE FROM ${kvTable} WHERE key = $1`, [key]).catch(() => void 0);
         return null;
       }
       if (type === "arrayBuffer") {
@@ -9812,7 +10077,7 @@ function neonKV(connectionString) {
       const expiresAt = Number.isFinite(ttl) && ttl > 0 ? now + ttl * 1e3 : null;
       if (typeof value === "string") {
         await sql.query(
-          `INSERT INTO kv_store (key, text_value, data, expires_at, created_at, updated_at)
+          `INSERT INTO ${kvTable} (key, text_value, data, expires_at, created_at, updated_at)
            VALUES ($1, $2, NULL, $3, $4, $4)
            ON CONFLICT(key) DO UPDATE SET text_value = excluded.text_value, data = NULL,
              expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
@@ -9822,7 +10087,7 @@ function neonKV(connectionString) {
         const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
         const b64 = bytesToBase64(bytes);
         await sql.query(
-          `INSERT INTO kv_store (key, text_value, data, expires_at, created_at, updated_at)
+          `INSERT INTO ${kvTable} (key, text_value, data, expires_at, created_at, updated_at)
            VALUES ($1, NULL, decode($2, 'base64'), $3, $4, $4)
            ON CONFLICT(key) DO UPDATE SET text_value = NULL, data = excluded.data,
              expires_at = excluded.expires_at, updated_at = excluded.updated_at`,
@@ -9831,13 +10096,66 @@ function neonKV(connectionString) {
       }
     },
     async delete(key) {
-      await sql.query("DELETE FROM kv_store WHERE key = $1", [key]);
+      await sql.query(`DELETE FROM ${kvTable} WHERE key = $1`, [key]);
     }
   };
 }
 async function purgeExpiredNeonKV(env, now = Date.now()) {
   if (!env.NEON_DATABASE_URL) return;
   await env.DB.prepare("DELETE FROM kv_store WHERE expires_at IS NOT NULL AND expires_at < ?").bind(now).run();
+}
+var friendSchemaUrl = null;
+var friendSchemaPromise = null;
+async function ensureFriendSchema(url) {
+  if (friendSchemaUrl === url && friendSchemaPromise) return friendSchemaPromise;
+  const run = (async () => {
+    const sql = neon(url);
+    await sql.query(`CREATE SCHEMA IF NOT EXISTS ${FRIEND_SCHEMA}`);
+    const pub = await sql.query(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
+    );
+    const cur = await sql.query(
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = '${FRIEND_SCHEMA}' AND table_type = 'BASE TABLE'`
+    );
+    const have = new Set(cur.map((r) => String(r.table_name || "")));
+    for (const r of pub) {
+      const t = String(r.table_name || "");
+      if (!t || have.has(t) || !/^[a-z_][a-z0-9_]*$/.test(t)) continue;
+      try {
+        await sql.query(`CREATE TABLE IF NOT EXISTS ${FRIEND_SCHEMA}."${t}" (LIKE public."${t}" INCLUDING ALL)`);
+      } catch (e) {
+        const check = await sql.query(
+          "SELECT 1 AS ok FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2",
+          [FRIEND_SCHEMA, t]
+        );
+        if (!check.length) throw e;
+      }
+    }
+  })().catch((e) => {
+    friendSchemaUrl = null;
+    friendSchemaPromise = null;
+    throw e;
+  });
+  friendSchemaUrl = url;
+  friendSchemaPromise = run;
+  return run;
+}
+var scopedBindings = /* @__PURE__ */ new Map();
+function neonBindings(url, workspace) {
+  const key = `${workspace}:${url}`;
+  let b = scopedBindings.get(key);
+  if (!b) {
+    b = { DB: neonD1(url, workspace), UPLOADS: neonKV(url, workspace) };
+    scopedBindings.set(key, b);
+  }
+  return b;
+}
+async function withWorkspace(env, workspace) {
+  if (workspace === "owner") return env;
+  const url = env.NEON_DATABASE_URL;
+  if (!url) return null;
+  await ensureFriendSchema(url);
+  return { ...env, ...neonBindings(url, workspace) };
 }
 
 // src/shared/mediaLibrary.ts
@@ -9946,8 +10264,8 @@ function clipMetas(v) {
       idx: Number.isFinite(Number(o.idx)) ? Math.round(Number(o.idx)) : 0,
       engine: str(o.engine).slice(0, 30) || "hyperframes",
       layout: typeof o.layout === "string" ? o.layout.slice(0, 30) : null,
-      width: Number.isFinite(Number(o.width)) ? Number(o.width) : 2160,
-      height: Number.isFinite(Number(o.height)) ? Number(o.height) : 3840,
+      width: Number.isFinite(Number(o.width)) ? Number(o.width) : 1080,
+      height: Number.isFinite(Number(o.height)) ? Number(o.height) : 1920,
       durationSec: Number.isFinite(Number(o.durationSec)) ? Number(o.durationSec) : 0,
       overlayScale: o.overlayScale != null && Number.isFinite(Number(o.overlayScale)) ? Number(o.overlayScale) : null,
       broll: Number.isFinite(Number(o.broll)) ? Math.max(0, Math.round(Number(o.broll))) : 0,
@@ -12460,10 +12778,10 @@ async function hmac(secret, data) {
   const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data));
   return b64url(new Uint8Array(sig));
 }
-async function createSessionCookie(secret, secure = true) {
+async function createSessionCookie(secret, secure = true, role = "owner") {
   const exp = Math.floor(Date.now() / 1e3) + SESSION_TTL_SEC;
-  const sig = await hmac(secret, `cg1:${exp}`);
-  const value = `${exp}.${sig}`;
+  const sig = await hmac(secret, `cg2:${exp}:${role}`);
+  const value = `${exp}.${role}.${sig}`;
   const parts = [
     `${COOKIE_NAME}=${value}`,
     "Path=/",
@@ -12489,15 +12807,18 @@ function readCookie(request, name) {
   }
   return null;
 }
-async function isAuthenticated(request, secret) {
-  if (!secret) return false;
+async function sessionRole(request, secret) {
+  if (!secret) return null;
   const raw = readCookie(request, COOKIE_NAME);
-  if (!raw) return false;
-  const [expRaw, sig] = raw.split(".");
+  if (!raw) return null;
+  const parts = raw.split(".");
+  if (parts.length !== 3) return null;
+  const [expRaw, role, sig] = parts;
+  if (role !== "owner" && role !== "friend") return null;
   const exp = parseInt(expRaw, 10);
-  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1e3)) return false;
-  const expected = await hmac(secret, `cg1:${exp}`);
-  return safeEqual(sig || "", expected);
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1e3)) return null;
+  const expected = await hmac(secret, `cg2:${exp}:${role}`);
+  return await safeEqual(sig || "", expected) ? role : null;
 }
 async function checkPassword(input, expected) {
   if (!expected) return false;
@@ -12599,17 +12920,20 @@ async function deleteReleaseAssets(env, projectId) {
   } catch {
   }
 }
-async function authed(c) {
-  return isAuthenticated(c.req.raw, c.env.SESSION_SECRET);
-}
 app.use("/api/*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
   if (path === "/api/media" || path.startsWith("/api/runner/") || path.startsWith("/api/auth/") || path.startsWith("/api/cron/")) {
     await next();
     return;
   }
-  if (!await authed(c)) {
+  const role = await sessionRole(c.req.raw, c.env.SESSION_SECRET);
+  if (!role) {
     return error("Session expir\xE9e. Reconnectez-vous au studio.", 401);
+  }
+  if (role === "friend") {
+    const scoped = await withWorkspace(c.env, "friend");
+    if (!scoped) return error("L'espace ami n'est pas disponible pour le moment.", 503);
+    c.env = scoped;
   }
   await next();
 });
@@ -12625,13 +12949,14 @@ app.post("/api/auth/login", async (c) => {
   if (!c.env.STUDIO_PASSWORD || !c.env.SESSION_SECRET) {
     return error("Le studio n'est pas encore configur\xE9 (mot de passe manquant).", 503);
   }
-  const codes = [c.env.STUDIO_PASSWORD, c.env.STUDIO_FRIEND_PASSWORD].filter((v) => Boolean(v));
-  const matches = password ? await Promise.all(codes.map((expected) => checkPassword(password, expected))) : [];
-  if (!matches.some(Boolean)) {
+  const isOwner = password ? await checkPassword(password, c.env.STUDIO_PASSWORD) : false;
+  const isFriend = !isOwner && password ? await checkPassword(password, c.env.STUDIO_FRIEND_PASSWORD) : false;
+  const role = isOwner ? "owner" : isFriend ? "friend" : null;
+  if (!role) {
     await new Promise((r) => setTimeout(r, 450));
     return error("Code d'acc\xE8s incorrect.", 401);
   }
-  const cookie = await createSessionCookie(c.env.SESSION_SECRET, new URL(c.req.url).protocol === "https:");
+  const cookie = await createSessionCookie(c.env.SESSION_SECRET, new URL(c.req.url).protocol === "https:", role);
   const res = json({ ok: true });
   res.headers.set("set-cookie", cookie);
   return res;
@@ -12641,7 +12966,10 @@ app.post("/api/auth/logout", async (c) => {
   res.headers.set("set-cookie", clearSessionCookie(new URL(c.req.url).protocol === "https:"));
   return res;
 });
-app.get("/api/auth/me", async (c) => json({ authed: await authed(c), appName: c.env.APP_NAME }));
+app.get("/api/auth/me", async (c) => {
+  const role = await sessionRole(c.req.raw, c.env.SESSION_SECRET);
+  return json({ authed: role !== null, role, appName: c.env.APP_NAME });
+});
 registerBriefPdfRoutes(app);
 app.get("/api/projects", async (c) => {
   const { results } = await c.env.DB.prepare(
@@ -13090,6 +13418,87 @@ app.get("/api/clips", async (c) => {
   }));
   return json({ clips });
 });
+app.get("/api/campaigns/:id/clips", async (c) => {
+  const id = c.req.param("id");
+  const { results } = await c.env.DB.prepare(
+    `SELECT cl.*, p.title AS project_title, p.platform AS project_platform
+     FROM clips cl JOIN projects p ON p.id = cl.project_id
+     WHERE p.campaign_id = ? AND cl.video_url IS NOT NULL ORDER BY p.created_at DESC, cl.idx ASC LIMIT 200`
+  ).bind(id).all();
+  const settings = await getSettings(c.env);
+  const clips = (results || []).map((r) => ({
+    ...attachClipEdit(mapClip(r, c.env), settings),
+    projectTitle: String(r.project_title ?? ""),
+    projectPlatform: r.project_platform
+  }));
+  return json({ clips });
+});
+app.get("/api/clips/:id/options", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
+  if (!row) return error("Clip introuvable.", 404);
+  const projectRow = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?").bind(String(row.project_id ?? "")).first();
+  const settings = await getSettings(c.env);
+  const clip = attachClipEdit(mapClip(row, c.env), settings);
+  const campaignId = str(projectRow?.campaign_id).trim();
+  const projectEngine = ["hyperframes", "remotion", "ffmpeg"].includes(String(projectRow?.engine)) ? String(projectRow?.engine) : "hyperframes";
+  const projectTypo = ["display", "sans", "condensed", "editorial", "serif", "script"].includes(
+    String(projectRow?.typography)
+  ) ? String(projectRow?.typography) : null;
+  const options = {
+    brolls: [],
+    da: { current: String(clip.edit?.da || ""), suggested: null, brief: null },
+    hasCampaign: Boolean(campaignId),
+    defaults: { engine: projectEngine, typography: projectTypo, burnedSubtitles: null }
+  };
+  if (campaignId) {
+    const camp = await c.env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(campaignId).first();
+    const brief = safeJsonParse(camp?.brief, null) || {};
+    const daBrief = typeof brief.da === "string" && opuscarBySlug(brief.da) ? brief.da : null;
+    const pool = /* @__PURE__ */ new Set();
+    let manifestDa = null;
+    let sourceFile = "";
+    let burnedSubtitles = null;
+    try {
+      const rawManifest = await c.env.UPLOADS.get(`manifest/${clip.projectId}`, "text");
+      const manifest = safeJsonParse(rawManifest, null);
+      const render = manifest?.render && typeof manifest.render === "object" ? manifest.render : {};
+      const graphics = render.graphics && typeof render.graphics === "object" ? render.graphics : {};
+      if (typeof graphics.da === "string" && opuscarBySlug(graphics.da)) manifestDa = graphics.da;
+      const mixing = render.mixing && typeof render.mixing === "object" ? render.mixing : {};
+      if (Array.isArray(mixing.broll)) for (const n of mixing.broll) pool.add(String(n));
+      const byClip = Array.isArray(mixing.byClip) ? mixing.byClip : [];
+      const mine = byClip.find((e) => Number(e?.idx) === clip.idx);
+      if (mine?.sourceFile) sourceFile = String(mine.sourceFile);
+      if (typeof mine?.burnedSubtitles === "boolean") burnedSubtitles = mine.burnedSubtitles;
+    } catch {
+    }
+    const suggested = manifestDa || daBrief || pickOpuscarDa([brief.name, brief.notes, brief.style, camp?.name, brief.tags, brief.brandKit].filter(Boolean).join(" ")) || "swiss-motion";
+    options.da = { current: String(clip.edit?.da || ""), suggested, brief: daBrief || manifestDa };
+    const briefEngine = ["hyperframes", "remotion", "ffmpeg"].includes(String(brief.engine)) ? String(brief.engine) : projectEngine;
+    const briefTypo = ["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(brief.typography)) ? String(brief.typography) : projectTypo;
+    options.defaults = { engine: briefEngine, typography: briefTypo, burnedSubtitles };
+    try {
+      const mediaRoles = brief.mediaRoles && typeof brief.mediaRoles === "object" ? brief.mediaRoles : {};
+      const driveFiles = brief.driveFiles && typeof brief.driveFiles === "object" ? brief.driveFiles : {};
+      const BROLL_RE2 = /(?:^|[^a-z0-9])(b[\s_-]?rolls?|brolls?|cutaways?|inserts?|illustrations?|plans?[\s_-]*de[\s_-]*coupe)(?=$|[^a-z0-9])/i;
+      const { results } = await c.env.DB.prepare(
+        "SELECT id, name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' ORDER BY name LIMIT 600"
+      ).bind(campaignId).all();
+      options.brolls = (results || []).map((f) => ({ id: String(f.id), name: String(f.name || "") })).filter((f) => f.name && f.name !== sourceFile).map((f) => {
+        const role = mediaRoles[f.name];
+        const isPool = pool.has(f.name);
+        const isBroll = role === "broll" || !role && Object.prototype.hasOwnProperty.call(driveFiles, f.name) && BROLL_RE2.test(f.name);
+        return { ...f, excluded: role === "cta" || role === "music" || role === "logo", rank: isPool ? 0 : role === "broll" ? 1 : isBroll ? 2 : 3 };
+      }).filter((f) => !f.excluded).sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name)).slice(0, 80).map((f) => ({
+        name: f.name,
+        url: `/api/campaigns/${campaignId}/files/${encodeURIComponent(f.id)}/content`
+      }));
+    } catch {
+    }
+  }
+  return json({ options });
+});
 app.get("/api/clips/:id", async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first();
@@ -13232,12 +13641,52 @@ app.get("/api/status", async (c) => {
   };
   return json(info);
 });
+async function runnerTableWorkspace(env, table, id) {
+  if (!env.NEON_DATABASE_URL) return "owner";
+  const ownerRow = await env.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first();
+  if (ownerRow) return "owner";
+  const scoped = await withWorkspace(env, "friend");
+  if (!scoped) return "owner";
+  const friendRow = await scoped.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first();
+  return friendRow ? "friend" : "owner";
+}
+async function runnerClipJobWorkspace(env, jobId) {
+  if (!env.NEON_DATABASE_URL) return "owner";
+  const hasJob = async (e) => {
+    const row = await e.DB.prepare("SELECT value FROM settings WHERE key = ?").bind("clip_rerender_queue").first();
+    if (!row || typeof row.value !== "string") return false;
+    try {
+      const q = JSON.parse(row.value);
+      return Array.isArray(q) && q.some((j) => j && String(j.id) === jobId);
+    } catch {
+      return false;
+    }
+  };
+  if (await hasJob(env)) return "owner";
+  const scoped = await withWorkspace(env, "friend");
+  if (!scoped) return "owner";
+  return await hasJob(scoped) ? "friend" : "owner";
+}
 app.use("/api/runner/*", async (c, next) => {
   const auth = c.req.header("authorization") || "";
   const token = auth.replace(/^Bearer\s+/i, "").trim();
   const okCloud = Boolean(c.env.RUNNER_SECRET) && await safeEqual(token, c.env.RUNNER_SECRET);
   if (!token || !okCloud) {
     return error("Runner non autoris\xE9.", 401);
+  }
+  const parts = new URL(c.req.url).pathname.split("/");
+  let workspace = "owner";
+  try {
+    if (parts[3] === "projects" && parts[4]) workspace = await runnerTableWorkspace(c.env, "projects", decodeURIComponent(parts[4]));
+    else if (parts[3] === "campaigns" && parts[4]) workspace = await runnerTableWorkspace(c.env, "campaigns", decodeURIComponent(parts[4]));
+    else if (parts[3] === "clip-jobs" && parts[4]) workspace = await runnerClipJobWorkspace(c.env, decodeURIComponent(parts[4]));
+  } catch (e) {
+    console.error("runner espace de travail", e);
+  }
+  if (workspace === "friend") {
+    const scoped = await withWorkspace(c.env, "friend");
+    if (!scoped) return error("Espace ami indisponible.", 503);
+    c.env = scoped;
   }
   await next();
 });
@@ -13258,6 +13707,18 @@ app.get("/api/runner/ping", async (c) => {
   await setSetting(c.env, "cloud_runner_last_seen", String(now));
   await setSetting(c.env, "runner_last_seen", String(now));
   await setSetting(c.env, "runner_mode", "cloud");
+  try {
+    const friend = await withWorkspace(c.env, "friend");
+    if (friend) {
+      await Promise.all([
+        setSetting(friend, "cloud_runner_last_seen", String(now)),
+        setSetting(friend, "runner_last_seen", String(now)),
+        setSetting(friend, "runner_mode", "cloud")
+      ]);
+    }
+  } catch (e) {
+    console.warn("ping espace ami", e);
+  }
   const counts = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'queued' ").first();
   return json({ ok: true, now, mode: "cloud", queued: Number(counts?.n ?? 0) });
 });
@@ -13271,6 +13732,12 @@ app.post("/api/runner/sleep", async (c) => {
   }
   await setSetting(c.env, "cloud_runner_last_seen", "0").catch(() => void 0);
   await setSetting(c.env, "sandbox_boot_until", "0").catch(() => void 0);
+  try {
+    const friend = await withWorkspace(c.env, "friend");
+    if (friend) await setSetting(friend, "cloud_runner_last_seen", "0");
+  } catch (e) {
+    console.warn("sleep espace ami", e);
+  }
   const stop = stopSandbox(c.env, active).catch(() => false);
   const stopped = await Promise.race([
     stop,
@@ -13287,8 +13754,7 @@ app.post("/api/runner/sleep", async (c) => {
   }
   return json({ ok: true, stopped, chain });
 });
-app.post("/api/runner/claim", async (c) => {
-  const env = c.env;
+async function claimRunnerWork(env) {
   const now = nowMs();
   const lease = now + 30 * 60 * 1e3;
   const settings = await getSettings(env);
@@ -13331,7 +13797,7 @@ app.post("/api/runner/claim", async (c) => {
      RETURNING *`
   ).bind(lease, now, ...pausedCampaignIds).run();
   const row = res.results?.[0];
-  if (!row) return c.body(null, 204);
+  if (!row) return new Response(null, { status: 204 });
   if (String(settings.fresh_mode || "") === "github") {
     await setSetting(env, "fresh_mode", "").catch(() => void 0);
     await setSetting(env, "sandbox_boot_until", "0").catch(() => void 0);
@@ -13348,6 +13814,13 @@ app.post("/api/runner/claim", async (c) => {
       campaign
     }
   });
+}
+app.post("/api/runner/claim", async (c) => {
+  const ownerRes = await claimRunnerWork(c.env);
+  if (ownerRes.status !== 204) return ownerRes;
+  const friend = await withWorkspace(c.env, "friend");
+  if (!friend) return ownerRes;
+  return claimRunnerWork(friend);
 });
 app.post("/api/runner/clip-jobs/:jobId/progress", async (c) => {
   const jobId = c.req.param("jobId");

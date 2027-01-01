@@ -6,7 +6,7 @@
 // mot, sous-titres karaoké avec ressort sur le mot actif, motifs de marque par style.
 // Clip propre : aucun filigrane, aucune barre de progression.
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AbsoluteFill,
   continueRender,
@@ -17,7 +17,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import type { CaptionGroup, LayoutId, OverlayProps, StyleId, ThemeTokens, TitleData } from "./types";
+import type { CaptionGroup, DaLayer as DaLayerData, LayoutId, OverlayProps, StyleId, ThemeTokens, TitleData } from "./types";
 
 const FONT_STACKS: Record<string, string> = {
   display: "'Anton', Impact, sans-serif",
@@ -432,9 +432,9 @@ const Title: React.FC<{
 }> = ({ title, tokens, styleId, layout, fps, duration }) => {
   const frame = useCurrentFrame();
   const t = frame / fps;
-  // Le titre reste plus longtemps quand le style appris est dense en texte (lisibilité), sinon 3,6 s max.
-  const cap = styleId === "ref" ? 4.2 : 3.6;
-  const outStart = Math.max(1.2, Math.min(duration - 0.5, Math.min(cap, Math.max(1.9, duration * 0.34))));
+  // Le titre est un hook : il sort vers 3,8 s max (avant : il restait parfois tout le clip).
+  const cap = styleId === "ref" ? 3.8 : 3.4;
+  const outStart = Math.max(1.2, Math.min(duration - 0.5, Math.min(cap, Math.max(1.9, duration * 0.3))));
   const exit = easeOutCubic((t - outStart) / 0.4);
   if (exit >= 1 || !title.lines.length) return null;
 
@@ -706,6 +706,38 @@ const Captions: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
+// Direction artistique Lemo-Opuscar (banque Opuscar) : décor CSS/HTML animé
+// ---------------------------------------------------------------------------
+
+const DaLayer: React.FC<{ da?: DaLayerData | null; fps: number }> = ({ da, fps }) => {
+  const frame = useCurrentFrame();
+  const t = frame / fps;
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const els = root.querySelectorAll<HTMLElement>("[data-in]");
+    els.forEach((el) => {
+      const at = Number(el.getAttribute("data-in")) || 0;
+      el.style.setProperty("--e", easeOutCubic((t - at) / 0.5).toFixed(3));
+    });
+  }, [t, da?.slug, da?.html]);
+  if (!da || !da.html) return null;
+  // L'étalonnage (#bgvideo) est posé directement sur la vidéo de base dans ClipFull.
+  const css = String(da.css || "").replace(/#bgvideo\s*\{[^}]*\}/g, "");
+  return (
+    <>
+      <style>{css}</style>
+      <div
+        ref={ref}
+        style={{ position: "absolute", inset: 0, zIndex: 7, pointerEvents: "none", overflow: "hidden" }}
+        dangerouslySetInnerHTML={{ __html: da.html }}
+      />
+    </>
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Composition complète
 // ---------------------------------------------------------------------------
 
@@ -753,6 +785,7 @@ export const ClipOverlay: React.FC<OverlayProps> = (props) => {
           background: `linear-gradient(180deg, rgba(0,0,0,${tokens.shadeTop}) 0%, rgba(0,0,0,0) 26%, rgba(0,0,0,0) 56%, rgba(0,0,0,${tokens.shadeBottom}) 100%)`,
         }}
       />
+      <DaLayer da={props.da} fps={fps} />
       <StyleAccents styleId={styleId} tokens={tokens} fps={fps} layout={layout} />
       {showTitle ? (
         <Title

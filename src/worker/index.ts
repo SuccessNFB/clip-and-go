@@ -10,12 +10,14 @@ import type {
   CampaignBrief,
   CampaignStatus,
   Clip,
+  ClipMontageOptions,
   ClipScores,
   ClipWithProject,
   EngineId,
   PlatformId,
   Project,
   ProjectOptions,
+  TypographyId,
   AgentStreamEvent,
   StatusInfo,
   StyleId,
@@ -48,8 +50,10 @@ import {
   updateClipJobProgress,
 } from "./clipEdits";
 import type { Bindings, Row } from "./env";
-import { withNeon } from "./neon";
+import { withNeon, withWorkspace, type Workspace } from "./neon";
 import { createCampaignGeneration, parseGenerateOverrides, registerCampaignRoutes } from "./campaigns";
+import { pickOpuscarDa } from "./opuscar";
+import { opuscarBySlug } from "../shared/opuscar";
 import { proxiedMediaUrl, registerMediaRoutes } from "./media";
 import { capitalizeCopy } from "../lib/copyText";
 import { activeSandboxName, restartInFreshSandbox, stopSandbox, triggerRunner } from "./sandboxRunner";
@@ -79,7 +83,8 @@ import {
   checkPassword,
   clearSessionCookie,
   createSessionCookie,
-  isAuthenticated,
+  sessionRole,
+  type SessionRole,
 } from "./auth";
 import {
   clamp,
@@ -210,10 +215,6 @@ async function deleteReleaseAssets(env: Bindings, projectId: string): Promise<vo
 // Auth helpers
 // ---------------------------------------------------------------------------
 
-async function authed(c: { req: { raw: Request }; env: Bindings }): Promise<boolean> {
-  return isAuthenticated(c.req.raw, c.env.SESSION_SECRET);
-}
-
 app.use("/api/*", async (c, next) => {
   const path = new URL(c.req.url).pathname;
   if (
@@ -225,8 +226,15 @@ app.use("/api/*", async (c, next) => {
     await next();
     return;
   }
-  if (!(await authed(c))) {
+  const role = await sessionRole(c.req.raw, c.env.SESSION_SECRET);
+  if (!role) {
     return error("Session expirée. Reconnectez-vous au studio.", 401);
+  }
+  // Espace ami : toutes les requêtes de la session lisent et écrivent dans son schéma isolé.
+  if (role === "friend") {
+    const scoped = await withWorkspace(c.env, "friend");
+    if (!scoped) return error("L'espace ami n'est pas disponible pour le moment.", 503);
+    c.env = scoped;
   }
   await next();
 });
@@ -250,14 +258,15 @@ app.post("/api/auth/login", async (c) => {
   if (!c.env.STUDIO_PASSWORD || !c.env.SESSION_SECRET) {
     return error("Le studio n'est pas encore configuré (mot de passe manquant).", 503);
   }
-  // Code principal ou second code (ami) : les deux ouvrent le même studio.
-  const codes = [c.env.STUDIO_PASSWORD, c.env.STUDIO_FRIEND_PASSWORD].filter((v): v is string => Boolean(v));
-  const matches = password ? await Promise.all(codes.map((expected) => checkPassword(password, expected))) : [];
-  if (!matches.some(Boolean)) {
+  // Code principal = propriétaire (tout le studio) ; second code = ami (espace séparé et isolé).
+  const isOwner = password ? await checkPassword(password, c.env.STUDIO_PASSWORD) : false;
+  const isFriend = !isOwner && password ? await checkPassword(password, c.env.STUDIO_FRIEND_PASSWORD) : false;
+  const role: SessionRole | null = isOwner ? "owner" : isFriend ? "friend" : null;
+  if (!role) {
     await new Promise((r) => setTimeout(r, 450));
     return error("Code d'accès incorrect.", 401);
   }
-  const cookie = await createSessionCookie(c.env.SESSION_SECRET, new URL(c.req.url).protocol === "https:");
+  const cookie = await createSessionCookie(c.env.SESSION_SECRET, new URL(c.req.url).protocol === "https:", role);
   const res = json({ ok: true });
   res.headers.set("set-cookie", cookie);
   return res;
@@ -269,7 +278,10 @@ app.post("/api/auth/logout", async (c) => {
   return res;
 });
 
-app.get("/api/auth/me", async (c) => json({ authed: await authed(c), appName: c.env.APP_NAME }));
+app.get("/api/auth/me", async (c) => {
+  const role = await sessionRole(c.req.raw, c.env.SESSION_SECRET);
+  return json({ authed: role !== null, role, appName: c.env.APP_NAME });
+});
 
 // Extraction du texte des briefs PDF (envoi par morceaux, lecture pdf.js côté serveur).
 registerBriefPdfRoutes(app);
@@ -782,6 +794,121 @@ app.get("/api/clips", async (c) => {
   return json({ clips });
 });
 
+// Clips prêts d'une campagne, toutes générations confondues (affichés sur la page projet).
+app.get("/api/campaigns/:id/clips", async (c) => {
+  const id = c.req.param("id");
+  const { results } = await c.env.DB.prepare(
+    `SELECT cl.*, p.title AS project_title, p.platform AS project_platform
+     FROM clips cl JOIN projects p ON p.id = cl.project_id
+     WHERE p.campaign_id = ? AND cl.video_url IS NOT NULL ORDER BY p.created_at DESC, cl.idx ASC LIMIT 200`,
+  )
+    .bind(id)
+    .all<Row>();
+  const settings = await getSettings(c.env);
+  const clips: ClipWithProject[] = (results || []).map((r) => ({
+    ...attachClipEdit(mapClip(r, c.env), settings),
+    projectTitle: String(r.project_title ?? ""),
+    projectPlatform: r.project_platform as PlatformId,
+  }));
+  return json({ clips });
+});
+
+// Options de montage d'un clip : B-rolls du projet (aperçus lisibles) + DA Opuscar suggérée.
+app.get("/api/clips/:id/options", async (c) => {
+  const id = c.req.param("id");
+  const row = await c.env.DB.prepare("SELECT * FROM clips WHERE id = ?").bind(id).first<Row>();
+  if (!row) return error("Clip introuvable.", 404);
+  const projectRow = await c.env.DB.prepare("SELECT * FROM projects WHERE id = ?")
+    .bind(String(row.project_id ?? ""))
+    .first<Row>();
+  const settings = await getSettings(c.env);
+  const clip = attachClipEdit(mapClip(row, c.env), settings);
+  const campaignId = str(projectRow?.campaign_id).trim();
+  const projectEngine: EngineId = (["hyperframes", "remotion", "ffmpeg"] as string[]).includes(String(projectRow?.engine))
+    ? (String(projectRow?.engine) as EngineId)
+    : "hyperframes";
+  const projectTypo: TypographyId | null = (["display", "sans", "condensed", "editorial", "serif", "script"] as string[]).includes(
+    String(projectRow?.typography),
+  )
+    ? (String(projectRow?.typography) as TypographyId)
+    : null;
+  const options: ClipMontageOptions = {
+    brolls: [],
+    da: { current: String(clip.edit?.da || ""), suggested: null, brief: null },
+    hasCampaign: Boolean(campaignId),
+    defaults: { engine: projectEngine, typography: projectTypo, burnedSubtitles: null },
+  };
+  if (campaignId) {
+    const camp = await c.env.DB.prepare("SELECT * FROM campaigns WHERE id = ?").bind(campaignId).first<Row>();
+    const brief = safeJsonParse<Record<string, unknown> | null>(camp?.brief, null) || {};
+    const daBrief = typeof brief.da === "string" && opuscarBySlug(brief.da) ? brief.da : null;
+    // Manifeste : DA réellement rendue (source unique), pool B-roll et rush source du clip.
+    const pool = new Set<string>();
+    let manifestDa: string | null = null;
+    let sourceFile = "";
+    let burnedSubtitles: boolean | null = null;
+    try {
+      const rawManifest = await c.env.UPLOADS.get(`manifest/${clip.projectId}`, "text");
+      const manifest = safeJsonParse<Record<string, unknown> | null>(rawManifest, null);
+      const render = (manifest?.render && typeof manifest.render === "object" ? manifest.render : {}) as Record<string, unknown>;
+      const graphics = (render.graphics && typeof render.graphics === "object" ? render.graphics : {}) as Record<string, unknown>;
+      if (typeof graphics.da === "string" && opuscarBySlug(graphics.da)) manifestDa = graphics.da;
+      const mixing = (render.mixing && typeof render.mixing === "object" ? render.mixing : {}) as Record<string, unknown>;
+      if (Array.isArray(mixing.broll)) for (const n of mixing.broll as unknown[]) pool.add(String(n));
+      const byClip = Array.isArray(mixing.byClip) ? (mixing.byClip as Record<string, unknown>[]) : [];
+      const mine = byClip.find((e) => Number(e?.idx) === clip.idx);
+      if (mine?.sourceFile) sourceFile = String(mine.sourceFile);
+      if (typeof mine?.burnedSubtitles === "boolean") burnedSubtitles = mine.burnedSubtitles;
+    } catch {
+      // Manifeste absent ou illisible : on continue avec le brief seul.
+    }
+    const suggested =
+      manifestDa ||
+      daBrief ||
+      pickOpuscarDa([brief.name, brief.notes, brief.style, camp?.name, brief.tags, brief.brandKit].filter(Boolean).join(" ")) ||
+      "swiss-motion";
+    options.da = { current: String(clip.edit?.da || ""), suggested, brief: daBrief || manifestDa };
+    const briefEngine = (["hyperframes", "remotion", "ffmpeg"] as string[]).includes(String(brief.engine))
+      ? (String(brief.engine) as EngineId)
+      : projectEngine;
+    const briefTypo = (["display", "sans", "condensed", "editorial", "serif", "script"] as string[]).includes(String(brief.typography))
+      ? (String(brief.typography) as TypographyId)
+      : projectTypo;
+    options.defaults = { engine: briefEngine, typography: briefTypo, burnedSubtitles };
+    try {
+      const mediaRoles = brief.mediaRoles && typeof brief.mediaRoles === "object" ? (brief.mediaRoles as Record<string, string>) : {};
+      const driveFiles = brief.driveFiles && typeof brief.driveFiles === "object" ? (brief.driveFiles as Record<string, unknown>) : {};
+      const BROLL_RE =
+        /(?:^|[^a-z0-9])(b[\s_-]?rolls?|brolls?|cutaways?|inserts?|illustrations?|plans?[\s_-]*de[\s_-]*coupe)(?=$|[^a-z0-9])/i;
+      const { results } = await c.env.DB.prepare(
+        "SELECT id, name FROM campaign_files WHERE campaign_id = ? AND folder = 'raw' AND kind = 'video' AND status = 'ready' ORDER BY name LIMIT 600",
+      )
+        .bind(campaignId)
+        .all<Row>();
+      // Toute vidéo du projet peut servir de B-roll : pool et rôles B-roll d'abord, puis le reste.
+      options.brolls = (results || [])
+        .map((f) => ({ id: String(f.id), name: String(f.name || "") }))
+        .filter((f) => f.name && f.name !== sourceFile)
+        .map((f) => {
+          const role = mediaRoles[f.name];
+          const isPool = pool.has(f.name);
+          const isBroll = role === "broll" || (!role && Object.prototype.hasOwnProperty.call(driveFiles, f.name) && BROLL_RE.test(f.name));
+          return { ...f, excluded: role === "cta" || role === "music" || role === "logo", rank: isPool ? 0 : role === "broll" ? 1 : isBroll ? 2 : 3 };
+        })
+        .filter((f) => !f.excluded)
+        .sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name))
+        .slice(0, 80)
+        .map((f) => ({
+          name: f.name,
+          url: `/api/campaigns/${campaignId}/files/${encodeURIComponent(f.id)}/content`,
+        }));
+    } catch {
+      // Pool illisible : la fiche clip reste utilisable avec le montage automatique.
+    }
+  }
+  return json({ options });
+});
+
 // Fiche d'un clip (rafraîchie pendant un re-rendu lancé par Clipio).
 app.get("/api/clips/:id", async (c) => {
   const id = c.req.param("id");
@@ -953,12 +1080,57 @@ app.get("/api/status", async (c) => {
 // Runner interne (Bearer RUNNER_SECRET) — moteur cloud : sandbox Vercel
 // ---------------------------------------------------------------------------
 
+/** Espace qui possède une ligne de la table indiquée (propriétaire d'abord, puis ami). */
+async function runnerTableWorkspace(env: Bindings, table: "projects" | "campaigns", id: string): Promise<Workspace> {
+  if (!env.NEON_DATABASE_URL) return "owner";
+  const ownerRow = await env.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first<Row>();
+  if (ownerRow) return "owner";
+  const scoped = await withWorkspace(env, "friend");
+  if (!scoped) return "owner";
+  const friendRow = await scoped.DB.prepare(`SELECT id FROM ${table} WHERE id = ?`).bind(id).first<Row>();
+  return friendRow ? "friend" : "owner";
+}
+
+/** Espace qui possède une tâche de retouche de clip (file rangée dans les réglages). */
+async function runnerClipJobWorkspace(env: Bindings, jobId: string): Promise<Workspace> {
+  if (!env.NEON_DATABASE_URL) return "owner";
+  const hasJob = async (e: Bindings): Promise<boolean> => {
+    const row = await e.DB.prepare("SELECT value FROM settings WHERE key = ?").bind("clip_rerender_queue").first<Row>();
+    if (!row || typeof row.value !== "string") return false;
+    try {
+      const q = JSON.parse(row.value) as { id?: string }[];
+      return Array.isArray(q) && q.some((j) => j && String(j.id) === jobId);
+    } catch {
+      return false;
+    }
+  };
+  if (await hasJob(env)) return "owner";
+  const scoped = await withWorkspace(env, "friend");
+  if (!scoped) return "owner";
+  return (await hasJob(scoped)) ? "friend" : "owner";
+}
+
 app.use("/api/runner/*", async (c, next) => {
   const auth = c.req.header("authorization") || "";
   const token = auth.replace(/^Bearer\s+/i, "").trim();
   const okCloud = Boolean(c.env.RUNNER_SECRET) && (await safeEqual(token, c.env.RUNNER_SECRET as string));
   if (!token || !okCloud) {
     return error("Runner non autorisé.", 401);
+  }
+  // Le runner ne porte pas de session : l'espace se déduit de l'identifiant visé (projet, campagne, tâche).
+  const parts = new URL(c.req.url).pathname.split("/");
+  let workspace: Workspace = "owner";
+  try {
+    if (parts[3] === "projects" && parts[4]) workspace = await runnerTableWorkspace(c.env, "projects", decodeURIComponent(parts[4]));
+    else if (parts[3] === "campaigns" && parts[4]) workspace = await runnerTableWorkspace(c.env, "campaigns", decodeURIComponent(parts[4]));
+    else if (parts[3] === "clip-jobs" && parts[4]) workspace = await runnerClipJobWorkspace(c.env, decodeURIComponent(parts[4]));
+  } catch (e) {
+    console.error("runner espace de travail", e);
+  }
+  if (workspace === "friend") {
+    const scoped = await withWorkspace(c.env, "friend");
+    if (!scoped) return error("Espace ami indisponible.", 503);
+    c.env = scoped;
   }
   await next();
 });
@@ -988,6 +1160,19 @@ app.get("/api/runner/ping", async (c) => {
   await setSetting(c.env, "cloud_runner_last_seen", String(now));
   await setSetting(c.env, "runner_last_seen", String(now));
   await setSetting(c.env, "runner_mode", "cloud");
+  // Même heartbeat dans l'espace ami : le moteur de rendu est partagé par les deux espaces.
+  try {
+    const friend = await withWorkspace(c.env, "friend");
+    if (friend) {
+      await Promise.all([
+        setSetting(friend, "cloud_runner_last_seen", String(now)),
+        setSetting(friend, "runner_last_seen", String(now)),
+        setSetting(friend, "runner_mode", "cloud"),
+      ]);
+    }
+  } catch (e) {
+    console.warn("ping espace ami", e);
+  }
   const counts = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'queued' ").first<{ n: number }>();
   return json({ ok: true, now, mode: "cloud", queued: Number(counts?.n ?? 0) });
 });
@@ -1006,6 +1191,12 @@ app.post("/api/runner/sleep", async (c) => {
   }
   await setSetting(c.env, "cloud_runner_last_seen", "0").catch(() => undefined);
   await setSetting(c.env, "sandbox_boot_until", "0").catch(() => undefined);
+  try {
+    const friend = await withWorkspace(c.env, "friend");
+    if (friend) await setSetting(friend, "cloud_runner_last_seen", "0");
+  } catch (e) {
+    console.warn("sleep espace ami", e);
+  }
   const stop = stopSandbox(c.env, active).catch(() => false);
   // L'arrêt (snapshot) prend environ 5 à 10 s : on attend la fin pour ne pas geler la fonction
   // avant que la sandbox soit réellement arrêtée. Le worker patiente 75 s de son côté.
@@ -1026,8 +1217,8 @@ app.post("/api/runner/sleep", async (c) => {
   return json({ ok: true, stopped, chain });
 });
 
-app.post("/api/runner/claim", async (c) => {
-  const env = c.env;
+/** Réclame un projet (ou une retouche de clip) dans l'espace donné ; 204 si rien à faire. */
+async function claimRunnerWork(env: Bindings): Promise<Response> {
   const now = nowMs();
   const lease = now + 30 * 60 * 1000;
   // Projets bloqués (runner mort) : remis en file, ou en erreur après 3 interruptions.
@@ -1083,7 +1274,7 @@ app.post("/api/runner/claim", async (c) => {
     .bind(lease, now, ...pausedCampaignIds)
     .run();
   const row = (res as unknown as { results?: Row[] }).results?.[0];
-  if (!row) return c.body(null, 204);
+  if (!row) return new Response(null, { status: 204 });
   // Un run cloud a repris le travail : la relance anti-robot GitHub est terminée, on efface
   // l'état de grâce pour qu'il ne reste pas actif après ce projet.
   if (String(settings.fresh_mode || "") === "github") {
@@ -1104,6 +1295,15 @@ app.post("/api/runner/claim", async (c) => {
       campaign,
     },
   });
+}
+
+app.post("/api/runner/claim", async (c) => {
+  // Priorité au propriétaire ; si sa file est vide, on sert l'espace ami.
+  const ownerRes = await claimRunnerWork(c.env);
+  if (ownerRes.status !== 204) return ownerRes;
+  const friend = await withWorkspace(c.env, "friend");
+  if (!friend) return ownerRes;
+  return claimRunnerWork(friend);
 });
 
 // Retouche d'un clip (musique, CTA, B-roll, silences) : progression, succès et échec ciblés.

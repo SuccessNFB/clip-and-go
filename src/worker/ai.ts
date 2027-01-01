@@ -820,7 +820,9 @@ function cleanPurpose(raw: string, maxLen: number): string {
     if (cleanTok) words.push(cleanTok);
     if (boundary || words.length >= 7) break;
   }
-  while (words.length > 2 && PURPOSE_TAIL_WORDS.has(words[words.length - 1].toLowerCase())) words.pop();
+  // « le », « la », « les », « de »… en fin de groupe : on retire le mot outil même s'il ne reste
+  // que deux mots (« faire le » → « faire »), puis le contrôle final rejette le groupe trop court.
+  while (words.length >= 2 && PURPOSE_TAIL_WORDS.has(words[words.length - 1].toLowerCase())) words.pop();
   let out = "";
   for (const w of words) {
     const next = out ? `${out} ${w}` : w;

@@ -917,11 +917,11 @@ try {
     const env = makeEnv(state);
     // Cookie de session signé (HMAC-SHA256) pour passer l'auth du studio.
     const exp = Math.floor(Date.now() / 1000) + 3600;
-    const sig = crypto.createHmac("sha256", "test-session").update(`cg1:${exp}`).digest("base64url");
+    const sig = crypto.createHmac("sha256", "test-session").update(`cg2:${exp}:owner`).digest("base64url");
     const res = await worker.fetch(
       new Request("https://example.test/api/projects/p2/retry", {
         method: "POST",
-        headers: { "content-type": "application/json", cookie: `cg_session=${exp}.${sig}` },
+        headers: { "content-type": "application/json", cookie: `cg_session=${exp}.owner.${sig}` },
         body: "{}",
       }),
       env,
@@ -962,11 +962,11 @@ try {
     installStub(state);
     const env = makeEnv(state);
     const exp = Math.floor(Date.now() / 1000) + 3600;
-    const sig = crypto.createHmac("sha256", "test-session").update(`cg1:${exp}`).digest("base64url");
+    const sig = crypto.createHmac("sha256", "test-session").update(`cg2:${exp}:owner`).digest("base64url");
     const res = await worker.fetch(
       new Request("https://example.test/api/campaigns/c1/pause", {
         method: "POST",
-        headers: { "content-type": "application/json", cookie: `cg_session=${exp}.${sig}` },
+        headers: { "content-type": "application/json", cookie: `cg_session=${exp}.owner.${sig}` },
         body: JSON.stringify({ paused: false }),
       }),
       env,
@@ -1146,6 +1146,45 @@ try {
     );
     assert.equal(auth.status, 200);
     assert.equal(state.created, 1);
+  });
+
+  await check("auth : rôles propriétaire / ami séparés dans le cookie signé", async () => {
+    const env = { ...makeEnv(makeState()), STUDIO_PASSWORD: "code-proprio", STUDIO_FRIEND_PASSWORD: "code-ami" };
+    const login = async (password) => {
+      const res = await worker.fetch(
+        new Request("https://example.test/api/auth/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ password }),
+        }),
+        env,
+        { waitUntil() {} },
+      );
+      return { status: res.status, cookie: (res.headers.get("set-cookie") || "").split(";")[0] };
+    };
+    const owner = await login("code-proprio");
+    const friend = await login("code-ami");
+    assert.equal(owner.status, 200);
+    assert.equal(friend.status, 200);
+    assert.match(owner.cookie, /^cg_session=\d+\.owner\./);
+    assert.match(friend.cookie, /^cg_session=\d+\.friend\./);
+    const me = async (cookie) => {
+      const res = await worker.fetch(
+        new Request("https://example.test/api/auth/me", { headers: { cookie } }),
+        env,
+        { waitUntil() {} },
+      );
+      return res.json();
+    };
+    assert.equal((await me(owner.cookie)).role, "owner");
+    assert.equal((await me(friend.cookie)).role, "friend");
+    // Rôle altéré (friend → owner) : signature invalide, session refusée.
+    assert.equal((await me(friend.cookie.replace(".friend.", ".owner."))).authed, false);
+    // Ancien cookie cg1 : refusé (reconnexion nécessaire).
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const oldSig = crypto.createHmac("sha256", "test-session").update(`cg1:${exp}`).digest("base64url");
+    assert.equal((await me(`cg_session=${exp}.${oldSig}`)).authed, false);
+    assert.equal((await login("mauvais-code")).status, 401);
   });
 } finally {
   delete globalThis.__sbStub;

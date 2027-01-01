@@ -155,7 +155,7 @@ Variables d'environnement de production :
 | --- | --- |
 | `NEON_DATABASE_URL` | Connexion PostgreSQL Neon (projets, campagnes, fichiers) |
 | `STUDIO_PASSWORD` | Code d'accès principal du studio |
-| `STUDIO_FRIEND_PASSWORD` | Second code d'accès facultatif (ami) : même studio, code séparé |
+| `STUDIO_FRIEND_PASSWORD` | Second code d'accès facultatif (ami) : espace séparé et isolé (schéma Neon `ami`, aucune donnée du propriétaire) |
 | `SESSION_SECRET` | Signature du cookie de session |
 | `RUNNER_SECRET` | Authentification du runner vers `/api/runner/*` |
 | `GITHUB_DISPATCH_TOKEN` | Jeton GitHub (lecture dépôt public + publication des Releases) |

@@ -30,6 +30,13 @@ import {
   buildCaptionGroups,
   mergeCaptionWords,
   buildCompositionHtml,
+  buildUtterances,
+  buildTitleData,
+  applyEnergy,
+  ENERGY,
+  buildAss,
+  resolveCaptionsEnabled,
+  looksLikeSubtitleLine,
   hyperframesRenderArgs,
   prepareBaseClip,
   joinCtaToBase,
@@ -74,6 +81,7 @@ await build({
     opuscar: path.resolve("src/worker/opuscar.ts"),
     viral: path.resolve("src/shared/viralEvidence.ts"),
     campaigns: path.resolve("src/worker/campaigns.ts"),
+    edits: path.resolve("src/worker/clipEditRules.ts"),
   },
   outdir: dir,
   bundle: true,
@@ -91,6 +99,7 @@ const HUM = await mod("humanizer");
 const OPUS = await mod("opuscar");
 const VIRAL = await mod("viral");
 const CAMP = await mod("campaigns");
+const CLIPEDITS = await mod("edits");
 
 const WORK = path.join(dir, "work");
 await (await import("node:fs/promises")).mkdir(WORK, { recursive: true });
@@ -843,8 +852,8 @@ await check("pipeline.mjs : checkpoint, payload, méta et sélection des assets 
   assert.equal(metas[0].engine, "hyperframes");
   const fallbackMeta = buildClipMetaEntries([{ idx: 1 }]);
   assert.equal(fallbackMeta[0].engine, "hyperframes");
-  assert.equal(fallbackMeta[0].width, 2160);
-  assert.equal(fallbackMeta[0].height, 3840);
+  assert.equal(fallbackMeta[0].width, 1080);
+  assert.equal(fallbackMeta[0].height, 1920);
   const fastFallback = buildClipMetaEntries([{ idx: 2 }], { defaultWidth: 1080, defaultHeight: 1920 });
   assert.equal(fastFallback[0].width, 1080);
 
@@ -935,9 +944,9 @@ await check("HyperFrames full boost : 4K natif, qualité livraison et frames PNG
   if (prevFmt !== undefined) process.env.HYPERFRAMES_FRAME_FORMAT = prevFmt;
 });
 
-await check("repli sandbox : HyperFrames 4K et navigateur préparés aussi hors GitHub Actions", async () => {
+await check("repli sandbox : HyperFrames HD et navigateur préparés aussi hors GitHub Actions", async () => {
   const src = await readFile("src/worker/sandboxRunner.ts", "utf8");
-  assert.ok(src.includes('REMOTION_SCALE: "2"'), "4K actif dans la sandbox");
+  assert.ok(src.includes('REMOTION_SCALE: "1"'), "1080×1920 actif dans la sandbox");
   assert.ok(src.includes('HYPERFRAMES_QUALITY: "delivery"'), "qualité livraison dans la sandbox");
   assert.ok(src.includes("hyperframes browser ensure"), "navigateur HyperFrames préparé");
 });
@@ -996,6 +1005,155 @@ await check("Lemo-Opuscar : 99 DA, 15 catégories, sélection par marque et couc
   assert.ok(withDa.includes('"decorFactor":'));
   for (const marker of ["hookIn", "captions", "title"]) assert.ok(without.includes(marker) === withDa.includes(marker), `réglage ${marker} inchangé`);
   assert.ok(withDa.length > without.length + 800, "la DA enrichit la composition sans l'amputer");
+});
+
+await check("transcript : élisions recollées dans les phrases (plus de « C l'habitude »)", () => {
+  const utt = buildUtterances([
+    { w: "C", s: 0, e: 0.1 },
+    { w: "l'", s: 0.1, e: 0.2 },
+    { w: "habitude", s: 0.2, e: 0.4 },
+    { w: "que", s: 0.4, e: 0.5 },
+    { w: "j'", s: 0.5, e: 0.6 },
+    { w: "ai", s: 0.6, e: 0.7 },
+    { w: "!", s: 0.7, e: 0.8 },
+  ]);
+  assert.equal(utt[0].text, "C l'habitude que j'ai!");
+});
+
+await check("B-roll choisi à la main : posé sans mot-clé, tôt dans le clip", () => {
+  const files = [
+    { path: "/b/a.mp4", name: "hotel-luxe-rire.mp4", meta: { duration: 8 } },
+    { path: "/b/b.mp4", name: "avant-2-2.mp4", meta: { duration: 6 } },
+  ];
+  const wins = buildBrollWindows(30, 0, files, { manual: true, maxBrollLen: 4.2 });
+  assert.equal(wins.length, 2);
+  assert.equal(wins[0].name, "hotel-luxe-rire.mp4");
+  assert.equal(wins[1].name, "avant-2-2.mp4");
+  assert.ok(wins[0].at <= 5.5, "le B-roll choisi arrive tôt");
+  assert.ok(wins.every((w) => w.len >= 2.4));
+  assert.equal(wins[0].reason, "choix manuel");
+});
+
+await check("titre : sortie à 3,8 s max, taille réduite et punch-in sur les coupes", () => {
+  const td = buildTitleData("Comment réussir à valoir plus de 10 000 euros");
+  assert.ok(td.fontSize <= 92, `titre plus petit (${td.fontSize}px)`);
+  const tok = resolveReferenceTokens(null, null, null);
+  const html = buildCompositionHtml({
+    duration: 24,
+    hook: "Titre test",
+    groups: [],
+    options: {},
+    styleId: "neon",
+    layout: "cover",
+    tokens: tok,
+    contentDuration: 22,
+    punchAt: [4.5],
+  });
+  const m = /"titleOut":([\d.]+)/.exec(html);
+  assert.ok(m && Number(m[1]) <= 3.8 && Number(m[1]) >= 1.2, "sortie du titre entre 1,2 et 3,8 s");
+  assert.ok(html.includes('titleWrap.style.display = "none"'), "le titre disparaît après sa sortie");
+  assert.ok(html.includes('"punchAt":[4.5]'), "punch-in sur la coupe B-roll");
+});
+
+await check("retouche clip : B-roll choisi, DA Opuscar et variante de montage", () => {
+  const norm = CLIPEDITS.normalizeClipEditInput({ brollPick: ["hotel-luxe-rire.mp4"], da: "swiss-motion", lookShift: "next" });
+  assert.ok(norm.input && !norm.error);
+  assert.ok(CLIPEDITS.normalizeClipEditInput({ da: "style-inconnu" }).error);
+  assert.ok(CLIPEDITS.normalizeClipEditInput({ brollPick: ["a", "b", "c", "d"] }).error);
+  let st = CLIPEDITS.mergeClipEdits(null, norm.input, 1000);
+  assert.deepEqual(st.brollPick, ["hotel-luxe-rire.mp4"]);
+  assert.equal(st.da, "swiss-motion");
+  assert.equal(st.lookShift, 1);
+  assert.equal(st.brollShift, 0);
+  st = CLIPEDITS.mergeClipEdits(st, { brollPick: null, da: "auto", lookShift: "original" }, 2000);
+  assert.equal(st.brollPick, undefined);
+  assert.equal(st.da, undefined);
+  assert.equal(st.lookShift, 0);
+  assert.equal(CLIPEDITS.describeClipEdit(norm.input), "B-roll choisi, habillage Opuscar changé, variante de montage changée");
+});
+
+await check("sous-titres : jamais de doublon si la vidéo source en a déjà (auto / oui / non)", () => {
+  assert.equal(resolveCaptionsEnabled("auto", true, true), false, "auto + sous-titres déjà incrustés → retirés");
+  assert.equal(resolveCaptionsEnabled("auto", true, false), true, "auto + aucun sous-titre → ajoutés");
+  assert.equal(resolveCaptionsEnabled("auto", true, null), true, "auto + détection indisponible → réglage du projet");
+  assert.equal(resolveCaptionsEnabled("auto", false, false), false, "réglage projet « sans sous-titres » respecté");
+  assert.equal(resolveCaptionsEnabled("on", true, true), true, "« on » force les sous-titres");
+  assert.equal(resolveCaptionsEnabled("off", true, false), false, "« off » les retire");
+  assert.ok(looksLikeSubtitleLine("Alors voilà ce que personne ne te dit\n"), "ligne de sous-titres reconnue");
+  assert.ok(!looksLikeSubtitleLine("42 %\n"), "chiffres seuls ignorés");
+  assert.ok(!looksLikeSubtitleLine(""), "texte vide ignoré");
+});
+
+await check("énergie du montage : calme / normale / punchy pilotent zoom, punch-in et tailles", () => {
+  const base = resolveReferenceTokens(null, null, null);
+  const calm = applyEnergy(base, "calm");
+  const std = applyEnergy(base, "standard");
+  const punchy = applyEnergy(base, "punchy");
+  assert.ok(calm.capScale < std.capScale && std.capScale < punchy.capScale, "taille des sous-titres croissante");
+  assert.ok(calm.titleScale < std.titleScale && std.titleScale < punchy.titleScale, "taille du titre croissante");
+  assert.ok(ENERGY.calm.punch < ENERGY.standard.punch && ENERGY.standard.punch < ENERGY.punchy.punch);
+  assert.ok(ENERGY.calm.zoom < ENERGY.standard.zoom && ENERGY.standard.zoom < ENERGY.punchy.zoom);
+  assert.equal(base.capScale, resolveReferenceTokens(null, null, null).capScale, "tokens d'origine intacts");
+  const html = buildCompositionHtml({
+    duration: 20,
+    hook: "Titre test",
+    groups: [],
+    options: {},
+    styleId: "neon",
+    layout: "cover",
+    tokens: punchy,
+    contentDuration: 18,
+    punchAt: [4],
+    punchAmp: ENERGY.punchy.punch,
+    introZoom: ENERGY.punchy.zoom,
+  });
+  assert.ok(html.includes('"punchAmp":0.115'), "punch-in punchy dans la composition");
+  assert.ok(html.includes('"introZoom":0.105'), "zoom d'entrée punchy dans la composition");
+});
+
+await check("refaire le montage : moteur, sous-titres, typographie et énergie par clip", () => {
+  const norm = CLIPEDITS.normalizeClipEditInput({
+    engine: "remotion",
+    captions: "off",
+    typography: "editorial",
+    energy: "punchy",
+  });
+  assert.ok(norm.input && !norm.error, norm.error);
+  assert.ok(CLIPEDITS.normalizeClipEditInput({ engine: "moteur-x" }).error);
+  assert.ok(CLIPEDITS.normalizeClipEditInput({ typography: "comic-sans" }).error);
+  assert.ok(CLIPEDITS.normalizeClipEditInput({ captions: "peut-etre" }).error);
+  assert.ok(CLIPEDITS.normalizeClipEditInput({ energy: "extreme" }).error);
+  let st = CLIPEDITS.mergeClipEdits(null, norm.input, 1000);
+  assert.equal(st.engine, "remotion");
+  assert.equal(st.captions, "off");
+  assert.equal(st.typography, "editorial");
+  assert.equal(st.energy, "punchy");
+  st = CLIPEDITS.mergeClipEdits(st, { engine: "auto", captions: "auto", typography: "auto", energy: "auto" }, 2000);
+  assert.equal(st.engine, undefined);
+  assert.equal(st.captions, undefined);
+  assert.equal(st.typography, undefined);
+  assert.equal(st.energy, undefined);
+  assert.equal(CLIPEDITS.clipEditActive(st), false, "réglages auto = montage d'origine");
+  const reset = CLIPEDITS.mergeClipEdits({ engine: "ffmpeg", captions: "on" }, { reset: true }, 3000);
+  assert.equal(reset.engine, undefined);
+  assert.equal(reset.captions, undefined);
+});
+
+await check("FFmpeg/ASS : l'énergie et la typographie du clip s'appliquent (police, graisse, tailles)", () => {
+  const groups = [{ start: 0.2, end: 1.8, words: [{ s: 0.2, e: 0.5, t: "bonjour" }] }];
+  const base = resolveReferenceTokens(null, null, "editorial");
+  const calm = buildAss({ duration: 20, hook: "Titre test", groups, options: {}, styleId: "ref", tokens: applyEnergy(base, "calm") });
+  const punchy = buildAss({ duration: 20, hook: "Titre test", groups, options: {}, styleId: "ref", tokens: applyEnergy(base, "punchy") });
+  assert.notEqual(calm, punchy, "script ASS différent selon l'énergie");
+  const titleStyle = (ass) => (ass.match(/^Style: Title,([^,]+),(\d+),.*?,(-?\d+),0,0,0,100,100/m) || []).slice(1);
+  const [cFont, cSize] = titleStyle(calm);
+  const [pFont, pSize] = titleStyle(punchy);
+  assert.equal(cFont, "Playfair Display", "police du titre reprise dans l'ASS");
+  assert.equal(pFont, "Playfair Display");
+  assert.ok(Number(pSize) > Number(cSize), "titre plus grand en punchy");
+  const capSize = (ass) => Number((ass.match(/^Style: Caption,[^,]+,(\d+)/m) || [])[1]);
+  assert.ok(capSize(punchy) > capSize(calm), "sous-titres plus grands en punchy");
+  assert.ok(calm.includes("TITRE TEST"), "titre en majuscules selon la police");
 });
 
 await rm(dir, { recursive: true, force: true }).catch(() => {});

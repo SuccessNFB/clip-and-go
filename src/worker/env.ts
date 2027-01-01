@@ -41,7 +41,7 @@ export interface Bindings {
   CHUNK_MB: string;
   MAX_SOURCE_MIN: string;
   STUDIO_PASSWORD?: string;
-  /** Second code d'accès facultatif (ami, famille) : même studio, code séparé. */
+  /** Second code d'accès facultatif (ami) : espace séparé et isolé (schéma Neon dédié `ami`). */
   STUDIO_FRIEND_PASSWORD?: string;
   SESSION_SECRET?: string;
   RUNNER_SECRET?: string;

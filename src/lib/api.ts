@@ -24,6 +24,7 @@ import type {
   Clip,
   ClipAssistResult,
   ClipEditInput,
+  ClipMontageOptions,
   ClipWithProject,
   DriveImportAllResult,
   DriveScan,
@@ -203,6 +204,8 @@ export const api = {
         `/api/clips/${encodeURIComponent(id)}/telegram`,
         { method: "POST", json: {} },
       ),
+    options: (id: string) =>
+      request<{ options: ClipMontageOptions }>(`/api/clips/${encodeURIComponent(id)}/options`),
   },
 
   automation: {
@@ -231,6 +234,8 @@ export const api = {
     create: (input: CampaignBriefInput & { name: string }) =>
       request<{ campaign: Campaign }>("/api/campaigns", { method: "POST", json: input }),
     get: (id: string) => request<CampaignDetail>(`/api/campaigns/${encodeURIComponent(id)}`),
+    clips: (id: string) =>
+      request<{ clips: ClipWithProject[] }>(`/api/campaigns/${encodeURIComponent(id)}/clips`),
     update: (id: string, input: CampaignBriefInput) =>
       request<{ campaign: Campaign }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "PUT", json: input }),
     remove: (id: string) => request<{ ok: boolean }>(`/api/campaigns/${encodeURIComponent(id)}`, { method: "DELETE" }),

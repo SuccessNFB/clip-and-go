@@ -53,7 +53,7 @@ import {
 } from "./lib/pipeline.mjs";
 import { analyzeAudioMedia, analyzeVideoMedia } from "./lib/mediaAnalysis.mjs";
 import { fetchDriveDirect, isTemporaryDriveError } from "./lib/drive.mjs";
-import { opuscarInfo } from "./lib/opuscar.mjs";
+import { opuscarInfo, pickOpuscarDa } from "./lib/opuscar.mjs";
 import { analyzeReferenceUrl, mergeReferenceProfiles } from "./lib/reference.mjs";
 import { rotateWarpProxy, ytdlpExtraArgs, ytProxyFor } from "./lib/ytdlp.mjs";
 import {
@@ -73,7 +73,7 @@ const MAX_SOURCE_MIN = Number(process.env.MAX_SOURCE_MIN || 45);
 // Une session GitHub Actions s'arrête après 540 s / 60 s d'inactivité (le projet en cours va au bout).
 const MAX_RUN_SECONDS = Number(process.env.MAX_RUN_SECONDS || 540);
 const IDLE_EXIT_SECONDS = Number(process.env.IDLE_EXIT_SECONDS || 60);
-const AUDIO_CHUNK_SEC = 420;
+const AUDIO_CHUNK_SEC = 900;
 const QUALITY = process.env.HYPERFRAMES_QUALITY || "delivery";
 const WORKER_ID = `${os.hostname()}-${String(process.env.VERCEL_SANDBOX_ID || process.env.GITHUB_RUN_ID || "cloud")}`;
 const RUNNER_SANDBOX_NAME = process.env.RUNNER_SANDBOX_NAME || "";
@@ -82,6 +82,88 @@ const STOP_ON_EXIT = process.env.STOP_ON_EXIT === "1";
 // Transcription locale faster-whisper (sandbox) : script à côté de worker.mjs.
 const WHISPER_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "whisper_local.py");
 const WHISPER_VENV_PY = "/home/ubuntu/whisper-env/bin/python";
+
+// ---------------------------------------------------------------------------
+// Habillage Lemo-Opuscar automatique : chaque campagne reçoit une direction artistique
+// (banque Opuscar) même quand le brief n'en précise pas. Déterministe par campagne.
+// ---------------------------------------------------------------------------
+const DA_FALLBACKS = ["swiss-motion", "dark-keynote", "caption-news", "blueprint", "halftone-dossier", "silkscreen-poster", "glass-product", "art-deco"];
+function autoDaForBrief(brief) {
+  if (brief?.da && opuscarInfo(brief.da)) return brief.da;
+  const text = [
+    brief?.name,
+    brief?.notes,
+    brief?.style,
+    brief?.campaignName,
+    brief?.campaignId,
+    Array.isArray(brief?.tags) ? brief.tags.join(" ") : "",
+    brief?.brandKit ? JSON.stringify(brief.brandKit) : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const hit = pickOpuscarDa(text);
+  if (hit) return hit;
+  const pool = DA_FALLBACKS.filter((slug) => opuscarInfo(slug));
+  if (!pool.length) return "";
+  const seed = String(brief?.campaignId || brief?.name || brief?.brand || "clip-and-go");
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
+  return pool[h % pool.length];
+}
+
+// ---------------------------------------------------------------------------
+// Réparation du transcript français après Whisper : élisions coupées (« l » + « image »,
+// « j' » + « ai ») et petits mots avalés (« C l'habitude » → « c'est l'habitude »,
+// « tu n pas » → « tu n'as pas »). On ne touche jamais aux timestamps.
+// ---------------------------------------------------------------------------
+const ELISION_HEAD_RE = /^(?:l|d|j|n|m|t|s|c|qu|jusqu|lorsqu|puisqu|quoiqu)$/i;
+const NEG_WORDS_RE = /^(?:pas|plus|jamais|rien|que\b|qu['’]|besoin|envie)/i;
+export function repairTranscriptWords(words) {
+  const src = (Array.isArray(words) ? words : [])
+    .filter((w) => w && String(w.w ?? "").trim() && Number.isFinite(Number(w.s)) && Number.isFinite(Number(w.e)))
+    .map((w) => ({ w: String(w.w).trim(), s: Number(w.s), e: Number(w.e) }))
+    .sort((a, b) => a.s - b.s);
+  const merged = [];
+  for (let i = 0; i < src.length; i++) {
+    const cur = src[i];
+    const next = src[i + 1];
+    const apos = /['’]$/.test(cur.w);
+    const head = cur.w.replace(/['’]+$/, "");
+    if (next && head && (apos || ELISION_HEAD_RE.test(cur.w))) {
+      const tail = next.w.replace(/^['’]+/, "");
+      const startsApos = /^['’]/.test(next.w);
+      const startsVowel = /^[aeiouyàâäéèêëîïôöùûüh]/i.test(tail);
+      if (startsApos || startsVowel) {
+        merged.push({ w: `${head}'${tail}`, s: cur.s, e: next.e });
+        i++;
+        continue;
+      }
+    }
+    merged.push(apos && head ? { ...cur, w: head } : cur);
+  }
+  const out = [];
+  for (let i = 0; i < merged.length; i++) {
+    const cur = merged[i];
+    const next = merged[i + 1];
+    const prev = out[out.length - 1];
+    const low = cur.w.toLowerCase();
+    if (low === "c" && next) {
+      out.push({ ...cur, w: "c'est" });
+      continue;
+    }
+    if (low === "j" && next) {
+      out.push({ ...cur, w: "j'ai" });
+      continue;
+    }
+    if ((low === "n" || low === "ne") && next && NEG_WORDS_RE.test(next.w)) {
+      const subj = prev ? prev.w.toLowerCase().replace(/['’].*$/, "") : "";
+      out.push({ ...cur, w: subj === "tu" ? "n'as" : subj === "je" || subj === "j" ? "n'ai" : "n'a" });
+      continue;
+    }
+    out.push(cur);
+  }
+  return out;
+}
 
 function log(...args) {
   console.log(`[${new Date().toISOString()}] [${WORKER_ID}]`, ...args);
@@ -464,7 +546,7 @@ async function transcribeAll(project, chunks, range = null, hooks = null) {
   let done = 0;
   let useLocal = await localWhisperAvailable();
   const language = project?.language || "auto";
-  if (useLocal) log(`transcription locale faster-whisper (modèle ${process.env.WHISPER_MODEL || "small"}, langue ${language}) sur ${chunks.length} morceau(x)`);
+  if (useLocal) log(`transcription locale faster-whisper (modèle ${process.env.WHISPER_MODEL || "large-v3-turbo"}, langue ${language}) sur ${chunks.length} morceau(x)`);
   let localOk = 0;
   let apiOk = 0;
   await mapLimit(chunks, useLocal ? 1 : 2, async (chunk) => {
@@ -515,9 +597,9 @@ async function transcribeAll(project, chunks, range = null, hooks = null) {
     }
   });
   lastTranscriptEngine = localOk > 0 && apiOk === 0 ? "local" : "api";
-  allWords.sort((a, b) => a.s - b.s);
+  const repaired = repairTranscriptWords(allWords);
   const dedup = [];
-  for (const w of allWords) {
+  for (const w of repaired) {
     const prev = dedup[dedup.length - 1];
     if (prev && Math.abs(prev.s - w.s) < 0.03 && String(prev.w).toLowerCase() === String(w.w).toLowerCase()) continue;
     dedup.push({ w: String(w.w).trim(), s: Number(w.s), e: Number(w.e) });
@@ -778,6 +860,8 @@ async function processJob(project) {
           options,
           engine: project.engine,
           quality: QUALITY,
+          // Projet sans campagne : DA Opuscar choisie automatiquement à partir du titre.
+          da: autoDaForBrief({ name: project.title, campaignId: project.id }) || null,
           log: (m) => log(`clip ${i + 1}: ${m}`),
         });
         rendered.push(res);
@@ -808,8 +892,8 @@ async function processJob(project) {
         videoUrl: u.videoUrl,
         coverUrl: u.coverUrl,
         renderEngine: r.engine,
-        width: r.width || 2160,
-        height: r.height || 3840,
+        width: r.width || 1080,
+        height: r.height || 1920,
         durationSec: r.durationSec,
         sizeBytes: r.sizeBytes,
       };
@@ -1800,7 +1884,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
   // 7. Publication groupée sur la release GitHub, puis checkpoint + fin de projet.
   await progress(id, "rendering", 94, `Publication de ${rendered.length} clip(s)`, 1800);
   const urls = await publishAndCleanup(project, rendered, (m) => log(m));
-  const payload = buildPublishedClipPayload(rendered, urls, { defaultWidth: 2160, defaultHeight: 3840 });
+  const payload = buildPublishedClipPayload(rendered, urls, { defaultWidth: 1080, defaultHeight: 1920 });
   live(id, {
     clips: payload.map((c) => ({
       idx: c.idx,
@@ -1816,7 +1900,7 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
       label: `${payload.filter((c) => c.videoUrl).length} clip(s) publié(s) dans la bibliothèque`,
     },
   });
-  clipMetas.push(...buildClipMetaEntries(rendered, { defaultWidth: 2160, defaultHeight: 3840 }));
+  clipMetas.push(...buildClipMetaEntries(rendered, { defaultWidth: 1080, defaultHeight: 1920 }));
   idxOffset += rendered.length;
   // Seuls les talks dont au moins un clip est rendu sont marqués comme clippés : les talks scannés
   // dont aucun clip n'a été retenu ou dont le rendu a échoué restent disponibles pour une relance.
@@ -1899,11 +1983,16 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         rawStart: c.rawStart ?? null,
         rawEnd: c.rawEnd ?? null,
         cut: c.cutApplied ?? null,
+        burnedSubtitles: c.burnedSubtitles ?? null,
+        captions: c.captions ?? null,
+        energy: c.energy ?? null,
       })),
       clipsWithBroll: clipMetas.filter((c) => c.broll > 0).length,
       clipsWithCta: clipMetas.filter((c) => c.cta).length,
     },
     graphics: {
+      da: brief.da || null,
+      das: clipMetas.map((c) => c.da || null),
       engine: clipMetas[0]?.engine || null,
       engines: clipMetas.map((c) => c.engine),
       remotion4k: clipMetas.some((c) => c.engine === "remotion"),
@@ -1913,8 +2002,8 @@ async function runFastCampaignBatch({ project, campaign, dir, campDir, pack, bri
         idx: c.idx,
         engine: c.engine,
         layout: c.layout || null,
-        width: c.width || 2160,
-        height: c.height || 3840,
+        width: c.width || 1080,
+        height: c.height || 1920,
         durationSec: c.durationSec,
         sourceFile: c.sourceFile || null,
       })),
@@ -1980,6 +2069,8 @@ async function processCampaignJob(project) {
     // Le style, le moteur, la langue et les durées choisis au lancement (ou via « Changer de style »)
     // sont portés par le projet : ils priment sur le brief de campagne.
     const brief = applyProjectRunSettings(baseBrief, project);
+    // Habillage Lemo-Opuscar : DA du brief, sinon choisie automatiquement pour la campagne.
+    brief.da = brief.da || autoDaForBrief({ ...brief, campaignId: campaign.id, campaignName: campaign.name });
     // Montage depuis un lien (YouTube, TikTok, Instagram, .mp4) : le moteur télécharge la vidéo
     // et applique le brief, le logo et les options du projet. Sans lien : vidéos raw/ habituelles.
     const linkedUrl = /^https?:\/\//i.test(String(project.sourceUrl || "")) ? String(project.sourceUrl) : "";
@@ -2472,8 +2563,8 @@ async function processCampaignJob(project) {
       if (talkRendered.length) {
         await progress(id, "rendering", talkBase(0.98), `Talk ${talkNo}/${mainTotal} • Publication de ${talkRendered.length} clip(s)`, 1200);
         const urls = await publishAndCleanup(project, talkRendered, (m) => log(m));
-        const payload = buildPublishedClipPayload(talkRendered, urls, { defaultWidth: 2160, defaultHeight: 3840 });
-        clipMetas.push(...buildClipMetaEntries(talkRendered, { defaultWidth: 2160, defaultHeight: 3840 }));
+        const payload = buildPublishedClipPayload(talkRendered, urls, { defaultWidth: 1080, defaultHeight: 1920 });
+        clipMetas.push(...buildClipMetaEntries(talkRendered, { defaultWidth: 1080, defaultHeight: 1920 }));
         publishedClips += talkRendered.length;
         doneSet.add(raw.name);
         // Les clips du talk sont publiés et le point de reprise enregistré dans le même appel :
@@ -2584,6 +2675,9 @@ async function processCampaignJob(project) {
           rawStart: c.rawStart ?? null,
           rawEnd: c.rawEnd ?? null,
           cut: c.cutApplied ?? null,
+          burnedSubtitles: c.burnedSubtitles ?? null,
+          captions: c.captions ?? null,
+          energy: c.energy ?? null,
         })),
         clipsWithBroll: clipMetas.filter((c) => c.broll > 0).length,
         clipsWithCta: clipMetas.filter((c) => c.cta).length,
@@ -2598,8 +2692,8 @@ async function processCampaignJob(project) {
           idx: c.idx,
           engine: c.engine,
           layout: c.layout || null,
-          width: c.width || 2160,
-          height: c.height || 3840,
+          width: c.width || 1080,
+          height: c.height || 1920,
           durationSec: c.durationSec,
           sourceFile: c.sourceFile || null,
         })),
@@ -2746,6 +2840,7 @@ async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sou
   const campaign = project.campaign;
   const pack = await api(`/api/runner/campaigns/${campaign.id}/brief`);
   const brief = applyProjectRunSettings(normalizeBrief(pack?.brief, campaign.slug), project);
+  brief.da = brief.da || autoDaForBrief({ ...brief, campaignId: campaign.id, campaignName: campaign.name });
   const transcribeFile = editTranscriber(project, job, dir, brief);
   const byClip = Array.isArray(sourceInfo.mixing?.byClip) ? sourceInfo.mixing.byClip : [];
   const metaEntry = byClip.find((e) => Number(e?.idx) === idx) || {};
@@ -2758,6 +2853,11 @@ async function loadCampaignEditSource(project, job, { dir, campDir, clipRow, sou
     .filter((f) => f && f.folder === "raw" && f.kind === "audio" && f.name)
     .map((f) => f.name);
   const { musicNames, brollNames, ctaNames, mainNames } = campaignEditPools(brief, rawFiles, sourceInfo, audioNames);
+  // B-roll choisis à la main sur la fiche clip : toujours téléchargés, même hors pool d'origine.
+  for (const n of Array.isArray(job.edits?.brollPick) ? job.edits.brollPick : []) {
+    const name = String(n || "").trim();
+    if (name && !brollNames.has(name)) brollNames.add(name);
+  }
   if (!knownSource && mainNames.length === 1) knownSource = mainNames[0];
   const firstNames = new Set([...musicNames, ...brollNames, ...ctaNames]);
   if (knownSource) firstNames.add(knownSource);
@@ -2792,6 +2892,7 @@ async function loadLinkEditSource(project, job, { dir }) {
   if (!linkedUrl) throw new UserError("Rush d'origine du clip introuvable.");
   // Base de montage toujours appliquée : coupe des silences et SFX actifs par défaut.
   const brief = applyProjectRunSettings(normalizeBrief({}, id), project);
+  brief.da = brief.da || autoDaForBrief({ ...brief, campaignId: id });
   await clipJobProgress(job.id, 8, "Téléchargement de la vidéo source");
   const linkDir = path.join(dir, "link");
   await mkdir(linkDir, { recursive: true });
@@ -2883,17 +2984,52 @@ function pickEditMedia({ edits, idx, musicItems, brollAssets, ctaAssets, clipTex
     musicForClip = pickRotating(musicItems, idx + Math.trunc(Number(edits.musicShift)));
   }
   const ctaForClip = edits.cta === "off" ? null : ctaAssets.length ? pickRotating(ctaAssets, idx) : null;
-  const brollShift = Math.trunc(Number(edits.brollShift) || 0);
+  let brollShift = Math.trunc(Number(edits.brollShift) || 0);
+  const lookShift = Math.max(0, Math.trunc(Number(edits.lookShift) || 0));
+  const brollPick = Array.isArray(edits.brollPick)
+    ? Array.from(new Set(edits.brollPick.map((n) => String(n || "").trim()).filter(Boolean))).slice(0, 3)
+    : [];
   let brollForRender = brollAssets;
-  if (edits.brollOff) brollForRender = [];
-  else if (brollShift && brollAssets.length < 2) {
+  let brollManual = false;
+  const pickedNames = [];
+  if (edits.brollOff) {
+    brollForRender = [];
+  } else if (brollPick.length) {
+    // B-roll imposé sur la fiche clip : posé sans condition de mot-clé, dans l'ordre choisi.
+    const picked = [];
+    for (const name of brollPick) {
+      const low = name.toLowerCase();
+      const stem = low.replace(/\.[a-z0-9]+$/i, "");
+      const hit =
+        brollAssets.find((b) => String(b.name).toLowerCase() === low) ||
+        brollAssets.find((b) => String(b.name).toLowerCase().replace(/\.[a-z0-9]+$/i, "") === stem) ||
+        brollAssets.find((b) => String(b.name).toLowerCase().includes(stem));
+      if (hit && !picked.includes(hit)) {
+        picked.push(hit);
+        pickedNames.push(String(hit.name));
+      }
+    }
+    if (!picked.length) {
+      throw new UserError("Le B-roll choisi est introuvable ou trop court (2,4 s minimum) dans les vidéos de cette campagne : vérifie le fichier puis réessaie.");
+    }
+    brollForRender = picked;
+    brollManual = true;
+    brollShift = 0;
+  } else if (brollShift && brollAssets.length < 2) {
     throw new UserError(
       brollAssets.length
         ? "Un seul B-roll est disponible dans cette campagne : ajoutez une autre vidéo B-roll pour en changer."
         : "Aucun B-roll n'est disponible dans cette campagne : ajoutez une vidéo B-roll pour en changer.",
     );
   }
-  return { musicForClip, ctaForClip, brollForRender, brollShift };
+  // Moteur, sous-titres, typographie et énergie choisis sur la fiche clip (absents = valeurs du projet).
+  const engine = ["hyperframes", "remotion"].includes(String(edits.engine)) ? String(edits.engine) : "";
+  const captionsMode = ["auto", "on", "off"].includes(String(edits.captions)) ? String(edits.captions) : "auto";
+  const typography = ["display", "sans", "condensed", "editorial", "serif", "script"].includes(String(edits.typography))
+    ? String(edits.typography)
+    : "";
+  const energy = ["calm", "standard", "punchy"].includes(String(edits.energy)) ? String(edits.energy) : "standard";
+  return { musicForClip, ctaForClip, brollForRender, brollShift, brollManual, brollPick: pickedNames, lookShift, engine, captionsMode, typography, energy };
 }
 
 /** Rend le clip retouché avec les réglages choisis (mêmes options que le rendu d'origine). */
@@ -2918,16 +3054,20 @@ function renderEditedClip({ project, brief, clipRow, idx, dir, source, meta, wor
     workDir: dir,
     styleId: brief.style,
     options: clipRenderOptions(project),
-    engine: brief.engine,
+    engine: media.engine || brief.engine,
     quality: QUALITY,
     audioMix,
     logoDataUrl: null,
     brand: brief.brandKit || null,
-        typography: brief.typography || null,
+    typography: media.typography || brief.typography || null,
     da: brief.da || null,
     mix: { broll: media.brollForRender, cta: media.ctaForClip },
     styleProfile: brief.referenceStyle || null,
     brollShift: media.brollShift,
+    brollManual: media.brollManual === true,
+    lookShift: media.lookShift || 0,
+    captionsMode: media.captionsMode || "auto",
+    energy: media.energy || "standard",
     log: (m) => log(`clip ${idx + 1}: ${m}`),
   });
 }
@@ -2948,6 +3088,11 @@ async function processClipEditJob(project) {
       ? await loadCampaignEditSource(project, job, { dir, campDir, clipRow, sourceInfo, idx })
       : await loadLinkEditSource(project, job, { dir });
     const { brief, musicItems, brollAssets, ctaAssets, metaEntry, rawName, rawPath, rawMeta, rawWords } = source;
+    // Habitat : DA choisie sur la fiche (« none » = aucun habillage Opuscar), sinon celle du brief / auto.
+    const daPick = String(edits.da ?? "").trim();
+    if (daPick === "none") brief.da = "";
+    else if (opuscarInfo(daPick)) brief.da = daPick;
+    else if (!brief.da) brief.da = autoDaForBrief(brief);
     if (!rawWords || rawWords.length < 8) {
       throw new UserError("Impossible de retrouver les paroles du rush pour relancer le montage.");
     }
@@ -3022,6 +3167,16 @@ async function processClipEditJob(project) {
           cta: res.cta && media.ctaForClip ? media.ctaForClip.name : null,
           brollShift: media.brollShift,
           brollDisabled: Boolean(edits.brollOff),
+          brollPick: media.brollPick,
+          brollWindows: (res.brollWindows || []).map((w) => w.name),
+          lookShift: media.lookShift || 0,
+          look: res.look ?? null,
+          da: res.da || null,
+          engine: res.engine || null,
+          captions: res.captions ?? null,
+          burnedSubtitles: res.burnedSubtitles ?? null,
+          typography: media.typography || null,
+          energy: res.energy || media.energy || null,
         },
       },
     });

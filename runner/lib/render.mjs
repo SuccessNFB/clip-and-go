@@ -1078,6 +1078,37 @@ export function buildBrollWindows(duration, clipIdx, brollFiles, context = {}) {
   if (!files.length || !Number.isFinite(duration) || duration < 10) return [];
   const base = Math.max(0, Number(clipIdx) || 0);
 
+  if (context && context.manual) {
+    // Choix manuel du créateur (fiche clip) : les B-rolls retenus sont posés tels quels,
+    // sans condition de mot-clé, sur un ou deux emplacements fixes du clip.
+    const picks = files.slice(0, 3);
+    const maxSlots = Math.min(picks.length, duration >= 26 ? 2 : 1);
+    // Le B-roll choisi arrive tôt (accroche visuelle) puis au 2e tiers pour un clip long.
+    const anchors = maxSlots <= 1 ? [Math.min(5.5, duration * 0.2)] : [Math.min(4.5, duration * 0.18), duration * 0.62];
+    const slotLen = Math.max(2.4, Math.min(6, Number(context.maxBrollLen) || 4.2));
+    const out = [];
+    for (let k = 0; k < maxSlots; k++) {
+      const file = picks[k];
+      const bDur = Number(file.meta?.duration || 0);
+      const at = Math.round(anchors[k] * 100) / 100;
+      const len = Math.min(slotLen, bDur - 0.05, duration - at - 0.6);
+      if (len < 1.2) continue;
+      const maxOff = Math.max(0, bDur - len - 0.05);
+      const offset = maxOff > 0 ? Math.min(maxOff, (base * 1.7 + k * 2.3) % maxOff) : 0;
+      out.push({
+        path: file.path,
+        name: file.name,
+        at,
+        len: Math.round(len * 100) / 100,
+        offset: Math.round(offset * 100) / 100,
+        duration: bDur,
+        fade: 0.14,
+        reason: "choix manuel",
+      });
+    }
+    return out;
+  }
+
   if (context && context.relevantOnly) {
     // Un B-roll doit illustrer ce qui est DIT : on ne travaille que sur les mots réellement
     // prononcés dans le clip, avec leur instant. Sans paroles datées, aucun B-roll (plutôt rien
@@ -1402,25 +1433,34 @@ export function clock(sec) {
 }
 
 export function buildUtterances(words) {
+  // Les mots passent d'abord par mergeCaptionWords : « c' » + « est », « j' » + « ai » et la
+  // ponctuation isolée sont recollés. Le texte des phrases (analyse IA, transcript) n'a donc
+  // plus de trous comme « C l'habitude » ou « tu n pas ».
+  const clean = mergeCaptionWords(
+    (Array.isArray(words) ? words : [])
+      .map((w) => ({ t: String((w && (w.w ?? w.t)) ?? "").trim(), s: Number(w && w.s) || 0, e: Number(w && w.e) || 0 }))
+      .filter((w) => w.t),
+  ).sort((a, b) => a.s - b.s);
   const out = [];
   let cur = [];
   const flush = () => {
     if (!cur.length) return;
     const text = cur
-      .map((w) => String(w.w || "").trim())
+      .map((w) => String(w.t || "").trim())
+      .filter(Boolean)
       .join(" ")
       .replace(/\s+([,.!?;:])/g, "$1")
       .trim();
     if (text) out.push({ s: round2(cur[0].s), e: round2(cur[cur.length - 1].e), text });
     cur = [];
   };
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i];
+  for (let i = 0; i < clean.length; i++) {
+    const w = clean[i];
     const prev = cur[cur.length - 1];
     if (prev && w.s - prev.e > 0.75) flush();
     cur.push(w);
-    const endsSentence = /[.!?…]$/.test(String(w.w || "").trim());
-    const next = words[i + 1];
+    const endsSentence = /[.!?…]$/.test(String(w.t || "").trim());
+    const next = clean[i + 1];
     const nextGap = next ? next.s - w.e : 0;
     if (endsSentence || cur.length >= 16 || nextGap > 0.75) flush();
   }
@@ -1524,8 +1564,8 @@ export function wrapTitle(text, maxLines = 3) {
     .trim();
   const words = raw.split(" ").filter(Boolean);
   const total = raw.length;
-  let fontSize = total <= 14 ? 132 : total <= 24 ? 114 : total <= 36 ? 98 : total <= 52 ? 84 : 72;
-  const maxChars = total <= 14 ? 11 : total <= 24 ? 15 : total <= 36 ? 18 : 21;
+  let fontSize = total <= 14 ? 104 : total <= 24 ? 92 : total <= 36 ? 80 : total <= 52 ? 68 : 58;
+  const maxChars = total <= 14 ? 11 : total <= 24 ? 14 : total <= 36 ? 17 : 20;
   let lines = [];
   let cur = [];
   for (const w of words) {
@@ -1539,7 +1579,7 @@ export function wrapTitle(text, maxLines = 3) {
   if (cur.length) lines.push(cur);
   if (lines.length > maxLines) {
     lines = lines.slice(0, maxLines - 1).concat([lines.slice(maxLines - 1).flat()]);
-    fontSize = Math.min(fontSize, 70);
+    fontSize = Math.min(fontSize, 56);
   }
   // Mot mis en avant : mot-clé fort, chiffre, ou mot le plus long.
   let hl = { line: -1, word: -1 };
@@ -1607,7 +1647,7 @@ export function buildTitleHtml(hook) {
 // Composition HyperFrames
 // ---------------------------------------------------------------------------
 
-export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout, logoDataUrl = null, tokens = null, daLayer = null }) {
+export function buildCompositionHtml({ duration, hook, groups, options, styleId, layout, logoDataUrl = null, tokens = null, daLayer = null, contentDuration = null, punchAt = [], punchAmp = 0.06, introZoom = 0.07 }) {
   const sid = styleId in STYLE_TOKENS ? styleId : "neon";
   const tok = tokens || STYLE_TOKENS[sid];
   const deco = STYLE_DECOR[sid] || null;
@@ -1631,7 +1671,7 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
   const titleSkewCss = tok.skew ? `transform:skewX(${tok.skew}deg);` : "";
   const titleRadius = tok.titleRadius ?? 22;
   const titleRotate = tok.titleRotate ?? (tok.titleCard ? -1.2 : 0);
-  const titlePad = tok.titleCardPad ?? "24px 34px 32px";
+  const titlePad = tok.titleCardPad ?? "18px 28px 22px";
   const titleCardCss = tok.titleCard
     ? `#titleCard{display:inline-block;padding:${titlePad};border-radius:${titleRadius}px;background:${tok.titleCard};${tok.titleCardBorder ? `border:${tok.titleCardBorder};` : ""}box-shadow:${tok.titleCardShadow ?? "0 16px 0 rgba(0,0,0,.28)"};transform:rotate(${titleRotate}deg);}`
     : `#titleCard{display:inline-block;padding:0 12px;${titleRotate ? `transform:rotate(${titleRotate}deg);` : ""}}`;
@@ -1662,9 +1702,15 @@ export function buildCompositionHtml({ duration, hook, groups, options, styleId,
     : "padding:0;";
   const capBoxFontCss = `font-family:${capFamily};font-weight:${capWeight};letter-spacing:${tok.capTracking ?? 0.5}px;`;
 
+  const contentDur = Math.max(0.6, Number(contentDuration) || D);
+  const titleOut = Math.max(1.2, Math.min(contentDur - 0.5, Math.min(3.8, Math.max(1.9, contentDur * 0.3))));
   const data = {
     duration: D,
     groups,
+    titleOut: Math.round(titleOut * 100) / 100,
+    punchAt: (Array.isArray(punchAt) ? punchAt : []).map((x) => Math.round(Number(x) * 100) / 100).filter((x) => Number.isFinite(x) && x > 0),
+    punchAmp: Math.max(0, Math.min(0.25, Number(punchAmp) || 0)),
+    introZoom: Math.max(0, Math.min(0.25, Number(introZoom) || 0)),
     titleFont: title.fontSize,
     capScale: tok.capScale ?? 1,
     titleIn: Math.min(0.3, tok.titleInSec ?? 0.3),
@@ -1786,15 +1832,33 @@ window.__timelines = window.__timelines || {};
     }
     if (bgVideo) {
       var zp = easeOut(clamp01(t / 0.9));
-      bgVideo.style.transform = "scale(" + (1.07 - 0.07 * zp).toFixed(4) + ")";
+      // Punch-in court sur chaque entrée de B-roll : la coupe « claque » sans casser la lecture.
+      var punch = 0;
+      for (var pi = 0; pi < DATA.punchAt.length; pi++) {
+        var dt = t - DATA.punchAt[pi];
+        if (dt >= 0 && dt < 0.5) {
+          var pv = (1 - easeOut(dt / 0.5)) * DATA.punchAmp;
+          if (pv > punch) punch = pv;
+        }
+      }
+      bgVideo.style.transform = "scale(" + (1 + DATA.introZoom - DATA.introZoom * zp + punch).toFixed(4) + ")";
     }
     if (TITLE_ON && titleWrap) {
       var titleIn = Math.max(0.16, Math.min(0.32, Number(DATA.titleIn) || 0.3));
-      var e = easeOutBack(clamp01(t / (titleIn + 0.12)));
-      titleWrap.style.opacity = String(clamp01(t / 0.12));
-      titleWrap.style.transform =
-        "translateY(" + ((1 - e) * -42).toFixed(2) + "px) scale(" + (1.22 - 0.22 * e).toFixed(4) + ")" +
-        (t < titleIn ? " rotate(" + ((1 - e) * -2.4).toFixed(2) + "deg)" : "");
+      var exit = clamp01((t - DATA.titleOut) / 0.42);
+      if (exit >= 1) {
+        // Le titre a rempli son rôle de hook : il sort et ne masque plus la vidéo.
+        titleWrap.style.opacity = "0";
+        titleWrap.style.display = "none";
+      } else {
+        var e = easeOutBack(clamp01(t / (titleIn + 0.12)));
+        var pe = easeOut(exit);
+        titleWrap.style.display = "";
+        titleWrap.style.opacity = String(clamp01(t / 0.12) * (1 - pe));
+        titleWrap.style.transform =
+          "translateY(" + ((1 - e) * -42 - pe * 34).toFixed(2) + "px) scale(" + ((1.22 - 0.22 * e) * (1 - 0.06 * pe)).toFixed(4) + ")" +
+          (t < titleIn ? " rotate(" + ((1 - e) * -2.4).toFixed(2) + "deg)" : "");
+      }
     }
     if (CAPS_ON && capWrap && capBox) {
       var gi = -1;
@@ -1919,8 +1983,21 @@ export function buildAss({ duration, hook, groups, options, styleId, tokens = nu
   const accent = assColor(tok.activeBg);
   const white = "&H00FFFFFF";
   const title = wrapTitle(hook || "", 3);
-  const lines = title.lines.map((l) => l.join(" ").replace(/[{}\\]/g, "")).join("\\N");
-  const titleSize = Math.max(58, Math.min(92, title.fontSize - 24));
+  const titleMeta = fontMeta(tok.titleFamily) || FONT_META.display;
+  const capMeta = fontMeta(tok.capFont) || FONT_META.sans;
+  // Libass n'a que les polices système en CI : la famille demandée est transmise (repli DejaVu Sans).
+  const assFont = (meta) => String(meta.stack || "DejaVu Sans").split(",")[0].replace(/['"]/g, "").trim() || "DejaVu Sans";
+  const titleFont = assFont(titleMeta);
+  const capFont = assFont(capMeta);
+  const titleUpper = Boolean(tok.titleUppercase);
+  const lines = title.lines
+    .map((l) => (titleUpper ? l.join(" ").toUpperCase() : l.join(" ")).replace(/[{}\\]/g, ""))
+    .join("\\N");
+  // Énergie et typographie du clip s'appliquent aussi au repli FFmpeg (tailles, graisse).
+  const titleSize = Math.max(46, Math.min(110, Math.round((title.fontSize - 24) * (tok.titleScale ?? 1))));
+  const capSize = Math.max(54, Math.min(110, Math.round(78 * (tok.capScale ?? 1))));
+  const titleBold = (tok.titleWeight ?? titleMeta.weight) >= 700 ? -1 : 0;
+  const capBold = (tok.capWeight ?? capMeta.capWeight) >= 700 ? -1 : 0;
   const events = [];
   if (options.hook !== false && hook) {
     events.push(
@@ -1947,8 +2024,8 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Title,DejaVu Sans,${titleSize},${white},${white},&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,7,3,8,60,60,170,1
-Style: Caption,DejaVu Sans,78,${accent},${white},&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,8,3,2,50,50,330,1
+Style: Title,${titleFont},${titleSize},${white},${white},&H00000000,&H80000000,${titleBold},0,0,0,100,100,1,0,1,7,3,8,60,60,170,1
+Style: Caption,${capFont},${capSize},${accent},${white},&H00000000,&H90000000,${capBold},0,0,0,100,100,0.5,0,1,8,3,2,50,50,330,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -1999,21 +2076,129 @@ async function upscaleTo4k(input, out, { crf = 18, preset = "fast", log = () => 
 export const SPEECH_TAIL_SEC = 0.55;
 
 // ---------------------------------------------------------------------------
+// Énergie du montage (fiche clip) : calme, normale, punchy.
+// Modifie l'amplitude du zoom d'entrée, le punch-in des coupes et la taille des textes.
+// ---------------------------------------------------------------------------
+export const ENERGY = {
+  calm: { punch: 0.025, zoom: 0.035, capScale: 0.94, titleScale: 0.94 },
+  standard: { punch: 0.06, zoom: 0.07, capScale: 1, titleScale: 1 },
+  punchy: { punch: 0.115, zoom: 0.105, capScale: 1.07, titleScale: 1.05 },
+};
+
+/** Applique l'énergie aux tokens : tailles de sous-titres et de titre ajustées, palette intacte. */
+export function applyEnergy(tokens, energy = "standard") {
+  const key = Object.prototype.hasOwnProperty.call(ENERGY, String(energy)) ? String(energy) : "standard";
+  const cfg = ENERGY[key];
+  const tok = tokens && typeof tokens === "object" ? { ...tokens } : {};
+  tok.capScale = Math.max(0.7, Math.min(1.3, (Number(tok.capScale) || 1) * cfg.capScale));
+  tok.titleScale = Math.max(0.7, Math.min(1.35, (Number(tok.titleScale) || 1) * cfg.titleScale));
+  tok.energy = key;
+  return tok;
+}
+
+/**
+ * Sous-titres du montage selon le réglage du clip :
+ *  - "off" : retirés ; "on" : forcés ;
+ *  - "auto" (défaut) : retirés si la vidéo source en a déjà (detected === true), sinon réglage du projet.
+ */
+export function resolveCaptionsEnabled(mode, projectCaptions, detectedBurned = null) {
+  const m = String(mode || "auto").toLowerCase();
+  if (m === "off") return false;
+  if (m === "on") return true;
+  // Auto : le réglage du projet « sans sous-titres » prime, sinon on retire les sous-titres
+  // quand la vidéo source en a déjà (et on les ajoute quand la détection dit qu'il n'y en a pas).
+  if (projectCaptions === false) return false;
+  if (detectedBurned === true) return false;
+  return true;
+}
+
+/** Vrai si la sortie OCR ressemble à une ligne de sous-titres (plusieurs mots, assez de lettres). */
+export function looksLikeSubtitleLine(text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/[|_~=*^<>[\]{}]/g, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  return lines.some((line) => {
+    const letters = (line.match(/[A-Za-zÀ-ÿ]/g) || []).length;
+    const words = line.split(" ").filter((w) => (w.match(/[A-Za-zÀ-ÿ]{2,}/g) || []).length >= 1);
+    return letters >= 10 && words.length >= 2;
+  });
+}
+
+/**
+ * Détecte des sous-titres déjà incrustés dans la vidéo source : OCR (tesseract) de la bande
+ * basse sur 4 images réparties sur le clip. Le texte doit CHANGER d'une image à l'autre : un
+ * logo ou une mention fixe en bas n'est pas un sous-titre (sinon tous les clips seraient
+ * privés de sous-titres). Renvoie true/false, ou null si tesseract est absent ou trop peu
+ * d'images exploitables (réglage du projet conservé).
+ */
+export async function detectBurnedSubtitles(file, { workDir, duration = 0, log = () => {}, skipRanges = [] } = {}) {
+  const probe = await run("tesseract", ["--version"], { allowFail: true, timeoutMs: 8000 }).catch(() => null);
+  if (!probe || probe.code !== 0) return null;
+  const dur = Math.max(1, Number(duration) || 1);
+  const dir = path.join(workDir, `subdetect-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`);
+  await mkdir(dir, { recursive: true });
+  try {
+    const n = 4;
+    let tested = 0;
+    let hits = 0;
+    const texts = new Set();
+    const ranges = Array.isArray(skipRanges) ? skipRanges : [];
+    for (let i = 0; i < n; i++) {
+      const at = Math.max(0.2, (dur * (i + 0.5)) / n);
+      if (ranges.some(([a, b]) => at >= Number(a) - 0.2 && at <= Number(b) + 0.2)) continue;
+      const img = path.join(dir, `f${i}.png`);
+      // Bande basse : de 50 % à 95 % de la hauteur (sous-titres d'une vidéo verticale ou horizontale centrée).
+      const ff = await run(
+        "ffmpeg",
+        ["-y", "-hide_banner", "-loglevel", "error", "-ss", at.toFixed(2), "-i", file, "-frames:v", "1", "-vf", "crop=iw:ih*0.45:0:ih*0.50,scale=iw*1.5:-2", "-update", "1", img],
+        { allowFail: true, timeoutMs: 20000 },
+      ).catch(() => null);
+      if (!ff || ff.code !== 0) continue;
+      let ocr = await run("tesseract", [img, "stdout", "-l", "fra+eng", "--psm", "6"], { allowFail: true, timeoutMs: 20000 }).catch(() => null);
+      if (!ocr || ocr.code !== 0) {
+        ocr = await run("tesseract", [img, "stdout", "--psm", "6"], { allowFail: true, timeoutMs: 20000 }).catch(() => null);
+      }
+      if (!ocr || ocr.code !== 0) continue;
+      tested++;
+      if (looksLikeSubtitleLine(ocr.stdout)) {
+        hits++;
+        texts.add(String(ocr.stdout || "").toLowerCase().replace(/[^a-zà-ÿ]+/g, " ").trim());
+      }
+    }
+    if (tested < 2) return null;
+    // Une seule et même phrase sur toutes les images = incrustation fixe (logo, mentions), pas un sous-titre.
+    const detected = hits / tested >= 0.5 && texts.size >= 2;
+    log(`détection sous-titres incrustés : ${hits}/${tested} image(s) avec texte en bas, ${texts.size} texte(s) différent(s) → ${detected ? "oui" : "non"}`);
+    return detected;
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Orchestration d'un clip
 // ---------------------------------------------------------------------------
 
-export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0, styleProfile = null, typography = null, da = null }) {
+export async function renderClip({ source, meta, clip, workDir, styleId, options, engine, log = () => {}, quality = "looks", audioMix = null, logoDataUrl = null, brand = null, mix = null, brollShift = 0, styleProfile = null, typography = null, da = null, lookShift = 0, brollManual = false, captionsMode = "auto", energy = "standard" }) {
   // Plus de style préfait : le montage est toujours sobre ("ref"), teinté par la vidéo de référence,
   // la palette de marque et la typographie choisie (Anton, Bebas, Playfair, DM Serif, Caveat, Inter).
   const effectiveStyle = "ref";
   const idx = clip.idx;
-  const typeSeed = clip.typographySeed ?? idx;
+  // Variante de montage (fiche clip) : décale look, décor et typographie sans toucher au contenu.
+  const shift = Math.trunc(Number(lookShift) || 0);
+  const lookIdx = Math.max(0, idx + shift);
+  const typeSeed = (clip.typographySeed ?? idx) + shift;
   // L'image de marque auto-détectée n'impose pas de police : seule la typographie explicite compte.
   const explicitType = typography || brand?.typography || null;
   let tok = resolveReferenceTokens(styleProfile, brand, explicitType);
   if (!explicitType) tok = applyVariedTypography(tok, typeSeed, clip);
   // Présentation propre à ce clip (cartes, décor) : deux clips du même projet ne se ressemblent pas.
-  tok = applyClipLook(tok, idx);
+  tok = applyClipLook(tok, lookIdx);
+  // Énergie (fiche clip) : amplitude du zoom/punch et taille des textes (palette inchangée).
+  const energyKey = Object.prototype.hasOwnProperty.call(ENERGY, String(energy)) ? String(energy) : "standard";
+  const energyCfg = ENERGY[energyKey];
+  tok = applyEnergy(tok, energyKey);
   // Direction artistique Lemo-Opuscar (complément) : couche visuelle + étalonnage, tokens intacts.
   const daLayer = da ? buildOpuscarLayer(da, { brandAccent: brand?.colors?.accent || "" }) : null;
   if (daLayer) log(`direction artistique Lemo-Opuscar : ${daLayer.name} (${daLayer.slug})`);
@@ -2046,12 +2231,28 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
     styleProfile,
     extraBrolls: daLayer && Number(daLayer.extraBrolls) > 0 ? Number(daLayer.extraBrolls) : 0,
   });
-  const brollWindows = buildBrollWindows(speechDuration, idx, brollPool, {
+  const brollWindows = buildBrollWindows(speechDuration, lookIdx, brollPool, {
     ...brollContext,
+    manual: brollManual === true,
     brollShift: Math.max(0, Math.trunc(Number(brollShift) || 0)),
   });
   const pacing = referencePacing(styleProfile);
   const { layout, width: baseW, height: baseH } = await prepareBaseClip({ source, meta, start, end, out: base, log, broll: brollWindows });
+
+  // Sous-titres : "on" les force, "off" les retire, "auto" les retire si la vidéo en a déjà
+  // (OCR de la bande basse) pour ne jamais superposer deux lignes de sous-titres.
+  const renderOptions = options && typeof options === "object" ? { ...options } : {};
+  let burnedSubtitles = null;
+  if (captionsMode === "auto" && renderOptions.captions !== false) {
+    // Les fenêtres B-roll n'ont pas de sous-titres : on n'y échantillonne pas l'OCR.
+    const skipRanges = brollWindows.map((w) => [Number(w.at) || 0, (Number(w.at) || 0) + (Number(w.len) || 0)]);
+    burnedSubtitles = await detectBurnedSubtitles(base, { workDir, duration: speechDuration, log, skipRanges }).catch(() => null);
+  }
+  const captionsShown = resolveCaptionsEnabled(captionsMode, options?.captions, burnedSubtitles);
+  renderOptions.captions = captionsShown;
+  if (!captionsShown && captionsMode === "auto" && burnedSubtitles === true) {
+    log("sous-titres déjà incrustés dans la vidéo source : sous-titres du montage retirés");
+  }
 
   // CTA intégré à la base AVANT l'habillage : titre, sous-titres et décor vont jusqu'au bout du CTA,
   // avec un fondu court entre le clip et le CTA.
@@ -2113,8 +2314,12 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
           hook: String(clip.hook || clip.title || ""),
           groups,
           contentDuration: speechDuration,
-          options: options || {},
+          options: renderOptions,
           logoSrc: logoDataUrl || null,
+          punchAt: brollWindows.map((w) => w.at),
+          da: daLayer,
+          punchAmp: energyCfg.punch,
+          introZoom: energyCfg.zoom,
         },
         log: (m) => log(m),
       });
@@ -2138,12 +2343,16 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         duration: totalDuration,
         hook: clip.hook || clip.title,
         groups,
-        options,
+        options: renderOptions,
         styleId: effectiveStyle,
         layout,
         logoDataUrl: logoDataUrl || null,
         tokens: tok,
         daLayer,
+        contentDuration: speechDuration,
+        punchAt: brollWindows.map((w) => w.at),
+        punchAmp: energyCfg.punch,
+        introZoom: energyCfg.zoom,
       });
       await writeFile(path.join(compDir, "index.html"), html, "utf8");
       const hfRaw = path.join(workDir, `hf-${idx}.mp4`);
@@ -2179,7 +2388,7 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
         duration: totalDuration,
         hook: clip.hook || clip.title,
         groups,
-        options,
+        options: renderOptions,
         styleId: effectiveStyle,
         tokens: tok,
       });
@@ -2227,6 +2436,10 @@ export async function renderClip({ source, meta, clip, workDir, styleId, options
     height: finalMeta.height || baseH,
     sizeBytes: stat.size,
     broll: brollWindows.length,
+    look: lookIdx,
+    captions: captionsShown,
+    burnedSubtitles,
+    energy: energyKey,
     da: daLayer ? daLayer.slug : null,
     brollWindows: brollWindows.map((w) => ({ name: w.name, at: w.at, len: w.len })),
     cta: ctaApplied,

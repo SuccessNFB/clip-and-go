@@ -15,25 +15,25 @@ export type StyleId =
   | "comic";
 export type EngineId = "remotion" | "hyperframes" | "ffmpeg";
 
-/** Moteurs de rendu : tous exportent au minimum en 2160×3840 (4K vertical). */
+/** Moteurs de rendu : tous exportent en 1080×1920 (Full HD vertical, format Reels/TikTok/Shorts). */
 export const ENGINES_META: { id: EngineId; name: string; short: string; desc: string }[] = [
   {
     id: "hyperframes",
-    name: "Signature HyperFrames 4K",
-    short: "HyperFrames 4K",
-    desc: "Habillage HTML/CSS/GSAP rendu par Chromium en 2160×3840 natif (suréchantillonnage 4K, qualité livraison, images source PNG). Recommandé.",
+    name: "Signature HyperFrames HD",
+    short: "HyperFrames HD",
+    desc: "Habillage HTML/CSS/GSAP rendu par Chromium en 1080×1920 natif (Full HD vertical, qualité livraison, images source PNG). Recommandé.",
   },
   {
     id: "remotion",
-    name: "Remotion Motion 4K",
-    short: "Remotion 4K",
-    desc: "Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque), rendu en un passage et exporté en 2160×3840 (4K vertical).",
+    name: "Remotion Motion HD",
+    short: "Remotion HD",
+    desc: "Habillage motion design sur mesure (titre cinétique, sous-titres animés, motifs de marque), rendu en un passage et exporté en 1080×1920 (Full HD vertical).",
   },
   {
     id: "ffmpeg",
     name: "Rapide FFmpeg",
     short: "FFmpeg",
-    desc: "Incrustation ASS directe par FFmpeg sur une base 2160×3840 (4K vertical), plus léger.",
+    desc: "Incrustation ASS directe par FFmpeg sur une base 1080×1920 (Full HD vertical), plus léger.",
   },
 ];
 
@@ -232,6 +232,20 @@ export interface ClipEditState {
   brollShift?: number;
   /** B-rolls désactivés pour ce clip. */
   brollOff?: boolean;
+  /** B-rolls choisis à la main sur la fiche clip (noms de fichiers, dans l'ordre d'apparition). */
+  brollPick?: string[];
+  /** Direction artistique Lemo-Opuscar choisie ("none" = aucun habillage Opuscar). */
+  da?: string;
+  /** Variante de montage : décale look, décor et typographie du clip. */
+  lookShift?: number;
+  /** Moteur de rendu forcé pour ce clip (absent = moteur du projet). */
+  engine?: EngineId;
+  /** Sous-titres : "on" forcé, "off" retiré ; absent = auto (retirés si la vidéo en a déjà). */
+  captions?: "on" | "off";
+  /** Typographie du clip (titre + sous-titres) ; absent = auto (variée selon le clip). */
+  typography?: TypographyId;
+  /** Énergie du montage : calme, normale ou punchy (zoom, punch-in, tailles des textes). */
+  energy?: "calm" | "standard" | "punchy";
   /** Coupe des silences forcée (true) ou désactivée (false) ; absent = montage d'origine. */
   cutSilences?: boolean | null;
   updatedAt?: number;
@@ -242,9 +256,32 @@ export interface ClipEditInput {
   music?: "off" | "original" | "next";
   cta?: "off" | "original";
   broll?: "off" | "original" | "next";
+  /** B-roll imposé(s) pour ce clip (noms de fichiers) ; null ou liste vide = choix manuel retiré. */
+  brollPick?: string[] | null;
+  /** Direction artistique Lemo-Opuscar (slug), "auto" = DA du brief, "none" = aucun habillage Opuscar. */
+  da?: string;
+  /** "next" = variante de montage suivante (look, décor, typographie) ; "original" = variante d'origine. */
+  lookShift?: "next" | "original";
+  /** Moteur de rendu : "auto" = moteur du projet. */
+  engine?: EngineId | "auto";
+  /** Sous-titres : "auto" = retirés si la vidéo source en a déjà. */
+  captions?: "auto" | "on" | "off";
+  /** Typographie : "auto" = police variée selon le clip. */
+  typography?: TypographyId | "auto";
+  /** Énergie du montage : "auto" = normale. */
+  energy?: "calm" | "standard" | "punchy" | "auto";
   cutSilences?: boolean;
   /** Remet tous les réglages de montage d'origine. */
   reset?: boolean;
+}
+
+/** Options de montage proposées sur la fiche clip (B-rolls du projet, DA Opuscar). */
+export interface ClipMontageOptions {
+  brolls: { name: string; url: string }[];
+  da: { current: string; suggested: string | null; brief: string | null };
+  hasCampaign: boolean;
+  /** Valeurs par défaut du projet et détection des sous-titres déjà incrustés dans la vidéo source. */
+  defaults: { engine: EngineId; typography: TypographyId | null; burnedSubtitles: boolean | null };
 }
 
 /** État du dernier re-rendu d'un clip lancé par une action Clipio. */

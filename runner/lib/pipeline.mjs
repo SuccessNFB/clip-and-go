@@ -370,7 +370,7 @@ export function buildPublishedClipPayload(rendered, urls, { defaultWidth = 1080,
 /** Métadonnées conservées dans le manifeste pour un clip rendu. */
 export function buildClipMetaEntries(
   rendered,
-  { defaultWidth = 2160, defaultHeight = 3840, defaultEngine = "hyperframes" } = {},
+  { defaultWidth = 1080, defaultHeight = 1920, defaultEngine = "hyperframes" } = {},
 ) {
   return (Array.isArray(rendered) ? rendered : []).map((r) => ({
     idx: r.idx,
@@ -389,5 +389,8 @@ export function buildClipMetaEntries(
     rawEnd: r.rawEnd ?? null,
     cutApplied: Boolean(r.cutApplied),
     rhythm: r.rhythm || null,
+    captions: r.captions ?? null,
+    burnedSubtitles: r.burnedSubtitles ?? null,
+    energy: r.energy || null,
   }));
 }

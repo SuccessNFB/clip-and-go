@@ -104,6 +104,18 @@ export interface OverlayOptions {
   hook?: boolean;
 }
 
+/** Couche de direction artistique Lemo-Opuscar (banque Opuscar) : CSS + HTML + étalonnage. */
+export interface DaLayer {
+  slug: string;
+  name?: string;
+  css: string;
+  html: string;
+  grade?: string;
+  accent?: string;
+  paper?: string;
+  ink?: string;
+}
+
 export interface OverlayProps {
   fps: number;
   duration: number;
@@ -119,4 +131,11 @@ export interface OverlayProps {
   logoSrc?: string | null;
   /** Rendu en un passage : fichier de base copié dans public/ du bundle Remotion. */
   baseVideo?: string | null;
+  /** Instants des coupes B-roll : punch-in court à chaque entrée (0 = aucun). */
+  punchAt?: number[];
+  /** Énergie du montage : amplitude du punch-in (défaut 0,06) et du zoom d'entrée (défaut 0,07). */
+  punchAmp?: number;
+  introZoom?: number;
+  /** Direction artistique Lemo-Opuscar rendue dans la composition Remotion. */
+  da?: DaLayer | null;
 }

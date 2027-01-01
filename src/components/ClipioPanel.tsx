@@ -159,7 +159,7 @@ export default function ClipioPanel({
     setRestyling(style);
     try {
       const r = await api.projects.restyle(clip.projectId, { style });
-      push("assistant", `Je relance un montage 4K 2160×3840 en style ${meta?.name || style}. La nouvelle session s'ouvre dans un instant.`, "ok");
+      push("assistant", `Je relance un montage HD 1080×1920 en style ${meta?.name || style}. La nouvelle session s'ouvre dans un instant.`, "ok");
       navigate(`/studio/session/${r.project.id}`);
     } catch (e) {
       push("assistant", errText(e), "err");

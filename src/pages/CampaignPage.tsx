@@ -6,7 +6,9 @@ import { campaignEmptyThreshold } from "../lib/campaignState";
 import { Icon, Spinner, timeAgo, useToast } from "../lib/ui";
 import BriefFields, { briefToForm, formToBriefInput, type BriefForm } from "../components/BriefFields";
 import "../components/automation.css";
-import { ACTIVE_CLIP_STATUSES, type CampaignDetail } from "../shared/types";
+import ClipCard from "../components/ClipCard";
+import ClipModal from "../components/ClipModal";
+import { ACTIVE_CLIP_STATUSES, type CampaignDetail, type ClipWithProject } from "../shared/types";
 
 const STATUS_LABEL: Record<string, { label: string; cls: string }> = {
   draft: { label: "Brouillon", cls: "pill-muted" },
@@ -31,6 +33,8 @@ export default function CampaignPage() {
   const [busy, setBusy] = useState("");
   const [autoActive, setAutoActive] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
+  const [clips, setClips] = useState<ClipWithProject[]>([]);
+  const [openClip, setOpenClip] = useState<ClipWithProject | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -62,8 +66,9 @@ export default function CampaignPage() {
 
   const load = useCallback(async () => {
     try {
-      const res = await api.campaigns.get(id);
+      const [res, clipsRes] = await Promise.all([api.campaigns.get(id), api.campaigns.clips(id).catch(() => null)]);
       setDetail(res);
+      if (clipsRes) setClips(clipsRes.clips);
       setForm((prev) => prev ?? briefToForm(res.campaign.brief));
       setError("");
     } catch (e) {
@@ -75,6 +80,8 @@ export default function CampaignPage() {
     setDetail(null);
     setForm(null);
     setDirty(false);
+    setClips([]);
+    setOpenClip(null);
     void load();
   }, [load]);
 
@@ -89,12 +96,30 @@ export default function CampaignPage() {
       try {
         const res = await api.campaigns.get(id);
         setDetail(res);
+        const clipsRes = await api.campaigns.clips(id).catch(() => null);
+        if (clipsRes) setClips(clipsRes.clips);
       } catch {
         // silencieux : le prochain tick réessaie
       }
     }, 4000);
     return () => window.clearInterval(t);
   }, [genActive, id]);
+
+  // Génération terminée : recharge les clips pour les afficher tout de suite sur le projet.
+  const doneGenId = detail?.generation?.status === "done" ? detail.generation.id : "";
+  useEffect(() => {
+    if (!doneGenId) return;
+    let alive = true;
+    api.campaigns
+      .clips(id)
+      .then((r) => {
+        if (alive) setClips(r.clips);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [doneGenId, id]);
 
   const mediaCount = useMemo(
     () => (detail?.files || []).filter((f) => f.folder === "raw" && f.kind === "video").length,
@@ -434,6 +459,30 @@ export default function CampaignPage() {
         </div>
       </section>
 
+      {clips.length > 0 && (
+        <section className="card card-pad cf-clips" aria-label="Clips du projet">
+          <div className="card-head">
+            <span className="step-badge ok">
+              <Icon name="clips" size={16} />
+            </span>
+            <div>
+              <h2>Clips du projet ({clips.length})</h2>
+              <p>Ouvre un clip pour changer son montage : B-roll, habillage Opuscar et variante.</p>
+            </div>
+            {generation ? (
+              <Link to={`/studio/session/${generation.id}`} className="btn btn-outline btn-sm">
+                Ouvrir la session
+              </Link>
+            ) : null}
+          </div>
+          <div className="ax-clip-grid">
+            {clips.map((cl) => (
+              <ClipCard key={cl.id} clip={cl} onOpen={setOpenClip} />
+            ))}
+          </div>
+        </section>
+      )}
+
       <div className="cf-layout cf-layout-single">
         <div className="cf-layout-main">
           <form id="cf-brief" className="card card-pad cf-brief" onSubmit={saveBrief}>
@@ -456,6 +505,21 @@ export default function CampaignPage() {
           </form>
         </div>
       </div>
+
+      {openClip ? (
+        <ClipModal
+          clip={openClip}
+          onClose={() => setOpenClip(null)}
+          onUpdated={(u) => {
+            setClips((cur) => cur.map((x) => (x.id === u.id ? { ...x, ...u } : x)));
+            setOpenClip((cur) => (cur && cur.id === u.id ? { ...cur, ...u } : cur));
+          }}
+          onDeleted={(cid) => {
+            setClips((cur) => cur.filter((x) => x.id !== cid));
+            setOpenClip(null);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

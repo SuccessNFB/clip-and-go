@@ -1,7 +1,7 @@
 name: Clip & Go — cloud render worker
 
 # Moteur de rendu cloud (GitHub Actions) : traite la file de projets, rend les clips
-# en 4K (2160×3840, HyperFrames natif par défaut, 10 meilleurs clips en parallèle), publie les MP4 sur les releases GitHub puis s'arrête. Le serveur déclenche ce workflow
+# en 1080×1920 (HyperFrames natif par défaut, 10 meilleurs clips en parallèle), publie les MP4 sur les releases GitHub puis s'arrête. Le serveur déclenche ce workflow
 # dès qu'un projet est prêt ; le cron relance la session suivante toutes les 15 minutes.
 on:
   workflow_dispatch:
@@ -26,13 +26,13 @@ jobs:
       GITHUB_REPO: ${{ github.repository }}
       WHISPER_PY: /home/runner/cg-whisper-venv/bin/python
       WHISPER_CACHE: /home/runner/cg-whisper-models
-      WHISPER_MODEL: small
+      WHISPER_MODEL: large-v3-turbo
       WHISPER_LOCAL_ONLY: "1"
       # yt-dlp sans cookies : runtime JS deno + provider de PO tokens bgutil (comme la sandbox Vercel).
       DENO_INSTALL: /home/runner/.deno
       BGUTIL_SERVER_HOME: /home/runner/bgutil-ytdlp-pot-provider/server
-      # 4K vertical réel (2160×3840) : HyperFrames suréchantillonne en natif, Remotion/FFmpeg suivent.
-      REMOTION_SCALE: "2"
+      # 1080×1920 (Full HD vertical) : assez net pour Reels/TikTok/Shorts, et ~4× plus léger que le 4K.
+      REMOTION_SCALE: "1"
       HYPERFRAMES_QUALITY: "delivery"
       # Rendu complet en un passage (base + habillage + audio) et capture JPEG parallèle :
       # supprime les milliers de PNG intermédiaires et le second encodage FFmpeg.
@@ -65,29 +65,30 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/cg-whisper-venv
-          key: cg-fw-venv-v1
+          key: cg-fw-venv-v2
 
-      - name: Cache modèle Whisper small
+      - name: Cache modèle Whisper large-v3-turbo
         uses: actions/cache@v4
         with:
           path: /home/runner/cg-whisper-models
-          key: cg-fw-model-small-v1
+          key: cg-fw-model-turbo-v1
 
       - name: Install ffmpeg + outils audio
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg libavcodec-extra fonts-dejavu-core > /dev/null
+          sudo apt-get install -y -qq ffmpeg libavcodec-extra fonts-dejavu-core tesseract-ocr tesseract-ocr-fra > /dev/null
           ffmpeg -version | head -1
 
-      - name: Install faster-whisper + modèle small
+      - name: Install faster-whisper + modèle large-v3-turbo
         run: |
           VENV=/home/runner/cg-whisper-venv
           if [ ! -x "$VENV/bin/python" ]; then
             python -m venv "$VENV"
             "$VENV/bin/python" -m pip install --quiet --upgrade pip
-            "$VENV/bin/python" -m pip install --quiet faster-whisper
+            "$VENV/bin/python" -m pip install --quiet --upgrade faster-whisper
           fi
-          "$VENV/bin/python" -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8', download_root='/home/runner/cg-whisper-models')"
+          # --check charge le modèle (téléchargement mis en cache) ; repli automatique sur « small » si absent.
+          "$VENV/bin/python" runner/whisper_local.py --check
 
       - name: Cache deno + provider bgutil (PO tokens YouTube)
         uses: actions/cache@v4
@@ -156,7 +157,7 @@ jobs:
             echo "Proxy WARP indisponible : téléchargement YouTube en direct (risque de blocage anti-robot)."
           fi
 
-      - name: Mémoire d'échange (swap 12 Go, évite l'arrêt du runner par manque de RAM en rendu 4K)
+      - name: Mémoire d'échange (swap 12 Go, évite l'arrêt du runner par manque de RAM au rendu)
         run: |
           if [ ! -f /swapfile ]; then
             sudo fallocate -l 12G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=12288 status=none

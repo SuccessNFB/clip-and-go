@@ -15,6 +15,7 @@ import { montageActions } from "../lib/montage";
 import VideoPlayer from "./ui/video-player";
 import AgentWorkflow from "./AgentWorkflow";
 import ClipioPanel from "./ClipioPanel";
+import ClipMontageEditor from "./ClipMontageEditor";
 import "./clip-workspace.css";
 
 function ScoreBar({ label, value }: { label: string; value?: number }) {
@@ -320,6 +321,11 @@ export default function ClipModal({
                     );
                   })}
                 </div>
+                <ClipMontageEditor
+                  clip={data}
+                  onUpdated={handleClipUpdated}
+                  onNotify={(message, kind) => toast(message, kind === "ok" ? "success" : "error")}
+                />
                 {rerender && (
                   <div className={`ce-render ce-render-${rerender.status}`} role="status" aria-live="polite">
                     {rendering ? <Spinner size={16} /> : <Icon name={rerender.status === "error" ? "alert" : "check"} size={16} />}
